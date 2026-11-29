@@ -6,6 +6,9 @@ on:
   # Every pull request, including ones stacked on another PR's branch, gets the
   # full checks before it can reach main.
   pull_request:
+  # The release workflow runs these same jobs on the commit being released,
+  # before anything is built or published (see release.yml).
+  workflow_call:
 
 permissions:
   contents: read

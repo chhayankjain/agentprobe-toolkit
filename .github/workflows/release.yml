@@ -8,6 +8,10 @@ name: Release
 #
 # Both publish jobs use PyPI Trusted Publishing (OIDC). No API tokens are stored in the repo.
 # One-time setup is described in RELEASE.md.
+#
+# Nothing is built or published until the full CI workflow (tests on every supported Python,
+# lint, typecheck, package and sdist checks) passes on the exact commit being released: a tag
+# can point at any commit, including one that never went through a pull request.
 
 on:
   push:
@@ -18,8 +22,15 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    name: CI on the release commit
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     name: Build sdist and wheel
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

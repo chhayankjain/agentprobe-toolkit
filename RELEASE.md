@@ -32,7 +32,8 @@ never try to re-upload the same version number.
 
 ## Dry run (TestPyPI)
 
-Run the **Release** workflow manually from the Actions tab (`workflow_dispatch`). It builds the
+Run the **Release** workflow manually from the Actions tab (`workflow_dispatch`). It first runs the
+full CI workflow on the selected commit (a tag push does the same before publishing), then builds the
 package, checks the metadata and README rendering, smoke-tests the wheel, and uploads to TestPyPI.
 Check <https://test.pypi.org/project/agentprobe-toolkit/> renders correctly, then:
 
