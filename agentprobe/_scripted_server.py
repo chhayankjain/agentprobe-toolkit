@@ -9,6 +9,7 @@ anyway is counted on every attempt, so it can't get around ``max_calls``.
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -229,10 +230,23 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             pass
 
         def handle_one_request(self) -> None:
-            # Mark "nothing received yet": an idle keep-alive connection that times
-            # out is not a request, but one that stalls part-way through is.
+            # An idle keep-alive connection that times out or closes having sent
+            # nothing is not a request; once any byte has arrived, it is one, even
+            # if it stalls or is reset inside the request line. peek() returns bytes
+            # already buffered, or waits (up to the timeout) without consuming any.
             self.raw_requestline = b""
             self._dispatched = False
+            self._received = b""
+            if not isinstance(self.rfile, io.BufferedReader):  # always buffered here
+                self._received = b"?"
+                return super().handle_one_request()
+            try:
+                self._received = self.rfile.peek(1)[:80]
+            except (TimeoutError, ConnectionError):
+                pass
+            if not self._received:
+                self.close_connection = True
+                return
             try:
                 super().handle_one_request()
             except ConnectionError:
@@ -241,26 +255,32 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
                 # nothing was recorded: record it, so the request can't vanish.
                 # Either way the connection is gone; don't print a traceback.
                 self.close_connection = True
-                if self.raw_requestline and not self._dispatched:
-                    line = self.raw_requestline.decode("latin-1", "replace").strip()
+                if not self._dispatched:
                     script._reject_unsupported(
                         [],
                         [],
                         "server",
-                        f"the connection was reset before the request {line[:80]!r} was complete",
+                        f"the connection was reset before the request {self._started()!r} "
+                        "was complete",
                     )
+
+        def _started(self) -> str:
+            """The start of the request that was arriving, for the record."""
+            data = self.raw_requestline or self._received
+            return data.decode("latin-1", "replace").strip()[:80]
 
         def log_error(self, format: str, *args: Any) -> None:
             # The standard library handles a timeout while reading the request line
             # or headers itself, before any do_* method runs. Record it if part of
             # a request had arrived, so a stalled request can't vanish.
-            if format.startswith("Request timed out") and self.raw_requestline:
-                line = self.raw_requestline.decode("latin-1", "replace").strip()
+            if format.startswith("Request timed out") and self._received:
+                line = self._started()
                 script._reject_unsupported(
                     [],
                     [],
                     "server",
-                    f"the request {line[:80]!r} stalled before its headers were complete",
+                    f"the request {line[:80]!r} stalled before its request line and "
+                    "headers were complete",
                 )
 
         def _send(self, status: int, body: dict[str, Any]) -> None:
@@ -303,6 +323,11 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             )
 
         def _read_json(self) -> tuple[Any, str | None]:
+            if self.headers.get("Transfer-Encoding"):
+                # The body's extent isn't Content-Length; its unread chunks would
+                # be parsed as a second, malformed request and recorded twice.
+                self.close_connection = True
+                return None, "chunked request bodies are not supported (send Content-Length)"
             header = self.headers.get("Content-Length") or "0"
             if not header.strip().isdigit():
                 self.close_connection = True  # the body's extent is unknown

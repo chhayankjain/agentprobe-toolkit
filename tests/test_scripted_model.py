@@ -903,7 +903,10 @@ class TestMalformedRequestsAreAlwaysRecorded:
                 status, _ = post(s.base_url, USER)
         assert status == 200
         assert [c.outcome for c in m.calls] == ["unsupported", "served"]
-        assert any("stalled before its headers were complete" in f for f in gate_failures(p))
+        assert any(
+            "stalled before its request line and headers were complete" in f
+            for f in gate_failures(p)
+        )
 
     def test_connection_reset_in_its_headers_is_recorded(self, capfd):
         """A client that resets the connection mid-headers raised inside Python's
@@ -958,3 +961,127 @@ class TestMalformedRequestsAreAlwaysRecorded:
         assert ok == 200
         assert [c.outcome for c in m.calls] == ["unsupported", "served"]
         assert not p.gate().passed
+
+
+class TestReviewGaps:
+    """Gaps from the review of main @85342bd."""
+
+    def test_model_on_a_probe_that_was_never_entered(self):
+        p = probe()
+        with pytest.raises(ProbeError, match="has not been entered"):
+            p.model(script.reply("x"))  # it served steps and no gate ever ran
+
+    @pytest.mark.parametrize("partial", [b"P", b"POST /v1/chat/comple"])
+    def test_request_line_that_stalls_is_recorded(self, monkeypatch, partial):
+        from agentprobe import _scripted_server
+
+        monkeypatch.setattr(_scripted_server, "_SOCKET_TIMEOUT", 0.3)
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hi"))
+            with m.serve() as s:
+                TestMalformedRequestsAreAlwaysRecorded._raw(s, partial)
+                status, _ = post(s.base_url, USER)
+        assert status == 200
+        assert [c.outcome for c in m.calls] == ["unsupported", "served"]
+        assert any("stalled before its request line" in f for f in gate_failures(p))
+
+    def test_request_line_reset_is_recorded(self, capfd):
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hi"), allow_unused=True)
+            with m.serve() as s:
+                sock = socket.create_connection((s.host, s.port), timeout=5)
+                sock.sendall(b"POST /v1/chat/comple")
+                time.sleep(0.2)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()
+                deadline = time.monotonic() + 5
+                while not m.calls and time.monotonic() < deadline:
+                    time.sleep(0.01)
+        assert [c.outcome for c in m.calls] == ["unsupported"]
+        assert any("reset before the request 'POST /v1/chat/comple'" in f for f in gate_failures(p))
+        assert "Traceback" not in capfd.readouterr().err
+
+    def test_connections_that_send_nothing_are_not_requests(self, monkeypatch):
+        from agentprobe import _scripted_server
+
+        monkeypatch.setattr(_scripted_server, "_SOCKET_TIMEOUT", 0.3)
+        with probe() as p:
+            m = p.model(script.reply("hi"))
+            with m.serve() as s:
+                socket.create_connection((s.host, s.port), timeout=5).close()  # opens, closes
+                with socket.create_connection((s.host, s.port), timeout=5) as idle:
+                    idle.recv(10)  # idles until the server closes it
+                status, _ = post(s.base_url, USER)
+        assert status == 200
+        assert [c.outcome for c in m.calls] == ["served"]
+
+    def test_keep_alive_connection_serves_several_requests(self):
+        with probe() as p:
+            m = p.model(script.reply("one"), script.reply("two"))
+            with m.serve() as s:
+                conn = http.client.HTTPConnection(s.host, s.port, timeout=5)
+                replies = []
+                for _ in range(2):
+                    conn.request(
+                        "POST",
+                        "/v1/chat/completions",
+                        json.dumps(USER),
+                        {"Content-Type": "application/json"},
+                    )
+                    replies.append(json.loads(conn.getresponse().read()))
+                conn.close()
+        assert [r["choices"][0]["message"]["content"] for r in replies] == ["one", "two"]
+
+    def test_chunked_request_is_recorded_once(self):
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hi"), allow_unused=True)
+            with m.serve() as s:
+                body = json.dumps(USER).encode()
+                conn = http.client.HTTPConnection(s.host, s.port, timeout=5)
+                conn.putrequest("POST", "/v1/chat/completions")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Transfer-Encoding", "chunked")
+                conn.endheaders()
+                conn.send(b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body))
+                status = conn.getresponse().status
+                conn.close()
+                time.sleep(0.2)
+        assert status == 400
+        assert [c.outcome for c in m.calls] == ["unsupported"]  # was recorded twice
+        assert any("chunked request bodies are not supported" in f for f in gate_failures(p))
+
+    def test_a_global_langchain_cache_cannot_bypass_the_script(self):
+        from langchain_core.caches import InMemoryCache
+        from langchain_core.globals import get_llm_cache, set_llm_cache
+
+        previous = get_llm_cache()
+        set_llm_cache(InMemoryCache())
+        try:
+            with probe() as p:
+                llm = p.model(script.reply("one"), script.reply("two")).langchain()
+                first = llm.invoke("same prompt").content
+                second = llm.invoke("same prompt").content
+        finally:
+            set_llm_cache(previous)
+        assert (first, second) == ("one", "two")  # the cache answered "one" twice
+
+    def test_concurrent_calls_are_served_in_arrival_order(self):
+        """Documented behaviour: truly concurrent calls aren't detected; each gets
+        the next step in the order the requests arrive."""
+        with probe() as p:
+            m = p.model(script.reply("A"), script.reply("B"))
+            llm = m.langchain()
+            outs: list[str] = []
+            barrier = threading.Barrier(2)
+
+            def call() -> None:
+                barrier.wait()
+                outs.append(llm.invoke("x").content)
+
+            threads = [threading.Thread(target=call) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+        assert sorted(outs) == ["A", "B"]
+        assert [c.step for c in m.calls] == [1, 2]

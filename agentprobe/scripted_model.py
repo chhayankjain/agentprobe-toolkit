@@ -247,7 +247,9 @@ class ScriptedModel:
 
             raise missing_extra(exc, "ScriptedModel.langchain()", "langchain") from exc
 
-        return ScriptedChatModel(script=self)
+        # cache=False: a global LangChain cache (set_llm_cache) would answer
+        # repeated prompts itself, so requests would bypass the script unrecorded.
+        return ScriptedChatModel(script=self, cache=False)
 
     def serve(self) -> ScriptedServer:
         """Start a local OpenAI Chat Completions endpoint on 127.0.0.1 that follows

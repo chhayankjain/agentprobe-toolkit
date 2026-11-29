@@ -155,7 +155,7 @@ The test fails, at the end of the `with` block, if:
 | A step was never used, or a `repeat(times=n)` was delivered fewer than n times. Turn this off with `allow_unused=True`. | none |
 | The agent asked for a response after the last step | `ScriptExhausted` |
 | The agent asked for more than `max_calls` responses | `ModelBudgetExceeded` |
-| A request arrived while another was still being served. Scripts are sequential, and concurrent model calls aren't supported. | `ScriptOverlap` |
+| A request arrived while another response was still being built. This catches a request that overlaps a slow response; it does **not** detect every concurrent call (see Limits). | `ScriptOverlap` |
 | A request the front end doesn't support: streaming (`stream`/`astream` through LangChain, `stream: true` over HTTP), a request with no messages, an invalid Chat Completions body, another endpoint or HTTP method | `UnsupportedModelRequest` (HTTP 400, or 501 for methods the server can't dispatch) |
 
 An invalid request is rejected before a step is chosen, so a broken client integration can't use up the script and look like it works. Every request the server receives is recorded, including malformed HTTP, a bad `Content-Length`, a body over 10 MB, a client that stalls for 10 seconds anywhere in a request (request line, headers or body), and any unexpected error while handling it. An idle connection that sends nothing is not a request and is not recorded. The server checks for a `model`, a non-empty `messages` list with known roles, a `tool_call_id` on tool messages, complete assistant tool calls, and function tools with names.
@@ -178,11 +178,14 @@ Requests that arrive after the probe has closed (for example from an agent still
 
 **Unassessed is not passed**, and it fails a required assertion. An assertion only **fails** when there is evidence of absence: later requests reached the model and the expected message wasn't in them. `assert_every_tool_call_answered` checks that tool calls were completed. It says nothing about whether the task was done correctly.
 
-`result.model_calls` holds the requests since the previous result in the probe, as copies: editing them never changes the recorded evidence. Each record includes the outcome, the step served, the messages received (role, content, name, tool-call IDs), the tools offered and the tool calls returned. The records are also in `result.to_dict()`.
+`result.model_calls` holds the requests since the previous result in the probe, as copies: editing them never changes the recorded evidence. Each record includes the outcome, the step served, the messages received (role, content, name, tool-call IDs), the tools offered and the tool calls returned. The records are also in `result.to_dict()`. Like `raw_args`, the messages in `result.model_calls` are the evidence as received, not redacted; `summary()` and `to_dict()` redact them.
 
 ## Limits
 
 - Scripts are sequential. Responses are not matched to requests (replaying recorded responses is planned in [#105](https://github.com/chhayankjain/agentprobe-toolkit/issues/105)).
+- Concurrent model calls (for example, parallel LangGraph branches) are served in the order they arrive, each getting the next step, so which caller gets which step isn't defined. `ScriptOverlap` only catches a request that arrives while another response is being built. Give each concurrent caller its own scripted model, or keep model calls sequential, when the order matters.
+- `tool_choice` (from `bind_tools(..., tool_choice=...)` or in a request body) is accepted and ignored: the script decides whether the model calls a tool.
+- The LangChain model never uses LangChain's cache (`cache=False`), so a global `set_llm_cache` can't answer requests instead of the script.
 - No streaming. Through LangChain this includes a LangGraph graph run with `stream_mode="messages"`, which streams the model; `invoke`, and the other stream modes, work.
 - Only one API surface for the server.
 - One scripted model serves whoever calls it. If your agent uses the same model object for several roles, such as an agent, a checker and a summarizer, all of their calls consume steps in arrival order.

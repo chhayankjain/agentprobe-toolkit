@@ -1711,6 +1711,13 @@ class Probe:
         with self._lock:
             if self._closed:
                 raise ProbeError("cannot add a scripted model to a closed probe")
+            if not self._active:
+                # Outside the block nothing would check it: requests would be served
+                # and no gate would run, so a test could pass on an unchecked script.
+                raise ProbeError(
+                    "this probe has not been entered; create scripted models inside "
+                    "`with probe() as p:` so their requests are checked by the gate"
+                )
             m = ScriptedModel(
                 tuple(steps),
                 max_calls=max_calls,
