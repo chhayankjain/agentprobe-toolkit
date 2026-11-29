@@ -232,7 +232,23 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             # Mark "nothing received yet": an idle keep-alive connection that times
             # out is not a request, but one that stalls part-way through is.
             self.raw_requestline = b""
-            super().handle_one_request()
+            self._dispatched = False
+            try:
+                super().handle_one_request()
+            except ConnectionError:
+                # The client reset or broke the connection. If that happened while
+                # the request line or headers were arriving, no do_* method ran and
+                # nothing was recorded: record it, so the request can't vanish.
+                # Either way the connection is gone; don't print a traceback.
+                self.close_connection = True
+                if self.raw_requestline and not self._dispatched:
+                    line = self.raw_requestline.decode("latin-1", "replace").strip()
+                    script._reject_unsupported(
+                        [],
+                        [],
+                        "server",
+                        f"the connection was reset before the request {line[:80]!r} was complete",
+                    )
 
         def log_error(self, format: str, *args: Any) -> None:
             # The standard library handles a timeout while reading the request line
@@ -261,6 +277,7 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
         ) -> None:
             # Every request the handler can't dispatch (HEAD, OPTIONS, unknown methods,
             # malformed HTTP) ends here: record it so it fails the gate.
+            self._dispatched = True
             command = getattr(self, "command", None) or "?"
             path = getattr(self, "path", None) or "?"
             script._reject_unsupported(
@@ -314,6 +331,7 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             self._reject(exc)
 
         def do_POST(self) -> None:
+            self._dispatched = True
             self._responded = False
             try:
                 self._post()
@@ -358,6 +376,7 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             # Record the rejection first and never read the body: an unsupported
             # method needs no payload, and reading one could stall or fail before
             # anything was recorded. The unread body leaves the connection unusable.
+            self._dispatched = True
             self.close_connection = True
             self._unsupported(
                 f"{self.command} {self.path} is not supported; the scripted server "

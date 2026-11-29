@@ -10,7 +10,9 @@ import asyncio
 import http.client
 import json
 import socket
+import struct
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -474,7 +476,8 @@ def post(base_url: str, body: Any, path: str = "/chat/completions") -> tuple[int
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read())
+        with e:  # an HTTPError holds the response open until closed
+            return e.code, json.loads(e.read())
 
 
 USER = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
@@ -562,6 +565,7 @@ class TestServerFrontEnd:
             with m.serve() as s:
                 with pytest.raises(urllib.error.HTTPError) as err:
                     urllib.request.urlopen(s.base_url + "/models", timeout=5)
+                err.value.close()
         assert err.value.code == 400
         assert m.calls[0].outcome == "unsupported"
 
@@ -900,6 +904,25 @@ class TestMalformedRequestsAreAlwaysRecorded:
         assert status == 200
         assert [c.outcome for c in m.calls] == ["unsupported", "served"]
         assert any("stalled before its headers were complete" in f for f in gate_failures(p))
+
+    def test_connection_reset_in_its_headers_is_recorded(self, capfd):
+        """A client that resets the connection mid-headers raised inside Python's
+        HTTP server before any handler method ran: nothing was recorded, the gate
+        passed, and a traceback went to stderr."""
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hi"), allow_unused=True)
+            with m.serve() as s:
+                sock = socket.create_connection((s.host, s.port), timeout=5)
+                sock.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Le")
+                time.sleep(0.2)  # let the server read the request line
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()  # SO_LINGER 0: close with a reset, not a clean FIN
+                deadline = time.monotonic() + 5
+                while not m.calls and time.monotonic() < deadline:
+                    time.sleep(0.01)
+        assert [c.outcome for c in m.calls] == ["unsupported"]
+        assert any("connection was reset before the request" in f for f in gate_failures(p))
+        assert "Traceback" not in capfd.readouterr().err
 
     def test_idle_connection_is_not_a_request(self, monkeypatch):
         """Clients keep idle connections open; one that times out having sent
