@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.6.1] - Unreleased
+
+Security fix for the demo agents. No API changes.
+
+### Security
+- The calculator tool in the demo agents (`agentprobe.agents`: LangChain, LangGraph and AutoGen) ran `eval()` on the model's expression. A character allowlist blocked code, but not resource use: `9**9**9**9` ran for hours, and `(1,)*10**9` allocated a billion-element tuple, so a model, or text it read, could hang or exhaust the process. The calculator now evaluates the same arithmetic with a bounded parser: no `eval`, input up to 500 characters, integers under about 1,200 digits (a too-large power is refused before it is computed), and arithmetic on numbers only. Ordinary results are unchanged.
+
 ## [1.6.0] - 2026-11-27
 
 Scripted models, for testing what your agent does with the model's responses (bad or malformed tool arguments, unknown tools, loops, empty replies), and fixes for ways a fault test could pass, or inject the wrong fault, without saying so.
