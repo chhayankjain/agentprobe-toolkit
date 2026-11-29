@@ -17,6 +17,26 @@ Please report vulnerabilities privately through GitHub, not in a public issue:
 
 Only the maintainers can see the report. We aim to acknowledge reports within 48 hours and to fix critical issues within 7 days.
 
+## Verifying a release
+
+Releases are built and published by the `release.yml` workflow in this repository, never from a maintainer's machine. Each file carries a signed provenance attestation that records which repository and workflow built it, so you can check that a file you downloaded came from here.
+
+Files from PyPI (PyPI stores an attestation for every file it receives through trusted publishing):
+
+```bash
+pip install pypi-attestations
+pypi-attestations verify pypi --repository https://github.com/chhayankjain/agentprobe-toolkit \
+    pypi:agentprobe_toolkit-1.6.1-py3-none-any.whl
+```
+
+Files attached to a GitHub release, from the first release after 1.6.1:
+
+```bash
+gh attestation verify agentprobe_toolkit-X.Y.Z-py3-none-any.whl --repo chhayankjain/agentprobe-toolkit
+```
+
+The workflow's third-party actions are pinned to full commit SHAs, so a moved tag can't change what runs.
+
 ## Scope notes
 
 - The demo agents in `agentprobe.agents` include a calculator tool whose input comes from a model. It evaluates arithmetic only, without `eval`, and refuses very large results.
