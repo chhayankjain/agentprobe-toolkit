@@ -1,11 +1,15 @@
-"""Each result holds only its own run's evidence: tool calls and scripted-model
-requests since the previous result. Before this, a second run in the same probe
-inherited the first run's calls, so assertions about it could pass falsely."""
+"""Each result holds the evidence since the previous result: tool calls and
+scripted-model requests. Before this, a second run in the same probe inherited the
+first run's calls, so assertions about it could pass falsely. Runs on one probe
+can't overlap, since overlapping runs' calls couldn't be told apart."""
+
+import asyncio
+import threading
 
 import pytest
 from langchain_core.messages import HumanMessage
 
-from agentprobe.testing import probe, script
+from agentprobe.testing import ProbeError, probe, script
 
 
 def test_a_later_run_does_not_inherit_earlier_calls():
@@ -89,3 +93,60 @@ def test_scenarios_and_the_probe_gate_stay_probe_wide():
             assert result.calls == []
             assert result.scenarios[0].injected == 1  # from the first run
     # The probe gate still sees both runs: 1 of 2 planned faults fired.
+
+
+@pytest.mark.asyncio
+async def test_overlapping_async_runs_are_rejected():
+    """Review of #136: agent A never called lookup, agent B did, and A's result
+    passed assert_called("lookup") (the probe gate passed too)."""
+    with probe(enforce=False) as p:
+        lookup = p.wrap({"lookup": lambda: "data"})["lookup"]
+
+        async def agent_a(_):
+            await asyncio.sleep(0.05)
+            return "A answered without lookup"
+
+        async def agent_b(_):
+            lookup()
+            await asyncio.sleep(0.1)
+            return "B used lookup"
+
+        with pytest.raises(ProbeError, match="another run is already in progress"):
+            await asyncio.gather(p.arun(agent_a, "q"), p.arun(agent_b, "q"))
+
+
+def test_overlapping_threaded_and_nested_runs_are_rejected():
+    with probe(enforce=False) as p:
+        entered, release, errors = threading.Event(), threading.Event(), []
+
+        def slow(_):
+            entered.set()
+            release.wait(5)
+            return "done"
+
+        worker = threading.Thread(target=lambda: p.run(slow, "q"))
+        worker.start()
+        assert entered.wait(5)
+        try:
+            p.run(lambda _: "second", "q")
+        except ProbeError as exc:
+            errors.append(exc)
+        release.set()
+        worker.join(5)
+        assert errors and "already in progress" in str(errors[0])
+
+        def nested(_):
+            return p.run(lambda _: "inner", "q").answer
+
+        # A ProbeError is a usage error, so it propagates out of run().
+        with pytest.raises(ProbeError, match="already in progress"):
+            p.run(nested, "q")
+
+
+def test_runs_work_again_after_a_run_ends_in_any_way():
+    with probe(enforce=False) as p:
+        crashed = p.run(lambda _: 1 / 0, "q")
+        assert isinstance(crashed.exception, ZeroDivisionError)
+        with pytest.raises(ProbeError):
+            p.run(lambda _: p.run(lambda _: "inner", "q"), "q")
+        assert p.run(lambda _: "after", "q").answer == "after"  # the guard was released

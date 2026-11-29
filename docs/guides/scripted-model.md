@@ -178,7 +178,7 @@ Requests that arrive after the probe has closed (for example from an agent still
 
 **Unassessed is not passed**, and it fails a required assertion. An assertion only **fails** when there is evidence of absence: later requests reached the model and the expected message wasn't in them. `assert_every_tool_call_answered` checks that tool calls were completed. It says nothing about whether the task was done correctly.
 
-`result.model_calls` holds this run's requests (those since the previous result in the probe), as copies: editing them never changes the recorded evidence. Each record includes the outcome, the step served, the messages received (role, content, name, tool-call IDs), the tools offered and the tool calls returned. The records are also in `result.to_dict()`.
+`result.model_calls` holds the requests since the previous result in the probe, as copies: editing them never changes the recorded evidence. Each record includes the outcome, the step served, the messages received (role, content, name, tool-call IDs), the tools offered and the tool calls returned. The records are also in `result.to_dict()`.
 
 ## Limits
 

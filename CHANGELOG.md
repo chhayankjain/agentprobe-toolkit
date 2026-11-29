@@ -7,7 +7,7 @@
 - Summaries and assertion messages show previews of long answers, exception messages and regex matches (500, 300 and 200 characters) instead of the full text, which could put megabytes in a CI log; every assertion name and message is capped at 2,000 characters. With redaction on, a large tool result or answer is no longer redacted in full just to show its first 200–500 characters, which added about 2.4 s per 50 MB to the run time measured by `assert_within`. `to_dict()` keeps the full, redacted text.
 - The scripted server records a request whose connection is reset part-way through its headers, which previously left no record (the gate passed) and printed a traceback.
 - Redacting a value containing a backslash no longer emits `SyntaxWarning`.
-- A result included the tool calls and scripted-model requests of earlier runs in the same probe, so `assert_called` (and other call assertions) on a later run could pass on a call that run never made. `result.calls` and `result.model_calls` now hold only the evidence since the previous result.
+- A result included the tool calls and scripted-model requests of earlier runs in the same probe, so `assert_called` (and other call assertions) on a later run could pass on a call that run never made. `result.calls` and `result.model_calls` now hold the calls since the previous result, and runs on one probe can no longer overlap (a run started while another is in progress raises `ProbeError`), since overlapping runs' calls can't be told apart.
 - `assert_call_order([])` passed while checking nothing; it now raises `ProbeError`.
 
 ### Changed
@@ -16,7 +16,7 @@
 
 > **Upgrading from 1.6.0 (Unreleased):** redaction changes public report snapshots as well as displayed summaries. `CallRecord.args`, `kwargs`, `value`, `exception_message`, and standalone `CallRecord.to_dict()` exports now filter recognized sensitive values. `ProbeResult.summary()`, `to_dict()`, assertion messages and gate failures are filtered too. For example, a positional email in `call.args` becomes a `[REDACTED:email#...]` marker, while `call.raw_args` retains the original email. Tests or consumers that compare report strings must account for these markers; their IDs vary between probes. Use `probe(redact=False)` to restore unredacted reports for local debugging, keeping those reports out of shared logs and artifacts. Tools, agents and assertion comparisons still use original values; raw and exact argument evidence remains unredacted. These options and defaults are **not available in the published 1.6.0 release**, whose reports are unredacted.
 >
-> Reports from `to_dict()` are schema 1.4: each call gains `unsupported` (`null` unless the call can't count as evidence). Tests that wrap a tool returning a lazy iterator now fail the gate; wrap a function that consumes it and returns a list or the result instead. A probe that runs the agent more than once now gets each run's calls in its own result; use `p.calls` for the whole probe's call log.
+> Reports from `to_dict()` are schema 1.4: each call gains `unsupported` (`null` unless the call can't count as evidence). Tests that wrap a tool returning a lazy iterator now fail the gate; wrap a function that consumes it and returns a list or the result instead. A probe that runs the agent more than once now gets the calls since the previous result in each result; use `p.calls` for the whole probe's call log. Concurrent runs on one probe (gathered `arun` calls, threads) now raise `ProbeError`: use a probe per concurrent agent.
 
 ## [1.6.0] - 2026-11-27
 
