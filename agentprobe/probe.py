@@ -69,7 +69,7 @@ from agentprobe._otel import get_tracer, record_error
 from agentprobe._redaction import RedactionPattern, Redactor, shorten
 from agentprobe._text import message_text
 from agentprobe._threads import start_daemon
-from agentprobe.errors import ProbeError
+from agentprobe.errors import AgentProbeError, ProbeError
 from agentprobe.faults import (
     ToolCallAPIError,
     ToolCallError,
@@ -111,8 +111,10 @@ _ACTIVE_WRAPPERS: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVa
 )
 
 
-class ProbeGateError(AssertionError):
-    """A required scenario was not exercised or a required assertion did not pass."""
+class ProbeGateError(AgentProbeError, AssertionError):
+    """A required scenario was not exercised or a required assertion did not pass.
+
+    An ``AssertionError``, so test runners report it as a test failure."""
 
 
 # ---------------------------------------------------------------------------

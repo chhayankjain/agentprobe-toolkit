@@ -162,7 +162,7 @@ An invalid request is rejected before a step is chosen, so a broken client integ
 
 Tool-call IDs are unique within a script. Two steps can't use the same explicit `id`, and explicit IDs can't start with `agentprobe_call_`, the prefix used for generated ones. Otherwise an answer to one call could be mistaken for an answer to another.
 
-Each exception is recorded **before** it is raised, so the gate fails even if your agent catches it. All of them subclass `ModelCallRejected` (an `Exception`). They are harness failures, not simulated provider errors.
+Each exception is recorded **before** it is raised, so the gate fails even if your agent catches it. All of them subclass `ModelCallRejected`, an `AgentProbeError`. They are harness failures, not simulated provider errors.
 
 The budget is checked, and the response chosen, under one lock before anything is returned. At most `max_calls` requests are ever served. Every attempt counts, including retries: the server rejects with HTTP 400, which the OpenAI SDK doesn't retry, and a client that retries anyway is rejected each time.
 

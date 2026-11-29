@@ -83,3 +83,16 @@ Each `CallRecord` has the tool name, arguments (`args`, `kwargs`, a JSON-safe sn
 - `print(result)` or `result.summary()` shows what was **observed**, what was **asserted** and what was **inferred**, kept apart.
 - `result.to_dict()` is versioned (`schema_version`), JSON-safe output for CI artifacts.
 - `result.gate()` returns the gate verdict and the reasons it failed.
+
+## Exceptions
+
+Every exception AgentProbe raises about the test itself subclasses `AgentProbeError` (from `agentprobe.testing`), so one `except AgentProbeError` catches them all:
+
+| Exception | Raised when |
+|---|---|
+| `ProbeError` | The probe API is misused: a bad scenario, an unknown tool, a run outside `with probe() as p:` |
+| `ProbeGateError` | The gate fails: a required scenario wasn't exercised, or a required assertion didn't pass. It is also an `AssertionError`, so pytest reports a test failure |
+| `ModelCallRejected` and its subclasses | A scripted model rejected a request (see [Script the model](../guides/scripted-model.md)) |
+| `HarnessLimitation` | The research harness can't faithfully run a trial |
+
+The faults AgentProbe **injects** into tool calls (`ToolCallError` and its subclasses, such as `ToolCallTimeout`) are deliberately **not** `AgentProbeError`. They stand in for real tool failures, so your agent should handle them the way it handles those.

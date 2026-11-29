@@ -36,6 +36,7 @@ from collections.abc import Sequence
 
 from agentprobe import script
 from agentprobe._redaction import RedactionPattern
+from agentprobe.errors import AgentProbeError
 from agentprobe.faults import (
     ToolCallAPIError,
     ToolCallError,
@@ -85,6 +86,7 @@ def probe(
 
 __all__ = [
     "probe",
+    "AgentProbeError",
     "Probe",
     "ProbeResult",
     "ProbeError",

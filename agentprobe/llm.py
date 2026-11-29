@@ -51,6 +51,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from agentprobe.errors import AgentProbeError
+
 # ---------------------------------------------------------------------------
 # Provider presets
 # ---------------------------------------------------------------------------
@@ -426,7 +428,7 @@ def autogen_effective_settings(spec: LLMSpec) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-class BackendRetriesExhausted(Exception):
+class BackendRetriesExhausted(AgentProbeError):
     """Raised when an LLM provider keeps failing after the configured retries.
 
     Used by the AutoGen compatibility shim, because pyautogen 0.1.14 retries

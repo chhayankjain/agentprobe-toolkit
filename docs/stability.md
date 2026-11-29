@@ -11,7 +11,7 @@ AgentProbe follows [semantic versioning](https://semver.org/): within a major ve
 | `agentprobe.testing` | `probe()`, `Probe`, `ProbeResult` and its assertions, scenarios (`p.on(...)`), records, scripted models, the built-in faults |
 | `agentprobe.faults` | `ToolCallError` and the built-in faults |
 | `agentprobe.script` | Script steps for scripted models: `tool_call`, `tool_calls`, `reply`, `repeat` |
-| `agentprobe.errors` | `ProbeError`, `HarnessLimitation`, `ParallelToolCallsUnsupported` |
+| `agentprobe.errors` | `AgentProbeError` (the base class of AgentProbe's own exceptions), `ProbeError`, `HarnessLimitation`, `ParallelToolCallsUnsupported` |
 
 For these, the names, the parameters of public functions and methods, and the public attributes of results and records are part of the API. A snapshot test (`tests/test_api_snapshot.py`) guards their structure: exported names, base classes, parameter names, order, kinds and defaults, whether a function or method is async, properties, and public fields of results and records. Changing any of these makes it fail. It doesn't check types, return values or behaviour; those are covered by the rest of the test suite and by review, not by the snapshot.
 
