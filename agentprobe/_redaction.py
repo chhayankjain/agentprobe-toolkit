@@ -23,6 +23,25 @@ _DEFAULT_KEYS = (
     "aws_secret_access_key",
     "cookie",
     "private_key",
+    "passwd",
+    "pwd",
+    "passphrase",
+    "credential",
+    "credentials",
+    "passwords",
+    "secrets",
+    "api_keys",
+    "auth",
+    "ssn",
+)
+# Not "tokens": usage counts such as prompt_tokens and max_tokens end with it.
+# A PEM private-key block, or its start when the END line is missing (a truncated
+# value). Certificates and public keys are not secrets. Applied before everything
+# else (see Redactor.text).
+_PEM = re.compile(
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?"
+    r"(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)",
+    re.S,
 )
 _PATTERNS = (
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)),
@@ -38,6 +57,12 @@ _PATTERNS = (
             r"|xox[baprs]-[A-Za-z0-9-]{16,}"
             r"|hf_[A-Za-z0-9]{20,}|tvly-[A-Za-z0-9_-]{20,})\b"
         ),
+    ),
+    (
+        # The password in a URL's userinfo (scheme://user:password@host). Only the
+        # password is replaced; anchoring on "://" keeps the search linear.
+        "password",
+        re.compile(r"://[^\s/@:]*:(?P<secret>[^\s/@]+)@"),
     ),
     (
         "email",
@@ -167,6 +192,11 @@ class Redactor:
         if not self.enabled:
             return text
         with self._lock:
+            # Multi-line blocks first: the key/value pass below stops a value at
+            # whitespace, which would cut a PEM block's BEGIN line off its body.
+            text = self._unmarked(
+                text, lambda part: _PEM.sub(lambda m: self._replace(m, "private_key"), part)
+            )
             parts: list[str] = []
             end = 0
             for match in self.pairs.finditer(text):
@@ -187,6 +217,11 @@ class Redactor:
                 while start and (text[start - 1].isalnum() or text[start - 1] in "_-"):
                     start -= 1
                 key = re.split(r"[\"'\s:=]", text[start : match.end()], maxsplit=1)[0]
+                if _normalize(key).endswith("authorization") and _SCHEME.match(text, match.end()):
+                    # "Basic abc", "Digest a=b, c=d", "Token xyz": the credentials
+                    # follow the scheme, up to the end of the header line.
+                    end = _header_end(text, match.end())
+                    raw_value = value = text[match.end() : end]
                 if not self.sensitive(key, value):
                     parts.append(raw_value)
                     continue
@@ -195,9 +230,18 @@ class Redactor:
             text = "".join(parts)
             for label, pattern in self.patterns:
                 text = self._unmarked(
-                    text, lambda part: pattern.sub(lambda m: self.marker(m[0], label), part)
+                    text, lambda part: pattern.sub(lambda m: self._replace(m, label), part)
                 )
             return text
+
+    def _replace(self, match: re.Match[str], label: str) -> str:
+        if not match[0]:
+            return ""  # a custom pattern that matches empty text must not mark gaps
+        if "secret" in match.re.groupindex and match["secret"] is not None:
+            whole, (a, b) = match[0], match.span("secret")
+            offset = match.start()
+            return whole[: a - offset] + self.marker(match["secret"], label) + whole[b - offset :]
+        return self.marker(match[0], label)
 
     def preview(self, text: str, limit: int) -> str:
         """Redact, then shorten to *limit* characters, without redacting all of a
@@ -249,6 +293,18 @@ class Redactor:
                 ]
             )
         return value
+
+
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9._-]*[ \t]+\S")
+
+
+def _header_end(text: str, start: int) -> int:
+    """End of an Authorization value: a quoted value ends at its closing quote,
+    anything else at the end of the line (an unterminated one runs to the end)."""
+    if start < len(text) and text[start] in "\"'":
+        return _value_end(text, start)
+    ends = [i for i in (text.find("\n", start), text.find("\r", start)) if i >= 0]
+    return min(ends) if ends else len(text)
 
 
 def _value_end(text: str, start: int) -> int:
