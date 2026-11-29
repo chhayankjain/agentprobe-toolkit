@@ -129,3 +129,37 @@ def test_settings_are_read_once_on_first_use(monkeypatch):
     assert config.settings is first and first.prometheus_port == 9100
     with pytest.raises(AttributeError):
         config.no_such_setting  # noqa: B018
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "(1,)*1000000",  # review of #139: built a million-element tuple
+        "1000000*(1,)",
+        "(1,2)+(3,4)",
+        "((1,),)*1000000",  # nested
+        "-(1,)",
+        "(1,)*(10**9)",
+        "((1,2),3)*2",
+    ],
+)
+def test_tuples_cannot_be_operands(expression):
+    """Rejected before the operation runs, so nothing is allocated."""
+    started = time.perf_counter()
+    with pytest.raises(ValueError, match="only supported on numbers"):
+        evaluate(expression)
+    assert time.perf_counter() - started < 0.1
+
+
+def test_plain_and_nested_tuples_are_still_values():
+    assert evaluate("1, 2") == (1, 2)
+    assert evaluate("(1, 2), 3 * 4") == ((1, 2), 12)
+
+
+def test_output_stays_small_through_the_real_tool():
+    pytest.importorskip("langchain_core")
+    from agentprobe.agents import langgraph_agent
+
+    calculator = next(t for t in langgraph_agent._make_tools() if t.name == "calculator")
+    out = calculator.invoke({"expression": "(1,)*1000000"})
+    assert "only supported on numbers" in out and len(out) < 200
