@@ -49,6 +49,7 @@ import time
 from typing import Any
 
 from agentprobe._extras import require
+from agentprobe.agents._calc import ALLOWED_CHARACTERS, evaluate
 
 try:
     from agentprobe.injector.tool_failure import ToolFailureConfig, ToolFailureInjector
@@ -445,11 +446,10 @@ class AutoGenToolAgent:
 
             def _calculator(expression: str) -> str:
                 def _calculator_impl(expr: str) -> str:
-                    allowed = set("0123456789+-*/()., ")
-                    if not all(c in allowed for c in expr):
+                    if not all(c in ALLOWED_CHARACTERS for c in expr):
                         return "Error: invalid characters"
                     try:
-                        return str(eval(expr, {"__builtins__": {}}))  # noqa: S307
+                        return str(evaluate(expr))
                     except Exception as e:
                         return f"Error: {e}"
 

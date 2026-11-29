@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from agentprobe._extras import require
+from agentprobe.agents._calc import ALLOWED_CHARACTERS, evaluate
 
 try:
     from langchain.agents import create_agent
@@ -79,11 +80,9 @@ def _make_tools(injector: ToolFailureInjector | None = None) -> list[Any]:
     def calculator(expression: str) -> str:
         """Evaluate a mathematical expression."""
         try:
-            allowed = set("0123456789+-*/()., ")
-            if not all(c in allowed for c in expression):
+            if not all(c in ALLOWED_CHARACTERS for c in expression):
                 return "Error: invalid characters in expression"
-            result = eval(expression, {"__builtins__": {}})  # noqa: S307
-            return str(result)
+            return str(evaluate(expression))
         except Exception as e:
             return f"Calculation error: {e}"
 
