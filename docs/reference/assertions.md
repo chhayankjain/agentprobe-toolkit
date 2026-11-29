@@ -71,7 +71,7 @@ An assertion that can't be decided is **unassessed**, never passed: for example 
 | `raw_output` | What the agent returned, unchanged |
 | `exception` | The exception that escaped the agent, or `None` |
 | `elapsed_ms`, `deadline_exceeded`, `still_running`, `cancelled` | Timing and deadline outcome |
-| `calls` | This run's call log: one `CallRecord` per tool call since the previous result, in the order calls started (`p.calls` has every call) |
+| `calls` | The calls since the previous result: one `CallRecord` per tool call, in the order calls started (`p.calls` has every call) |
 | `scenarios` | One `ScenarioEvidence` per declared scenario |
 | `assertions` | Every assertion made, with status and message |
 | `retries`, `fallbacks` | **Inferred** from the call log: a tool called again after it raised; a different tool called after one raised |

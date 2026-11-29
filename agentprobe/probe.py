@@ -1579,6 +1579,7 @@ class Probe:
         #: (call-log length, {scripted model id: request count}) at the end of the
         #: last result; the next run's evidence starts here.
         self._evidence_mark: tuple[int, dict[int, int]] = (0, {})
+        self._running = False  # a run is in progress (runs may not overlap)
         self._lock = threading.RLock()
         self._rules: list[_Rule] = []
         self._calls: list[CallRecord] = []
@@ -2025,75 +2026,79 @@ class Probe:
         marked ``deadline_exceeded`` and ``still_running`` and the probe closes.
         """
         self._check_runnable()
-        call = _agent_callable(agent, prefer_async=False)
-        if _loop_running() and _is_async_callable(call):
-            raise ProbeError(
-                "this agent is async and an event loop is already running here; "
-                "use `await p.arun(agent, input)` instead of `p.run(...)`"
-            )
-        call_args = ((input,) if input is not None else ()) + args
+        self._begin_run()
+        try:
+            call = _agent_callable(agent, prefer_async=False)
+            if _loop_running() and _is_async_callable(call):
+                raise ProbeError(
+                    "this agent is async and an event loop is already running here; "
+                    "use `await p.arun(agent, input)` instead of `p.run(...)`"
+                )
+            call_args = ((input,) if input is not None else ()) + args
 
-        def target() -> Any:
-            res = call(*call_args, **kwargs)
-            if inspect.isawaitable(res):
-                if _loop_running():
-                    if inspect.iscoroutine(res):
-                        res.close()  # never leave an un-awaited coroutine behind
-                    raise ProbeError(
-                        "the agent returned an awaitable inside a running event loop; "
-                        "use `await p.arun(agent, input)`"
-                    )
-                return asyncio.run(_await(res))
-            return res
+            def target() -> Any:
+                res = call(*call_args, **kwargs)
+                if inspect.isawaitable(res):
+                    if _loop_running():
+                        if inspect.iscoroutine(res):
+                            res.close()  # never leave an un-awaited coroutine behind
+                        raise ProbeError(
+                            "the agent returned an awaitable inside a running event loop; "
+                            "use `await p.arun(agent, input)`"
+                        )
+                    return asyncio.run(_await(res))
+                return res
 
-        mark = self._run_mark()
-        start = time.perf_counter()
-        output: Any = None
-        error: BaseException | None = None
-        still_running = deadline_exceeded = False
+            mark = self._run_mark()
+            start = time.perf_counter()
+            output: Any = None
+            error: BaseException | None = None
+            still_running = deadline_exceeded = False
 
-        if timeout is None:
-            try:
-                output = target()
-            except ProbeError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - captured for assertions
-                error = exc
-        else:
-            budget = _finite_number("timeout", timeout, low=0.0)
-            ctx = contextvars.copy_context()
-            future = start_daemon(functools.partial(ctx.run, target))
-            done, _ = concurrent.futures.wait([future], timeout=budget)
-            if done:
-                # The agent finished in time. Whatever it raised (including its own
-                # TimeoutError) is the agent's exception, not our deadline.
+            if timeout is None:
                 try:
-                    output = future.result()
+                    output = target()
                 except ProbeError:
                     raise
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - captured for assertions
                     error = exc
             else:
-                deadline_exceeded = True
-                still_running = not future.done()
-                if still_running:
-                    self.close()
-                else:  # finished in the tiny gap after the deadline
+                budget = _finite_number("timeout", timeout, low=0.0)
+                ctx = contextvars.copy_context()
+                future = start_daemon(functools.partial(ctx.run, target))
+                done, _ = concurrent.futures.wait([future], timeout=budget)
+                if done:
+                    # The agent finished in time. Whatever it raised (including its own
+                    # TimeoutError) is the agent's exception, not our deadline.
                     try:
                         output = future.result()
+                    except ProbeError:
+                        raise
                     except Exception as exc:  # noqa: BLE001
                         error = exc
-        return self._result(
-            input,
-            output,
-            error,
-            start,
-            timeout,
-            deadline_exceeded,
-            still_running,
-            cancelled=False,
-            mark=mark,
-        )
+                else:
+                    deadline_exceeded = True
+                    still_running = not future.done()
+                    if still_running:
+                        self.close()
+                    else:  # finished in the tiny gap after the deadline
+                        try:
+                            output = future.result()
+                        except Exception as exc:  # noqa: BLE001
+                            error = exc
+            return self._result(
+                input,
+                output,
+                error,
+                start,
+                timeout,
+                deadline_exceeded,
+                still_running,
+                cancelled=False,
+                mark=mark,
+            )
+        finally:
+            self._end_run()
 
     async def arun(
         self,
@@ -2121,99 +2126,121 @@ class Probe:
         caller's cancellation is re-raised.
         """
         self._check_runnable()
-        call = _agent_callable(agent, prefer_async=True)
-        call_args = ((input,) if input is not None else ()) + args
-        budget = None if timeout is None else _finite_number("timeout", timeout, low=0.0)
-        grace = _finite_number("cancel_grace", cancel_grace, low=0.0)
-        thread_done = threading.Event()  # set when a sync agent's thread really finishes
-        is_async = _is_async_callable(call)
-
-        def run_sync() -> Any:
-            try:
-                return call(*call_args, **kwargs)
-            finally:
-                thread_done.set()
-
-        async def invoke() -> Any:
-            if is_async:
-                result = call(*call_args, **kwargs)
-                thread_done.set()  # no thread involved
-            else:
-                ctx = contextvars.copy_context()
-                result = await asyncio.wrap_future(
-                    start_daemon(functools.partial(ctx.run, run_sync))
-                )
-            while inspect.isawaitable(result):  # returned coroutines stay under the deadline
-                result = await result
-            return result
-
-        mark = self._run_mark()
-        start = time.perf_counter()
-        task = asyncio.ensure_future(invoke())
-        output: Any = None
-        error: BaseException | None = None
-        deadline_exceeded = still_running = cancelled = cancel_requested = False
-
+        self._begin_run()
         try:
-            done, _ = await asyncio.wait({task}, timeout=budget)
-        except asyncio.CancelledError:
-            # The caller was cancelled: stop injecting, stop the agent, propagate.
-            self.close()
-            task.cancel()
-            await asyncio.wait({task}, timeout=grace)
-            if task.done():
-                _retrieve_quietly(task)
-            else:
-                task.add_done_callback(_retrieve_quietly)
-            raise
+            call = _agent_callable(agent, prefer_async=True)
+            call_args = ((input,) if input is not None else ()) + args
+            budget = None if timeout is None else _finite_number("timeout", timeout, low=0.0)
+            grace = _finite_number("cancel_grace", cancel_grace, low=0.0)
+            thread_done = threading.Event()  # set when a sync agent's thread really finishes
+            is_async = _is_async_callable(call)
 
-        if done:
-            try:
-                output = task.result()
-            except asyncio.CancelledError:
-                cancelled = True
-            except Exception as exc:  # noqa: BLE001 - captured for assertions
-                error = exc
-        else:
-            deadline_exceeded = True
-            self.close()  # before anything else: late tool calls can't be injected or counted
-            task.cancel()
-            cancel_requested = True
-            finished, _ = await asyncio.wait({task}, timeout=grace)
-            if finished:
-                if task.cancelled():
-                    cancelled = True  # confirmed
+            def run_sync() -> Any:
+                try:
+                    return call(*call_args, **kwargs)
+                finally:
+                    thread_done.set()
+
+            async def invoke() -> Any:
+                if is_async:
+                    result = call(*call_args, **kwargs)
+                    thread_done.set()  # no thread involved
                 else:
-                    # It ignored cancellation but completed within the grace period.
-                    try:
-                        output = task.result()
-                    except Exception as exc:  # noqa: BLE001
-                        error = exc
+                    ctx = contextvars.copy_context()
+                    result = await asyncio.wrap_future(
+                        start_daemon(functools.partial(ctx.run, run_sync))
+                    )
+                while inspect.isawaitable(result):  # returned coroutines stay under the deadline
+                    result = await result
+                return result
+
+            mark = self._run_mark()
+            start = time.perf_counter()
+            task = asyncio.ensure_future(invoke())
+            output: Any = None
+            error: BaseException | None = None
+            deadline_exceeded = still_running = cancelled = cancel_requested = False
+
+            try:
+                done, _ = await asyncio.wait({task}, timeout=budget)
+            except asyncio.CancelledError:
+                # The caller was cancelled: stop injecting, stop the agent, propagate.
+                self.close()
+                task.cancel()
+                await asyncio.wait({task}, timeout=grace)
+                if task.done():
+                    _retrieve_quietly(task)
+                else:
+                    task.add_done_callback(_retrieve_quietly)
+                raise
+
+            if done:
+                try:
+                    output = task.result()
+                except asyncio.CancelledError:
+                    cancelled = True
+                except Exception as exc:  # noqa: BLE001 - captured for assertions
+                    error = exc
             else:
-                still_running = True  # suppressed cancellation and is still going
-                task.add_done_callback(_retrieve_quietly)
-            if not is_async and not thread_done.is_set():
-                # Cancelling the task cannot stop a sync agent's thread.
-                still_running = True
-                cancelled = False
-        return self._result(
-            input,
-            output,
-            error,
-            start,
-            timeout,
-            deadline_exceeded,
-            still_running,
-            cancelled=cancelled,
-            cancel_requested=cancel_requested,
-            mark=mark,
-        )
+                deadline_exceeded = True
+                self.close()  # before anything else: late tool calls can't be injected or counted
+                task.cancel()
+                cancel_requested = True
+                finished, _ = await asyncio.wait({task}, timeout=grace)
+                if finished:
+                    if task.cancelled():
+                        cancelled = True  # confirmed
+                    else:
+                        # It ignored cancellation but completed within the grace period.
+                        try:
+                            output = task.result()
+                        except Exception as exc:  # noqa: BLE001
+                            error = exc
+                else:
+                    still_running = True  # suppressed cancellation and is still going
+                    task.add_done_callback(_retrieve_quietly)
+                if not is_async and not thread_done.is_set():
+                    # Cancelling the task cannot stop a sync agent's thread.
+                    still_running = True
+                    cancelled = False
+            return self._result(
+                input,
+                output,
+                error,
+                start,
+                timeout,
+                deadline_exceeded,
+                still_running,
+                cancelled=cancelled,
+                cancel_requested=cancel_requested,
+                mark=mark,
+            )
+        finally:
+            self._end_run()
+
+    def _begin_run(self) -> None:
+        """One run at a time per probe. Results hold the calls since the previous
+        result, which can't be attributed to one of two runs that overlap in time:
+        one agent's result could then pass on another agent's calls."""
+        with self._lock:
+            if self._running:
+                raise ProbeError(
+                    "another run is already in progress on this probe; overlapping "
+                    "runs can't be told apart in the evidence, so one result could "
+                    "pass on another agent's calls. Use a separate probe for each "
+                    "concurrent run (`with probe() as p:` per agent)"
+                )
+            self._running = True
+
+    def _end_run(self) -> None:
+        with self._lock:
+            self._running = False
 
     def _run_mark(self) -> tuple[int, dict[int, int]]:
-        """Where this run's evidence starts: the end of the evidence of the last
+        """Where the next result's evidence starts: the end of the evidence of the last
         result produced before the run began (the start of the probe for the
         first run). Calls made between runs belong to the next run; calls from
-        earlier runs never do. Runs that overlap in time share evidence."""
+        earlier runs never do. Runs can't overlap (see _begin_run)."""
         with self._lock:
             calls, models = self._evidence_mark
             return calls, dict(models)
@@ -2259,8 +2286,8 @@ class Probe:
             still_running=still_running,
             cancelled=cancelled,
             cancel_requested=cancel_requested,
-            # Only this run's evidence: calls and model requests since the previous
-            # result (pending calls included). Earlier runs never count here.
+            # The calls and model requests since the previous result (pending calls
+            # included); earlier results' evidence never counts here.
             calls=self.calls[first_call:],
             scenarios=self.scenarios(),
             known_tools=list(self._known_tools),
