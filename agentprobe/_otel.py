@@ -32,6 +32,9 @@ class _NoopSpan:
     def record_exception(self, *args: Any, **kwargs: Any) -> None:
         pass
 
+    def add_event(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
 
 class _NoopTracer:
     @contextmanager
@@ -46,3 +49,28 @@ def get_tracer(name: str) -> Any:
     except ImportError:
         return _NoopTracer()
     return trace.get_tracer(name)
+
+
+def record_error(span: Any, exc: BaseException, message: str) -> None:
+    """Record *exc* on *span* the way OpenTelemetry does when a span exits with an
+    exception, but never raise: OpenTelemetry calls ``str(exc)``, and an exception
+    whose ``__str__`` fails would otherwise replace the tool's own exception.
+    *message* is the exception text, already computed safely."""
+    try:
+        span.record_exception(exc)
+    except Exception:  # noqa: BLE001 - telemetry must not change what the agent sees
+        try:
+            span.add_event(
+                "exception",
+                {"exception.type": type(exc).__qualname__, "exception.message": message},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from opentelemetry.trace import Status, StatusCode
+    except ImportError:
+        return
+    try:
+        span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {message}"))
+    except Exception:  # noqa: BLE001
+        pass

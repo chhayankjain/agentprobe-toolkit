@@ -48,6 +48,22 @@ _PATTERNS = (
 )
 
 
+# Characters that no built-in pattern can match inside a single secret (API keys,
+# bearer tokens, JWTs, emails). Cutting a preview window at one of them leaves
+# every built-in match that starts in the shown part intact; a key/value pair
+# whose value is cut is still redacted (an unterminated value runs to the end).
+_SAFE_CUT = re.compile(r"""[\s,;()\[\]<>"\\]""")
+_PREVIEW_MARGIN = 4096  # characters redacted beyond the shown part
+_PREVIEW_SCAN = 1 << 20  # how far to look for a safe cut before redacting everything
+
+
+def shorten(text: str, limit: int, *, cut: bool = False) -> str:
+    """At most *limit* characters, ending in ``...`` when anything was dropped."""
+    if len(text) <= limit and not cut:
+        return text
+    return text[: limit - 3] + "..."
+
+
 def _normalize(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", key.lower())
 
@@ -81,6 +97,7 @@ class Redactor:
         self.custom_keys = {_normalize(k) for k in keys}
         self.keys = {_normalize(k) for k in _DEFAULT_KEYS} | self.custom_keys
         self.patterns = list(_PATTERNS)
+        self._custom_patterns = bool(patterns)
         for pattern in patterns:
             try:
                 compiled = re.compile(pattern)
@@ -161,7 +178,7 @@ class Redactor:
                 value: Any = raw_value
                 if value in ("true", "false"):
                     value = value == "true"
-                else:
+                elif "\\" not in value:  # parsing an invalid escape emits SyntaxWarning
                     try:
                         value = ast.literal_eval(value)
                     except (SyntaxError, ValueError):
@@ -181,6 +198,26 @@ class Redactor:
                     text, lambda part: pattern.sub(lambda m: self.marker(m[0], label), part)
                 )
             return text
+
+    def preview(self, text: str, limit: int) -> str:
+        """Redact, then shorten to *limit* characters, without redacting all of a
+        long text when only its start is shown.
+
+        The shown part is a prefix of ``self.text(text)``, apart from marker IDs.
+        It can stop early: a quoted or bracketed value that the window cuts is
+        redacted to the window's end, so a preview never shows more than full
+        redaction would. Custom patterns can match anything, so with them the
+        whole text is redacted.
+        """
+        if not self.enabled:
+            return shorten(text, limit)
+        start = limit + _PREVIEW_MARGIN
+        if self._custom_patterns or len(text) <= start:
+            return shorten(self.text(text), limit)
+        cut = _SAFE_CUT.search(text, start, start + _PREVIEW_SCAN)
+        if cut is None:  # one enormous token: no safe place to cut it
+            return shorten(self.text(text), limit)
+        return shorten(self.text(text[: cut.start()]), limit, cut=True)
 
     def mapping(self, items: list[tuple[str, Any]]) -> dict[str, Any]:
         """Redact keys without overwriting entries, even literal marker-like keys."""

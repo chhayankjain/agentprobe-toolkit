@@ -612,7 +612,7 @@ def test_to_dict_includes_model_calls():
         m = p.model(script.tool_call("lookup", raw_args="{"), script.reply("x"), max_calls=2)
         r = p.run(lambda q: agent_loop(m.langchain(), q), "x")
     d = json.loads(json.dumps(r.to_dict()))
-    assert d["schema_version"] == "1.3"
+    assert d["schema_version"] == "1.4"
     calls = d["observed"]["model_calls"]
     assert [c["outcome"] for c in calls] == ["served", "served"]
     assert calls[0]["returned_tool_calls"][0]["raw_args"] == "{"

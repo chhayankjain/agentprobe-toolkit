@@ -2,10 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+- A tool exception whose `__str__` raises reached the agent as a `RuntimeError` instead of the original exception: the probe's report formatting, and OpenTelemetry's span recording when an SDK is configured, both called `str()` on it. The agent now always receives the original exception, and reports show `<str() of NAME raised ERROR>`. An agent exception like this no longer makes `summary()`, `to_dict()` or `assert_no_crash()` raise.
+- Summaries and assertion messages show previews of long answers and exception messages (500 and 300 characters) instead of the full text, which could put megabytes in a CI log. With redaction on, a large tool result or answer is no longer redacted in full just to show its first 200–500 characters, which added about 2.4 s per 50 MB to the run time measured by `assert_within`. `to_dict()` keeps the full, redacted text.
+- The scripted server records a request whose connection is reset part-way through its headers, which previously left no record (the gate passed) and printed a traceback.
+- Redacting a value containing a backslash no longer emits `SyntaxWarning`.
+
 ### Changed
+- A wrapped tool that returns a generator or async generator is marked `unsupported` in the call log and fails the gate: errors raised while it is iterated are not observed, so it can't be evidence. The generator itself is passed through unchanged.
 - Probe reports redact recognized secrets and personal data by default (#102, #134), with additional regex patterns through `redact_patterns=[...]`, sensitive names through `redact_keys=[...]`, and an explicit `redact=False` opt-out. Redacted values have distinguishable per-probe IDs; redacting dictionary keys preserves entries.
 
 > **Upgrading from 1.6.0 (Unreleased):** redaction changes public report snapshots as well as displayed summaries. `CallRecord.args`, `kwargs`, `value`, `exception_message`, and standalone `CallRecord.to_dict()` exports now filter recognized sensitive values. `ProbeResult.summary()`, `to_dict()`, assertion messages and gate failures are filtered too. For example, a positional email in `call.args` becomes a `[REDACTED:email#...]` marker, while `call.raw_args` retains the original email. Tests or consumers that compare report strings must account for these markers; their IDs vary between probes. Use `probe(redact=False)` to restore unredacted reports for local debugging, keeping those reports out of shared logs and artifacts. Tools, agents and assertion comparisons still use original values; raw and exact argument evidence remains unredacted. These options and defaults are **not available in the published 1.6.0 release**, whose reports are unredacted.
+>
+> Reports from `to_dict()` are schema 1.4: each call gains `unsupported` (`null` unless the call can't count as evidence). Tests that wrap a tool returning a generator now fail the gate; wrap a function that consumes the stream and returns the result instead.
 
 ## [1.6.0] - 2026-11-27
 
