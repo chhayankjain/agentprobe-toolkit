@@ -10,6 +10,10 @@
 - A result included the tool calls and scripted-model requests of earlier runs in the same probe, so `assert_called` (and other call assertions) on a later run could pass on a call that run never made. `result.calls` and `result.model_calls` now hold the calls since the previous result, and runs on one probe can no longer overlap (a run started while another is in progress raises `ProbeError`), since overlapping runs' calls can't be told apart.
 - `assert_call_order([])` passed while checking nothing; it now raises `ProbeError`.
 - Redaction gaps found in review: `Authorization` values with schemes other than `Bearer` (`Basic`, `Digest`, `Token`, ...) kept their credentials, PEM private-key blocks and passwords in URLs passed through, and fields named `passwd`, `pwd`, `passphrase`, `credentials`, `auth`, `ssn` or plurals such as `passwords` weren't recognized. A custom pattern that matched empty text put a marker between every character.
+- `p.model()` on a probe that was never entered served steps with no gate to check them; it now raises `ProbeError`, like `p.run()`.
+- The scripted server records a request that stalls or is reset inside its request line (the guide already said it did; only stalls in the headers were recorded), and records a chunked request once (its unread chunks were parsed as a second request).
+- The scripted LangChain model sets `cache=False`, so a global LangChain cache can't answer repeated prompts and bypass the script.
+- The scripted-model guide no longer says every concurrent model call is rejected: concurrent calls are served in arrival order, and `ScriptOverlap` only catches a request that overlaps a response being built.
 - String arguments longer than 10,000 characters are stored as previews in call snapshots (exact copies keep the full value), so a multi-megabyte argument no longer adds redaction time to the run.
 
 ### Changed

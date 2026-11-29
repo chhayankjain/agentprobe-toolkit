@@ -112,6 +112,8 @@ class ScriptedChatModel(BaseChatModel):
         tool_choice: str | None = None,
         **kwargs: Any,
     ) -> Runnable[Any, AIMessage]:
+        # tool_choice is accepted for compatibility and ignored: the script, not
+        # the request, decides whether the model calls a tool (documented).
         formatted = [convert_to_openai_tool(t) for t in tools]
         return self.bind(tools=formatted, **kwargs)
 
