@@ -273,7 +273,9 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             # The standard library handles a timeout while reading the request line
             # or headers itself, before any do_* method runs. Record it if part of
             # a request had arrived, so a stalled request can't vanish.
-            if format.startswith("Request timed out") and self._received:
+            # A timeout after dispatch (while sending a response) was already
+            # recorded by the handler; record only requests that never got there.
+            if format.startswith("Request timed out") and self._received and not self._dispatched:
                 line = self._started()
                 script._reject_unsupported(
                     [],

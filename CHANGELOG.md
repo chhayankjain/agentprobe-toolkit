@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Redaction took quadratic time on base64 and similar text: the email and JWT patterns started a match at every word boundary (0.43 s for 100 KB of base64, minutes for an image). Both now start only where a run of their characters starts. Previews of whitespace-free values (minified JSON, base64) also no longer redact the whole value inside the run: 5 MB of base64 or minified JSON now adds tens of milliseconds with redaction on (a base64 run is cut only when nothing around it could continue it into an email or JWT). An email in quotes keeps its opening quote.
 - **Security:** the calculator tool in the demo agents (`agentprobe.agents`: LangChain, LangGraph and AutoGen) ran `eval()` on the model's expression. The character allowlist blocked code, but not resource use: `9**9**9**9` ran for hours, so a model, or text it read, could hang the process. The calculator now evaluates the same arithmetic with a bounded parser (no `eval`, at most 500 characters, results under about 1,200 digits, and no arithmetic on tuples, so `(1,)*10**9` can't allocate); ordinary results are unchanged.
 - `import agentprobe.config` raised `ValueError` when `AGENTPROBE_PROMETHEUS_PORT` wasn't a number, because settings were read at import. `agentprobe.config.settings` is now read on first use, with a clear error naming the variable.
 - Security reports go through GitHub's private vulnerability reporting instead of a personal email address.
