@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- **Security:** the calculator tool in the demo agents (`agentprobe.agents`: LangChain, LangGraph and AutoGen) ran `eval()` on the model's expression. The character allowlist blocked code, but not resource use: `9**9**9**9` ran for hours, so a model, or text it read, could hang the process. The calculator now evaluates the same arithmetic with a bounded parser (no `eval`, at most 500 characters, results under about 1,200 digits); ordinary results are unchanged.
+- `import agentprobe.config` raised `ValueError` when `AGENTPROBE_PROMETHEUS_PORT` wasn't a number, because settings were read at import. `agentprobe.config.settings` is now read on first use, with a clear error naming the variable.
+- Security reports go through GitHub's private vulnerability reporting instead of a personal email address.
 - A tool exception whose `__str__` raises reached the agent as a `RuntimeError` instead of the original exception: the probe's report formatting, and OpenTelemetry's span recording when an SDK is configured, both called `str()` on it. The agent now always receives the original exception, and reports show `<str() of NAME raised ERROR>`. An agent exception like this no longer makes `summary()`, `to_dict()` or `assert_no_crash()` raise.
 - Summaries and assertion messages show previews of long answers, exception messages and regex matches (500, 300 and 200 characters) instead of the full text, which could put megabytes in a CI log; every assertion name and message is capped at 2,000 characters. With redaction on, a large tool result or answer is no longer redacted in full just to show its first 200–500 characters, which added about 2.4 s per 50 MB to the run time measured by `assert_within`. `to_dict()` keeps the full, redacted text.
 - The scripted server records a request whose connection is reset part-way through its headers, which previously left no record (the gate passed) and printed a traceback.
