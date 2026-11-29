@@ -562,6 +562,8 @@ def _short(value: Any, limit: int = 200, redactor: Redactor | None = None) -> st
 #: previews; ``to_dict()`` keeps the full (redacted) text.
 _ANSWER_PREVIEW = 500
 _EXCEPTION_PREVIEW = 300
+#: Longer strings in argument and input snapshots are stored as previews.
+_TEXT_SNAPSHOT_LIMIT = 10_000
 _MATCH_PREVIEW = 200
 #: Backstop: no assertion name or message is stored or raised longer than this.
 _MESSAGE_LIMIT = 2000
@@ -768,6 +770,11 @@ def _jsonable(value: Any, _depth: int = 0, redactor: Redactor | None = None) -> 
     paths and enums become strings. Bytes become ``{"type": "bytes", "length",
     "preview"}``. Anything else becomes ``{"type": <qualified name>, "repr": ...}``.
     """
+    if isinstance(value, str) and len(value) > _TEXT_SNAPSHOT_LIMIT:
+        # A preview, so a multi-megabyte argument doesn't make the report huge or
+        # take time to redact inside the run; exact copies keep the full value.
+        shown = redactor.preview(value, _TEXT_SNAPSHOT_LIMIT) if redactor else value
+        return shorten(shown, _TEXT_SNAPSHOT_LIMIT, cut=True) + f" ({len(value)} chars)"
     if value is None or isinstance(value, (bool, int, str)):
         return redactor.value(value) if redactor else value
     if isinstance(value, float):

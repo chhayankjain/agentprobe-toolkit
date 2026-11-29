@@ -27,7 +27,7 @@ steps in :mod:`agentprobe.script`.
 
 When the ``with`` block ends normally, the gate runs: the test fails unless every
 required scenario was exercised and every required assertion passed. A full pytest
-plugin with markers and reports is planned for v1.5.
+plugin with markers and reports is planned (#69).
 """
 
 from __future__ import annotations

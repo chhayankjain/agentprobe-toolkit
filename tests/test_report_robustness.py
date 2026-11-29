@@ -146,6 +146,9 @@ PIECES = [
     "{'api_key': 'opaque, with comma'}",
     '"token": "a b c"',
     "langchain@1.4.9",
+    "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+    "postgres://alice:urlpw42@db/app",
+    "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANpemkey\n-----END PRIVATE KEY-----",
     "plain",
     "x" * 300,
     " ",
@@ -183,7 +186,16 @@ def test_preview_matches_full_redaction(seed):
     # Supported secrets (separated from their neighbours) never appear in it.
     text = " ".join(rng.choice(PIECES) for _ in range(rng.randint(50, 4000)))
     preview = redactor.preview(text, limit)
-    for secret in (KEY, EMAIL, "ghp_" + "b" * 36, "hunter2", "opaque-value"):
+    for secret in (
+        KEY,
+        EMAIL,
+        "ghp_" + "b" * 36,
+        "hunter2",
+        "opaque-value",
+        "dXNlcjpwYXNzd29yZA",
+        "urlpw42",
+        "MIIEvQIBADANpemkey",
+    ):
         assert secret not in preview
 
 
