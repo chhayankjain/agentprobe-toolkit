@@ -231,10 +231,11 @@ def test_generator_result_is_marked_unsupported_and_fails_the_gate():
     call = result.calls[0]
     assert call.outcome == "returned"
     assert call.unsupported and "does not support yet" in call.unsupported
+    assert "lazy iterator" in call.unsupported
     assert result.to_dict()["observed"]["calls"][0]["unsupported"] == call.unsupported
     assert "[UNSUPPORTED" in result.summary()
     assert not gate.passed
-    assert any("call 1 to 'stream' returned a generator" in f for f in gate.failures)
+    assert any("call 1 to 'stream' returned a lazy iterator" in f for f in gate.failures)
 
 
 def test_async_generator_result_is_unsupported():
@@ -259,7 +260,7 @@ def test_generator_failure_mid_stream_is_not_mistaken_for_success_by_the_gate():
         yield 1
         raise ConnectionError("dropped")
 
-    with pytest.raises(AssertionError, match="returned a generator"):
+    with pytest.raises(AssertionError, match="returned a lazy iterator"):
         with probe() as p:
             tool = p.wrap({"stream": stream})["stream"]
 
@@ -272,10 +273,40 @@ def test_generator_failure_mid_stream_is_not_mistaken_for_success_by_the_gate():
             p.run(agent, "q").assert_answer_contains("recovered")
 
 
-def test_lists_and_iterables_that_are_not_generators_are_supported():
+def _boom(_item):
+    raise ConnectionError("failed while the agent consumed the result")
+
+
+@pytest.mark.parametrize(
+    "make",
+    [lambda: map(_boom, [1]), lambda: iter([1, 2]), lambda: filter(None, [1])],
+    ids=["map", "list-iterator", "filter"],
+)
+def test_lazy_iterators_are_unsupported(make):
+    """A lazy iterator's errors happen while the agent consumes it, after the call
+    was recorded as returned (map() raising here passed the gate before)."""
     with probe(enforce=False) as p:
-        tool = p.wrap({"t": lambda: iter([1, 2])})["t"]
-        result = p.run(lambda _: str(list(tool())), "q")
+        tool = p.wrap({"t": make})["t"]
+
+        def agent(_):
+            try:
+                return str(list(tool()))
+            except ConnectionError:
+                return "recovered"
+
+        result = p.run(agent, "q")
+    assert result.calls[0].outcome == "returned"
+    assert result.calls[0].unsupported and "lazy iterator" in result.calls[0].unsupported
+    assert not result.gate().passed
+
+
+@pytest.mark.parametrize(
+    "value", [[1, 2], (1, 2), {"a": 1}, {1, 2}, "text", b"bytes", range(3), {"a": 1}.keys()]
+)
+def test_containers_and_reusable_iterables_are_supported(value):
+    with probe(enforce=False) as p:
+        tool = p.wrap({"t": lambda: value})["t"]
+        result = p.run(lambda _: (tool(), "ok")[1], "q")
     assert result.calls[0].unsupported is None
     assert result.gate().passed
 

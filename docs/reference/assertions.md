@@ -47,7 +47,7 @@ They are **unassessed**, not passed, when the run ended before the model could h
 | `assert_called(tool)` | The tool was called at least once | 1.4 |
 | `assert_not_called(tool)` | The tool was never called | 1.4 |
 | `assert_called_with(tool, *args, **kwargs)` | **Any** call had these arguments; arguments you leave out aren't checked | 1.5 |
-| `assert_call_order([...])` | The tools were called in this order, other calls allowed between | 1.5 |
+| `assert_call_order([...])` | The tools were called in this order, other calls allowed between; an empty list raises `ProbeError` | 1.5 |
 | `assert_called_times(tool, n)` | Exactly *n* calls started | 1.5 |
 | `assert_called_at_most(tool, n)` | At most *n* calls started | 1.5 |
 
@@ -71,12 +71,12 @@ An assertion that can't be decided is **unassessed**, never passed: for example 
 | `raw_output` | What the agent returned, unchanged |
 | `exception` | The exception that escaped the agent, or `None` |
 | `elapsed_ms`, `deadline_exceeded`, `still_running`, `cancelled` | Timing and deadline outcome |
-| `calls` | The call log: one `CallRecord` per tool call, in the order calls started |
+| `calls` | This run's call log: one `CallRecord` per tool call since the previous result, in the order calls started (`p.calls` has every call) |
 | `scenarios` | One `ScenarioEvidence` per declared scenario |
 | `assertions` | Every assertion made, with status and message |
 | `retries`, `fallbacks` | **Inferred** from the call log: a tool called again after it raised; a different tool called after one raised |
 
-Each `CallRecord` has the tool name, arguments (`args`, `kwargs`, a JSON-safe snapshot), `status`, `outcome`, `value` or `exception_type`, `injected` and `fault`, and timing. A call is recorded when it **starts**, with `status="pending"` and `outcome=None`; when it finishes, `status` becomes `"completed"` and `outcome` `"returned"` or `"raised"`. A call still running at the deadline stays pending in the result, so check `outcome` before reading `value`. `unsupported` explains why a call can't count as evidence (for example, the tool returned a generator); any such call fails the gate.
+Each `CallRecord` has the tool name, arguments (`args`, `kwargs`, a JSON-safe snapshot), `status`, `outcome`, `value` or `exception_type`, `injected` and `fault`, and timing. A call is recorded when it **starts**, with `status="pending"` and `outcome=None`; when it finishes, `status` becomes `"completed"` and `outcome` `"returned"` or `"raised"`. A call still running at the deadline stays pending in the result, so check `outcome` before reading `value`. `unsupported` explains why a call can't count as evidence (for example, the tool returned a lazy iterator such as a generator or `map()`); any such call fails the gate.
 
 ## Reports
 

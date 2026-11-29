@@ -378,6 +378,10 @@ class ScriptedModel:
 
     # ---- evidence ----------------------------------------------------------------------
 
+    def _request_count(self) -> int:
+        with self._lock:
+            return len(self._records)
+
     @property
     def calls(self) -> list[ModelCallRecord]:
         """Snapshot of every request, in arrival order."""

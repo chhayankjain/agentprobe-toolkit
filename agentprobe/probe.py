@@ -41,6 +41,7 @@ Design contract (see ``docs/instrumentation.md``):
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import concurrent.futures
 import contextlib
 import contextvars
@@ -576,10 +577,10 @@ def _exc_text(exc: BaseException) -> str:
         return f"<str() of {type(exc).__name__} raised {type(err).__name__}>"
 
 
-_GENERATOR_UNSUPPORTED = (
-    "returned a generator, which AgentProbe does not support yet: errors raised while "
-    "it is iterated are not observed. Wrap a function that consumes the stream and "
-    "returns the result instead"
+_ITERATOR_UNSUPPORTED = (
+    "returned a lazy iterator (a generator, map(), a file, ...), which AgentProbe does "
+    "not support yet: errors raised while it is consumed are not observed. Wrap a "
+    "function that consumes it and returns a list or the result instead"
 )
 
 _UNSERIALIZED_CALL_FIELDS = frozenset(
@@ -1200,6 +1201,10 @@ class ProbeResult:
             raise ProbeError("call order must be a sequence of tool names")
         if not all(isinstance(tool, str) for tool in tools):
             raise ProbeError("call order must contain only tool names")
+        if not tools:
+            raise ProbeError(
+                "call order needs at least one tool name; an empty order checks nothing"
+            )
         name = f"tool call order {list(tools)!r}"
         selected = set(tools)
         calls = sorted(
@@ -1571,6 +1576,9 @@ class Probe:
         redact_patterns: Sequence[RedactionPattern] = (),
     ) -> None:
         self._redactor = Redactor(redact, redact_keys, patterns=redact_patterns)
+        #: (call-log length, {scripted model id: request count}) at the end of the
+        #: last result; the next run's evidence starts here.
+        self._evidence_mark: tuple[int, dict[int, int]] = (0, {})
         self._lock = threading.RLock()
         self._rules: list[_Rule] = []
         self._calls: list[CallRecord] = []
@@ -1705,10 +1713,14 @@ class Probe:
             self._models.append(m)
             return m
 
-    def _model_calls(self) -> list[ModelCallRecord]:
+    def _model_calls(self, since: dict[int, int] | None = None) -> list[ModelCallRecord]:
+        """Requests to every scripted model; with *since*, only those after each
+        model's count in it (a model created later contributes all its requests)."""
         with self._lock:
             models = list(self._models)
-        return [r for m in models for r in m.calls]
+        if since is None:
+            return [r for m in models for r in m.calls]
+        return [r for m in models for r in m.calls[since.get(id(m), 0) :]]
 
     def _model_problems(self) -> list[str]:
         with self._lock:
@@ -1900,8 +1912,10 @@ class Probe:
             if exc is None:
                 rec.outcome = "returned"
                 rec.value = _short(value, redactor=self._redactor)
-                if inspect.isgenerator(value) or inspect.isasyncgen(value):
-                    rec.unsupported = _GENERATOR_UNSUPPORTED
+                # Any iterator defers work (and its errors) until it is consumed;
+                # a list's iterator can't be told apart from map() or a generator.
+                if isinstance(value, (collections.abc.Iterator, collections.abc.AsyncIterator)):
+                    rec.unsupported = _ITERATOR_UNSUPPORTED
             else:
                 rec.outcome = "raised"
                 rec.exception_type = type(exc).__name__
@@ -2032,6 +2046,7 @@ class Probe:
                 return asyncio.run(_await(res))
             return res
 
+        mark = self._run_mark()
         start = time.perf_counter()
         output: Any = None
         error: BaseException | None = None
@@ -2069,7 +2084,15 @@ class Probe:
                     except Exception as exc:  # noqa: BLE001
                         error = exc
         return self._result(
-            input, output, error, start, timeout, deadline_exceeded, still_running, cancelled=False
+            input,
+            output,
+            error,
+            start,
+            timeout,
+            deadline_exceeded,
+            still_running,
+            cancelled=False,
+            mark=mark,
         )
 
     async def arun(
@@ -2124,6 +2147,7 @@ class Probe:
                 result = await result
             return result
 
+        mark = self._run_mark()
         start = time.perf_counter()
         task = asyncio.ensure_future(invoke())
         output: Any = None
@@ -2182,7 +2206,27 @@ class Probe:
             still_running,
             cancelled=cancelled,
             cancel_requested=cancel_requested,
+            mark=mark,
         )
+
+    def _run_mark(self) -> tuple[int, dict[int, int]]:
+        """Where this run's evidence starts: the end of the evidence of the last
+        result produced before the run began (the start of the probe for the
+        first run). Calls made between runs belong to the next run; calls from
+        earlier runs never do. Runs that overlap in time share evidence."""
+        with self._lock:
+            calls, models = self._evidence_mark
+            return calls, dict(models)
+
+    def _advance_evidence_mark(self) -> None:
+        with self._lock:
+            models = list(self._models)
+            calls = max(self._evidence_mark[0], len(self._calls))
+            marks = dict(self._evidence_mark[1])
+        for m in models:
+            marks[id(m)] = max(marks.get(id(m), 0), m._request_count())
+        with self._lock:
+            self._evidence_mark = (calls, marks)
 
     def _result(
         self,
@@ -2196,10 +2240,12 @@ class Probe:
         *,
         cancelled: bool,
         cancel_requested: bool = False,
+        mark: tuple[int, dict[int, int]] = (0, {}),
     ) -> ProbeResult:
         elapsed_ms = (time.perf_counter() - start) * 1000
         finished = not (still_running or cancelled)
         answer = _answer_text(output) if (finished and error is None) else None
+        first_call, model_marks = mark
         with self._lock:
             signatures = dict(self._signatures)
         result = ProbeResult(
@@ -2213,10 +2259,12 @@ class Probe:
             still_running=still_running,
             cancelled=cancelled,
             cancel_requested=cancel_requested,
-            calls=self.calls,  # frozen snapshot, pending calls included
+            # Only this run's evidence: calls and model requests since the previous
+            # result (pending calls included). Earlier runs never count here.
+            calls=self.calls[first_call:],
             scenarios=self.scenarios(),
             known_tools=list(self._known_tools),
-            model_calls=self._model_calls(),
+            model_calls=self._model_calls(since=model_marks),
             model_problems=self._model_problems(),
             scripted_models=len(self._models),
             _redactor=self._redactor,
@@ -2224,6 +2272,7 @@ class Probe:
         )
         with self._lock:
             self._results.append(result)
+        self._advance_evidence_mark()
         return result
 
     # ---- gate ------------------------------------------------------------------------
