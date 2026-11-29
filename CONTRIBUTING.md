@@ -15,6 +15,12 @@ pip install -e ".[dev,plotting]"   # no model or API key needed for the offline 
 # Run tests
 pytest tests/ examples/your_agent -v -m "not slow and not integration"
 
+# With coverage (CI fails below the floor in pyproject.toml)
+pytest tests/ -m "not slow and not integration" --cov
+
+# The AutoGen adapter tests need pyautogen 0.1.14 and openai<1, which conflict
+# with langchain-openai: run them in a separate venv with `pip install -e ".[dev,autogen]"`
+
 # Run linter
 ruff check agentprobe/ tests/ examples/
 ruff format --check agentprobe/ tests/ examples/

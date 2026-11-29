@@ -45,9 +45,29 @@ jobs:
       - name: Run tests
         # AGENTPROBE_REQUIRE_CLIENTS: the scripted-model client tests (OpenAI SDK,
         # pydantic-ai) must run here, never skip.
+        # Coverage is measured on one Python version (3.12); the report is uploaded and
+        # the run fails below the floor set in pyproject.toml ([tool.coverage.report]).
         env:
           AGENTPROBE_REQUIRE_CLIENTS: "1"
-        run: pytest tests/ -v --tb=short -m "not slow and not integration"
+          COVERAGE_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=term --cov-report=xml' || '' }}
+        run: pytest tests/ -v --tb=short -m "not slow and not integration" $COVERAGE_ARGS
+
+      - name: Coverage summary
+        if: matrix.python-version == '3.12' && always() && hashFiles('coverage.xml') != ''
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          root = ET.parse("coverage.xml").getroot()
+          line, branch = float(root.get("line-rate")), float(root.get("branch-rate"))
+          print(f"### Coverage\n\nLines {line:.1%}, branches {branch:.1%} (offline suite, Python 3.12)")
+          PY
+
+      - name: Upload coverage report
+        if: matrix.python-version == '3.12' && always() && hashFiles('coverage.xml') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.xml
 
       - name: Run the own-agent example and tutorial tests
         run: pytest examples/your_agent -v --tb=short --junitxml=agentprobe-example.xml
@@ -56,6 +76,29 @@ jobs:
         run: |
           python -m py_compile examples/real_model_agent/*.py examples/third_party_agent/*.py
           pytest examples/real_model_agent examples/third_party_agent -v --tb=short -m "not slow and not integration"
+
+  autogen:
+    # The AutoGen adapter targets pyautogen 0.1.14, which needs the pre-1.0 openai
+    # client and so can't share an environment with langchain-openai. Its tests skip
+    # in the main job; here they must run (AGENTPROBE_REQUIRE_AUTOGEN).
+    name: test (autogen)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,autogen]"
+
+      - name: Run tests
+        env:
+          AGENTPROBE_REQUIRE_AUTOGEN: "1"
+        run: pytest tests/ --tb=short -m "not slow and not integration" -rs
 
   platforms:
     # Threads, timeouts, sockets and the scripted HTTP server behave differently
