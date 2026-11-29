@@ -510,9 +510,11 @@ def test_converted_values_redacted_in_standalone_call_exports(value, redact):
         assert call.raw_args[0] is value
         assert call.raw_kwargs["data"] is payload
         exported = json.dumps(call.to_dict())
-        assert (text in exported) is (not redact)
+        # As JSON encodes it: a Windows path's backslashes are escaped.
+        encoded = json.dumps(text)[1:-1]
+        assert (encoded in exported) is (not redact)
         assert call.args[0] == call.kwargs["data"]["nested"][0]
-    assert (text in json.dumps(result.to_dict())) is (not redact)
+    assert (json.dumps(text)[1:-1] in json.dumps(result.to_dict())) is (not redact)
 
 
 def test_path_email_uses_default_redaction_in_call_snapshot():

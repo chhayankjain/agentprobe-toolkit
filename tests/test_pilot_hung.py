@@ -131,9 +131,10 @@ def test_pilot_rejects_hung_baseline(mock_run):
     """Pilot must abort immediately on first hung baseline — only 1 condition called."""
     mock_run.return_value = _hung_baseline()
 
+    import tempfile
+
     with pytest.MonkeyPatch.context() as mp:
-        mp.chdir("/tmp")
-        import tempfile
+        mp.chdir(tempfile.gettempdir())  # not "/tmp": it doesn't exist on Windows
 
         with tempfile.TemporaryDirectory() as tmpdir:
             from pathlib import Path

@@ -181,6 +181,13 @@ def _same(a: Any, b: Any) -> bool:
         return False
 
 
+def _message(exc: BaseException) -> str | None:
+    try:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - __str__ of arbitrary user exceptions
+        return None
+
+
 def _clone_exception(exc: BaseException) -> BaseException:
     """A fresh copy of *exc* for each injection, or ``ProbeError`` if one can't be made.
 
@@ -216,6 +223,18 @@ def _clone_exception(exc: BaseException) -> BaseException:
             pass  # read-only; the check below reports it if it differs
     new.__cause__ = exc.__cause__
     new.__suppress_context__ = exc.__suppress_context__
+    if _message(new) != _message(exc):
+        # A C-level field can be unset or explicitly None and read back as None
+        # either way, yet change the message: on Windows, OSError(2, "x", "a",
+        # None, "b") stores winerror=None and prints "[WinError None] ...". Set
+        # every field explicitly and let the comparison below decide.
+        for name in fields:
+            value = getattr(exc, name, _MISSING)
+            if value is not _MISSING:
+                try:
+                    setattr(new, name, value)
+                except (AttributeError, TypeError):
+                    pass
 
     differs = [
         name

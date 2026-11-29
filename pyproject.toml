@@ -72,6 +72,7 @@ dev = [
     "agentprobe-toolkit[research]",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
+    "pytest-timeout>=2.3.0",
     "ruff>=0.7.0",
     "mypy>=1.11.0",
 ]
@@ -149,6 +150,9 @@ include = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# A hung test fails after this many seconds instead of stalling CI (the slowest
+# offline test takes about 2 s).
+timeout = 120
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests requiring live LLM APIs",
