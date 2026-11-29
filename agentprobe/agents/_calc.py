@@ -35,9 +35,10 @@ _UNARY: dict[type[ast.unaryop], Callable[[Any], Any]] = {
 
 
 def evaluate(expression: str) -> Any:
-    """Evaluate +, -, *, /, //, ** and parentheses on int and float literals
-    (and comma-separated tuples of them, as ``eval`` did). Raises ValueError for
-    anything else, and for results or intermediate values that are too large."""
+    """Evaluate +, -, *, /, //, ** and parentheses on int and float literals.
+    Comma-separated values give a tuple, as ``eval`` did, but tuples can't be
+    operands. Raises ValueError for anything else, and for results or
+    intermediate values that are too large."""
     if len(expression) > MAX_EXPRESSION_LENGTH:
         raise ValueError(f"expression longer than {MAX_EXPRESSION_LENGTH} characters")
     try:
@@ -59,13 +60,22 @@ def _eval(node: ast.AST) -> Any:
     if isinstance(node, ast.Tuple):
         return tuple(_eval(element) for element in node.elts)
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
-        return _UNARY[type(node.op)](_eval(node.operand))
+        return _UNARY[type(node.op)](_number(_eval(node.operand)))
     if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
-        left, right = _eval(node.left), _eval(node.right)
+        left, right = _number(_eval(node.left)), _number(_eval(node.right))
         if isinstance(node.op, ast.Pow):
             _check_power(left, right)
         return _check(_BINARY[type(node.op)](left, right))
     raise ValueError(f"unsupported expression: {ast.dump(node)[:60]}")
+
+
+def _number(value: Any) -> Any:
+    """Arithmetic only on numbers, checked before the operation runs: on a tuple,
+    ``*`` and ``+`` build new tuples, so ``(1,)*10**9`` would allocate before any
+    size check. Tuples are values only; the input limit bounds their size."""
+    if type(value) not in (int, float):
+        raise ValueError("arithmetic is only supported on numbers, not on tuples")
+    return value
 
 
 def _check_power(base: Any, exponent: Any) -> None:
