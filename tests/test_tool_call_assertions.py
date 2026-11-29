@@ -51,7 +51,8 @@ def test_call_order_uses_invocation_and_consumes_each_occurrence():
     # The nested check finishes before submit. It was invoked second.
     assert result.calls[1].completed_seq < result.calls[0].completed_seq
     result.assert_call_order(["submit", "check", "check"])
-    result.assert_call_order([])
+    with pytest.raises(ProbeError, match="at least one tool name"):
+        result.assert_call_order([])  # used to pass while checking nothing
     with pytest.raises(ProbeError):
         result.assert_call_order("check")
     result.assert_call_order(["check", "submit"], required=False)
