@@ -290,6 +290,7 @@ class TestOverlap:
                 llm.invoke("b")
             release.set()
             t.join(5)
+            assert not t.is_alive()
         assert out[0].content == "first"
         assert [c.outcome for c in m.calls] == ["served", "overlap"]
         failures = gate_failures(p)
@@ -1065,23 +1066,38 @@ class TestReviewGaps:
             set_llm_cache(previous)
         assert (first, second) == ("one", "two")  # the cache answered "one" twice
 
-    def test_concurrent_calls_are_served_in_arrival_order(self):
-        """Documented behaviour: truly concurrent calls aren't detected; each gets
-        the next step in the order the requests arrive."""
+    def test_calls_from_different_threads_get_steps_in_arrival_order(self):
+        """Documented behaviour: steps go to requests in the order they arrive,
+        whichever thread sends them. Synchronised explicitly, so the result doesn't
+        depend on scheduling; a request that overlaps a response being built is
+        rejected instead (TestOverlap forces that case)."""
         with probe() as p:
             m = p.model(script.reply("A"), script.reply("B"))
             llm = m.langchain()
-            outs: list[str] = []
-            barrier = threading.Barrier(2)
+            outs: dict[str, str] = {}
+            errors: list[BaseException] = []
+            first_done = threading.Event()
 
-            def call() -> None:
-                barrier.wait()
-                outs.append(llm.invoke("x").content)
+            def call(name: str, after: threading.Event | None) -> None:
+                try:
+                    if after is not None:
+                        assert after.wait(5), "the first call never finished"
+                    outs[name] = llm.invoke(name).content
+                except BaseException as exc:  # surfaced below, not lost in the thread
+                    errors.append(exc)
+                finally:
+                    if name == "first":
+                        first_done.set()
 
-            threads = [threading.Thread(target=call) for _ in range(2)]
+            threads = [
+                threading.Thread(target=call, args=("second", first_done)),
+                threading.Thread(target=call, args=("first", None)),
+            ]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join(5)
-        assert sorted(outs) == ["A", "B"]
+            assert not any(t.is_alive() for t in threads)
+            assert errors == []
+        assert outs == {"first": "A", "second": "B"}
         assert [c.step for c in m.calls] == [1, 2]
