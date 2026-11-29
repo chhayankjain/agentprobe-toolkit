@@ -48,7 +48,13 @@ _PEM = re.compile(
 _URL_PASSWORD = re.compile(r"://[^\s/@:]*:(?P<secret>[^\s/@]+)@")
 _PATTERNS = (
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")),
+    # Lookbehind, not \b: a match may start only where a run of token characters
+    # starts. With \b, "eyJ-eyJ-..." started an attempt at every "eyJ", each
+    # scanning the rest of the run for a dot (quadratic).
+    (
+        "jwt",
+        re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    ),
     (
         "api_key",
         re.compile(
@@ -65,21 +71,78 @@ _PATTERNS = (
     (
         "email",
         re.compile(
-            r"\b[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
+            # Start only where a run of local-part characters starts (see "jwt"):
+            # with \b, base64 ('+' and '/' make a boundary at almost every
+            # character) was scanned from each boundary to the end (quadratic).
+            # "'" is left out: emails are usually quoted in reprs ('a@b.com'), and a
+            # match must not swallow the opening quote.
+            r"(?<![A-Za-z0-9.!#$%&*+/=?^_`{|}~-])[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+"
+            r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
         ),
     ),
 )
 
 
-# Whitespace: no built-in single-token secret can contain it (API keys, bearer
-# tokens, JWTs, emails, URL user information). Cutting a preview window there
-# leaves every built-in match that starts in the shown part intact. Values that
-# can contain whitespace (quoted or bracketed key/value values, Authorization
-# headers, PEM blocks) are redacted to the window's end when cut. Punctuation is
-# not safe: URL passwords may contain commas, semicolons and brackets.
-_SAFE_CUT = re.compile(r"\s")
+# Where a preview window may end. Whitespace: no built-in single-token secret
+# contains it. '"', '<', '>', '\\', '[', ']': API keys, bearer tokens, JWTs and
+# emails don't use them, but a (malformed) URL password can, so a cut there is
+# skipped when it could be inside URL user information (see _cut_point). Values
+# that can contain these characters (quoted or bracketed key/value values,
+# Authorization headers, PEM blocks) are redacted to the window's end when cut.
+# Commas, semicolons and parentheses are never cut points.
+_SAFE_CUT = re.compile(r'[\s"<>\\\[\]]')
+_USERINFO_END = re.compile(r"[\s/@]")
+# A base64 or base64url run: only API-key patterns (a fixed prefix, then an
+# open-ended tail) can match inside one, and a cut tail still matches. JWTs and
+# emails need '.' or '@'.
+_BASE64_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-"
+_NOT_BASE64 = re.compile(r"[^A-Za-z0-9+/=_-]")
+# Characters that can bound a base64 run without continuing a token: whitespace,
+# quotes, angle and square brackets, parentheses, commas, semicolons. None of them
+# may be a character an email local part, JWT, API key or bearer token can contain
+# (so not '{', '}', '.', '@', ':'); tests/test_redaction_boundaries.py checks this.
+_RUN_BOUNDARY = frozenset(" \t\r\n\f\v\"'<>\\[](),;")
 _PREVIEW_MARGIN = 4096  # characters redacted beyond the shown part
 _PREVIEW_SCAN = 1 << 20  # how far to look for a safe cut before redacting everything
+
+
+def _cut_point(text: str, start: int) -> int | None:
+    """A safe place to end a preview window, at or after *start*."""
+    position, end = start, start + _PREVIEW_SCAN
+    for _ in range(64):
+        found = _SAFE_CUT.search(text, position, end)
+        if found is None:
+            break
+        cut = found.start()
+        if text[cut].isspace() or not _in_url_userinfo(text, cut):
+            return cut
+        position = cut + 1
+    # Inside one long base64 run (an image, a file). Safe only if the run is
+    # bounded on both sides by characters that can't extend it into another
+    # token: it starts the text or follows whitespace, a quote or a bracket (not
+    # '.', ':' or '@': a JWT segment, a URL password), and it ends the text or is
+    # followed by one (not '@' or '.': "aaaa...@example.com" is an email and
+    # "eyJAAAA....payload.sig" a JWT whose punctuation comes after the cut).
+    # Anything else is ambiguous: redact the whole text.
+    # A run inside URL user information may be (part of) a password, whatever
+    # surrounds it; the URL pattern accepts quotes and commas there too.
+    if text[start] in _BASE64_CHARACTERS and not _in_url_userinfo(text, start):
+        run_start = len(text[:start].rstrip(_BASE64_CHARACTERS))
+        before = text[run_start - 1] if run_start else ""
+        after = _NOT_BASE64.search(text, start)
+        following = after.group() if after else ""
+        if (not before or before in _RUN_BOUNDARY) and (
+            not following or following in _RUN_BOUNDARY
+        ):
+            return start
+    return None
+
+
+def _in_url_userinfo(text: str, index: int) -> bool:
+    """Whether *index* could be inside a URL's user information: a "://" before
+    it with no '/', '@' or whitespace in between."""
+    scheme_end = text.rfind("://", 0, index)
+    return scheme_end >= 0 and _USERINFO_END.search(text, scheme_end + 3, index) is None
 
 
 def shorten(text: str, limit: int, *, cut: bool = False) -> str:
@@ -258,10 +321,10 @@ class Redactor:
         start = limit + _PREVIEW_MARGIN
         if self._custom_patterns or len(text) <= start:
             return shorten(self.text(text), limit)
-        cut = _SAFE_CUT.search(text, start, start + _PREVIEW_SCAN)
+        cut = _cut_point(text, start)
         if cut is None:  # one enormous token: no safe place to cut it
             return shorten(self.text(text), limit)
-        return shorten(self.text(text[: cut.start()]), limit, cut=True)
+        return shorten(self.text(text[:cut]), limit, cut=True)
 
     def mapping(self, items: list[tuple[str, Any]]) -> dict[str, Any]:
         """Redact keys without overwriting entries, even literal marker-like keys."""
