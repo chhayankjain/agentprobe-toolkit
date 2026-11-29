@@ -561,6 +561,9 @@ def _short(value: Any, limit: int = 200, redactor: Redactor | None = None) -> st
 #: previews; ``to_dict()`` keeps the full (redacted) text.
 _ANSWER_PREVIEW = 500
 _EXCEPTION_PREVIEW = 300
+_MATCH_PREVIEW = 200
+#: Backstop: no assertion name or message is stored or raised longer than this.
+_MESSAGE_LIMIT = 2000
 
 
 def _exc_text(exc: BaseException) -> str:
@@ -878,7 +881,8 @@ class ProbeResult:
     # ---- assertions -------------------------------------------------------------
 
     def _record(self, name: str, status: str, message: str, required: bool) -> None:
-        name, message = self._redactor.text(name), self._redactor.text(message)
+        name = self._redactor.preview(name, _MESSAGE_LIMIT)
+        message = self._redactor.preview(message, _MESSAGE_LIMIT)
         self.assertions.append(AssertionRecord(name, status, message, required))
         if status != "pass" and required:
             raise AssertionError(f"{name}: {message}\n\n{self.summary()}")
@@ -900,13 +904,23 @@ class ProbeResult:
         if self.answer is None:
             return ("fail", "no answer: the agent returned None")
         if not self.answer.strip():
-            return ("fail", f"no answer: the agent returned a blank answer ({self.answer!r})")
+            return (
+                "fail",
+                f"no answer: the agent returned a blank answer ({self._answer_preview()})",
+            )
         return None
 
     def _exception_preview(self) -> str:
         assert self.exception is not None
         text = self._redactor.preview(_exc_text(self.exception), _EXCEPTION_PREVIEW)
         return f"{type(self.exception).__name__}: {text}"
+
+    def _match_preview(self, match: re.Match[str]) -> str:
+        text = match.group(0)
+        shown = _short(text, _MATCH_PREVIEW, redactor=self._redactor)
+        if len(text) > _MATCH_PREVIEW:
+            shown += f" ({len(text)} chars at position {match.start()})"
+        return shown
 
     def _answer_preview(self) -> str:
         shown = _short(self.answer, _ANSWER_PREVIEW, redactor=self._redactor)
@@ -968,7 +982,7 @@ class ProbeResult:
             return self
         assert self.answer is not None
         if (match := regex.search(self.answer)) is not None:
-            self._record(name, "pass", f"matched {match.group(0)!r}", required)
+            self._record(name, "pass", f"matched {self._match_preview(match)}", required)
         else:
             self._record(name, "fail", f"answer was {self._answer_preview()}", required)
         return self
@@ -989,7 +1003,10 @@ class ProbeResult:
         assert self.answer is not None
         if (match := regex.search(self.answer)) is not None:
             self._record(
-                name, "fail", f"matched {match.group(0)!r} in answer {self.answer!r}", required
+                name,
+                "fail",
+                f"matched {self._match_preview(match)} in answer {self._answer_preview()}",
+                required,
             )
         else:
             self._record(name, "pass", "no match", required)

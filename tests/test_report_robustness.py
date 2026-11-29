@@ -338,3 +338,69 @@ def test_redacting_values_with_backslashes_emits_no_warnings():
         out = Redactor().text(r"password=C:\Users\me\secret token: 'a\qb' api_key=\x")
     assert "C:\\Users" not in out and "a\\qb" not in out
     assert [str(w.message) for w in seen] == []
+
+
+BIG = 1_000_000
+
+
+def _bounded(text, limit=10_000):
+    assert len(text) < limit, f"{len(text)} characters"
+
+
+def test_failed_not_matches_on_a_large_answer_is_bounded():
+    answer = "a" * BIG
+    with probe(enforce=False) as p:
+        result = p.run(lambda _: answer, "q")
+        with pytest.raises(AssertionError) as failed:
+            result.assert_answer_not_matches("a+")
+    _bounded(str(failed.value))
+    assert f"({BIG} chars at position 0)" in str(failed.value)
+    assert result.to_dict()["observed"]["answer"] == answer  # full evidence kept
+
+
+def test_blank_large_answer_is_bounded():
+    answer = " " * BIG
+    with probe(enforce=False) as p:
+        result = p.run(lambda _: answer, "q")
+        with pytest.raises(AssertionError) as failed:
+            result.assert_answer_contains("x")
+    _bounded(str(failed.value))
+    assert "no answer: the agent returned a blank answer" in str(failed.value)
+    assert result.to_dict()["observed"]["answer"] == answer
+
+
+def test_passing_match_on_a_large_answer_keeps_reports_small():
+    answer = "a" * BIG
+    with probe(enforce=False) as p:
+        result = p.run(lambda _: answer, "q")
+        result.assert_answer_matches("a+")
+        record = result.assertions[-1]
+        summary = result.summary()
+        exported = result.to_dict()
+    assert record.status == "pass"
+    _bounded(record.message, 500)
+    _bounded(summary)
+    assert len(json.dumps(exported["asserted"])) < 2_000
+    assert exported["observed"]["answer"] == answer
+
+
+def test_match_preview_hides_a_matched_secret():
+    with probe(enforce=False) as p:
+        result = p.run(lambda _: f"key {KEY} end", "q")
+        result.assert_answer_matches(r"sk-\w+")
+        with pytest.raises(AssertionError) as failed:
+            result.assert_answer_not_matches(r"sk-\w+")
+    assert KEY not in result.assertions[0].message
+    assert KEY not in str(failed.value)
+
+
+def test_every_assertion_message_is_capped():
+    """Backstop for paths that format a user value directly."""
+    needle = "n" * BIG
+    with probe(enforce=False) as p:
+        result = p.run(lambda _: "short answer", "q")
+        with pytest.raises(AssertionError) as failed:
+            result.assert_answer_contains(needle)
+    record = result.assertions[-1]
+    assert len(record.name) <= 2000 and len(record.message) <= 2000
+    _bounded(str(failed.value), 20_000)
