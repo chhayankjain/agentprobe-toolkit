@@ -157,3 +157,24 @@ def test_pem_block_after_a_sensitive_key(prefix):
     off at its first space, so the PEM pattern no longer matched the body."""
     out = R.text(prefix + PEM)
     assert "MIIEpAIBAAKCAQEAs3cr3t" not in out and "c2Vjb25kTGluZU9m" not in out, out
+
+
+@pytest.mark.parametrize("char", list(',;()[]<>"\\'))
+def test_long_url_password_with_punctuation_never_leaks_through_a_preview(char):
+    """Review of #137: previews were cut at punctuation, and URL passwords can
+    contain it; a cut before the closing @ stopped the password from matching."""
+    text = "postgres://alice:" + "a" * 5000 + char + "b" * 100 + "@db/app"
+    with probe(enforce=False) as p:
+        result = p.run(lambda _: text, "q")
+        with pytest.raises(AssertionError) as failed:
+            result.assert_answer_contains("missing")
+    for shown in (result.summary(), str(failed.value), Redactor().preview(text, 500)):
+        assert "aaaaaaaa" not in shown, shown[:200]
+
+
+def test_custom_pattern_with_a_group_named_secret_hides_the_whole_match():
+    """Review of #137: only the built-in URL pattern replaces just its password."""
+    custom = Redactor(patterns=[r"customer-(?P<secret>\d+)-[A-Z]+"])
+    out = custom.text("ref customer-12345-CONFIDENTIAL end")
+    assert "customer-" not in out and "CONFIDENTIAL" not in out and "12345" not in out
+    assert out.startswith("ref [REDACTED:custom#") and out.endswith("] end")

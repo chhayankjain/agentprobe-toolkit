@@ -43,6 +43,9 @@ _PEM = re.compile(
     r"(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)",
     re.S,
 )
+# The password in a URL's userinfo (scheme://user:password@host). Only the password
+# is replaced (see Redactor._replace); anchoring on "://" keeps the search linear.
+_URL_PASSWORD = re.compile(r"://[^\s/@:]*:(?P<secret>[^\s/@]+)@")
 _PATTERNS = (
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")),
@@ -58,12 +61,7 @@ _PATTERNS = (
             r"|hf_[A-Za-z0-9]{20,}|tvly-[A-Za-z0-9_-]{20,})\b"
         ),
     ),
-    (
-        # The password in a URL's userinfo (scheme://user:password@host). Only the
-        # password is replaced; anchoring on "://" keeps the search linear.
-        "password",
-        re.compile(r"://[^\s/@:]*:(?P<secret>[^\s/@]+)@"),
-    ),
+    ("password", _URL_PASSWORD),
     (
         "email",
         re.compile(
@@ -73,11 +71,13 @@ _PATTERNS = (
 )
 
 
-# Characters that no built-in pattern can match inside a single secret (API keys,
-# bearer tokens, JWTs, emails). Cutting a preview window at one of them leaves
-# every built-in match that starts in the shown part intact; a key/value pair
-# whose value is cut is still redacted (an unterminated value runs to the end).
-_SAFE_CUT = re.compile(r"""[\s,;()\[\]<>"\\]""")
+# Whitespace: no built-in single-token secret can contain it (API keys, bearer
+# tokens, JWTs, emails, URL user information). Cutting a preview window there
+# leaves every built-in match that starts in the shown part intact. Values that
+# can contain whitespace (quoted or bracketed key/value values, Authorization
+# headers, PEM blocks) are redacted to the window's end when cut. Punctuation is
+# not safe: URL passwords may contain commas, semicolons and brackets.
+_SAFE_CUT = re.compile(r"\s")
 _PREVIEW_MARGIN = 4096  # characters redacted beyond the shown part
 _PREVIEW_SCAN = 1 << 20  # how far to look for a safe cut before redacting everything
 
@@ -237,7 +237,7 @@ class Redactor:
     def _replace(self, match: re.Match[str], label: str) -> str:
         if not match[0]:
             return ""  # a custom pattern that matches empty text must not mark gaps
-        if "secret" in match.re.groupindex and match["secret"] is not None:
+        if match.re is _URL_PASSWORD:  # custom patterns always hide the whole match
             whole, (a, b) = match[0], match.span("secret")
             offset = match.start()
             return whole[: a - offset] + self.marker(match["secret"], label) + whole[b - offset :]

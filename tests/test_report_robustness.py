@@ -148,6 +148,7 @@ PIECES = [
     "langchain@1.4.9",
     "Authorization: Basic dXNlcjpwYXNzd29yZA==",
     "postgres://alice:urlpw42@db/app",
+    "redis://u:p,w;(x)[y]<z>urlpw77@cache/0",
     "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANpemkey\n-----END PRIVATE KEY-----",
     "plain",
     "x" * 300,
@@ -194,6 +195,7 @@ def test_preview_matches_full_redaction(seed):
         "opaque-value",
         "dXNlcjpwYXNzd29yZA",
         "urlpw42",
+        "urlpw77",
         "MIIEvQIBADANpemkey",
     ):
         assert secret not in preview
