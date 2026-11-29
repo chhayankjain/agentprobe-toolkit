@@ -76,7 +76,7 @@ An assertion that can't be decided is **unassessed**, never passed: for example 
 | `assertions` | Every assertion made, with status and message |
 | `retries`, `fallbacks` | **Inferred** from the call log: a tool called again after it raised; a different tool called after one raised |
 
-Each `CallRecord` has the tool name, arguments (`args`, `kwargs`, a JSON-safe snapshot), `status`, `outcome`, `value` or `exception_type`, `injected` and `fault`, and timing. A call is recorded when it **starts**, with `status="pending"` and `outcome=None`; when it finishes, `status` becomes `"completed"` and `outcome` `"returned"` or `"raised"`. A call still running at the deadline stays pending in the result, so check `outcome` before reading `value`.
+Each `CallRecord` has the tool name, arguments (`args`, `kwargs`, a JSON-safe snapshot), `status`, `outcome`, `value` or `exception_type`, `injected` and `fault`, and timing. A call is recorded when it **starts**, with `status="pending"` and `outcome=None`; when it finishes, `status` becomes `"completed"` and `outcome` `"returned"` or `"raised"`. A call still running at the deadline stays pending in the result, so check `outcome` before reading `value`. `unsupported` explains why a call can't count as evidence (for example, the tool returned a generator); any such call fails the gate.
 
 ## Reports
 

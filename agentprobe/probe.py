@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import copy
 import dataclasses
@@ -59,12 +60,12 @@ import threading
 import time
 import types
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentprobe._otel import get_tracer
-from agentprobe._redaction import RedactionPattern, Redactor
+from agentprobe._otel import get_tracer, record_error
+from agentprobe._redaction import RedactionPattern, Redactor, shorten
 from agentprobe._text import message_text
 from agentprobe._threads import start_daemon
 from agentprobe.errors import ProbeError
@@ -78,9 +79,27 @@ from agentprobe.faults import (
 from agentprobe.script import Step
 from agentprobe.scripted_model import ModelCallRecord, ScriptedModel
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 
 _tracer = get_tracer(__name__)
+
+
+@contextlib.contextmanager
+def _tool_span(name: str, *, injected: bool) -> Iterator[Any]:
+    """A span per tool call. Exceptions are recorded here, not by OpenTelemetry,
+    so recording can never replace the exception the agent receives."""
+    with _tracer.start_as_current_span(
+        f"probe.tool.{name}",
+        attributes={"tool.name": name, "failure.injected": injected},
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        try:
+            yield span
+        except BaseException as exc:
+            record_error(span, exc, _exc_text(exc))
+            raise
+
 
 #: Wrapper keys currently executing in this context. A wrapped LangChain tool's
 #: async method may delegate to its own wrapped sync method; that delegation must
@@ -424,6 +443,9 @@ class CallRecord:
     completed_seq: int | None = None
     after_probe_end: bool = False  # started after the probe closed (never evidence)
     completed_after_close: bool = False  # started while active, finished after close
+    #: Why this call can't count as evidence (for example, the tool returned a
+    #: generator). Any such call fails the gate.
+    unsupported: str | None = None
     #: The live objects your agent passed, kept for debugging only. They are the
     #: caller's objects and may change after the call; evidence and reports use
     #: the snapshots in ``args``/``kwargs``. Never serialized.
@@ -531,9 +553,31 @@ def _short(value: Any, limit: int = 200, redactor: Redactor | None = None) -> st
     except Exception as exc:  # noqa: BLE001 - repr of arbitrary user objects
         text = f"<unrepresentable {type(value).__name__}: {type(exc).__name__}>"
     if redactor is not None:
-        text = redactor.text(text)
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+        return redactor.preview(text, limit)
+    return shorten(text, limit)
 
+
+#: Answers and exception messages shown in summaries and assertion messages are
+#: previews; ``to_dict()`` keeps the full (redacted) text.
+_ANSWER_PREVIEW = 500
+_EXCEPTION_PREVIEW = 300
+
+
+def _exc_text(exc: BaseException) -> str:
+    """``str(exc)``, or a placeholder when the exception's ``__str__`` raises.
+
+    Only the report uses this text; the exception object itself is untouched."""
+    try:
+        return str(exc)
+    except Exception as err:  # noqa: BLE001 - __str__ of arbitrary user exceptions
+        return f"<str() of {type(exc).__name__} raised {type(err).__name__}>"
+
+
+_GENERATOR_UNSUPPORTED = (
+    "returned a generator, which AgentProbe does not support yet: errors raised while "
+    "it is iterated are not observed. Wrap a function that consumes the stream and "
+    "returns the result instead"
+)
 
 _UNSERIALIZED_CALL_FIELDS = frozenset(
     {"raw_args", "raw_kwargs", "exact_args", "exact_kwargs", "signature"}
@@ -851,13 +895,24 @@ class ProbeResult:
         if self.exception is not None:
             return (
                 "fail",
-                f"no answer: the agent raised {type(self.exception).__name__}: {self.exception}",
+                f"no answer: the agent raised {self._exception_preview()}",
             )
         if self.answer is None:
             return ("fail", "no answer: the agent returned None")
         if not self.answer.strip():
             return ("fail", f"no answer: the agent returned a blank answer ({self.answer!r})")
         return None
+
+    def _exception_preview(self) -> str:
+        assert self.exception is not None
+        text = self._redactor.preview(_exc_text(self.exception), _EXCEPTION_PREVIEW)
+        return f"{type(self.exception).__name__}: {text}"
+
+    def _answer_preview(self) -> str:
+        shown = _short(self.answer, _ANSWER_PREVIEW, redactor=self._redactor)
+        if self.answer is not None and len(self.answer) > _ANSWER_PREVIEW:
+            shown += f" ({len(self.answer)} chars; full text in to_dict())"
+        return shown
 
     def assert_answer_contains(
         self, text: str, *, case_sensitive: bool = False, required: bool = True
@@ -872,7 +927,7 @@ class ProbeResult:
         if needle in hay:
             self._record(name, "pass", "found", required)
         else:
-            self._record(name, "fail", f"answer was {self.answer!r}", required)
+            self._record(name, "fail", f"answer was {self._answer_preview()}", required)
         return self
 
     def assert_answer_not_contains(
@@ -891,7 +946,7 @@ class ProbeResult:
         assert self.answer is not None
         hay, needle = (self.answer, text) if case_sensitive else (self.answer.lower(), text.lower())
         if needle in hay:
-            self._record(name, "fail", f"answer was {self.answer!r}", required)
+            self._record(name, "fail", f"answer was {self._answer_preview()}", required)
         else:
             self._record(name, "pass", "absent", required)
         return self
@@ -915,7 +970,7 @@ class ProbeResult:
         if (match := regex.search(self.answer)) is not None:
             self._record(name, "pass", f"matched {match.group(0)!r}", required)
         else:
-            self._record(name, "fail", f"answer was {self.answer!r}", required)
+            self._record(name, "fail", f"answer was {self._answer_preview()}", required)
         return self
 
     def assert_answer_not_matches(
@@ -967,7 +1022,7 @@ class ProbeResult:
         try:
             value = check(self.answer)
         except Exception as exc:  # noqa: BLE001 - reported as the assertion's failure
-            error = f"the check raised {type(exc).__name__}: {exc}"
+            error = f"the check raised {type(exc).__name__}: {_exc_text(exc)}"
         else:
             if inspect.isawaitable(value):
                 # An async check returns a coroutine, which is always truthy; it
@@ -984,14 +1039,14 @@ class ProbeResult:
                 except Exception as exc:  # noqa: BLE001 - e.g. a multi-element NumPy array
                     error = (
                         f"the check's result has no truth value "
-                        f"({type(exc).__name__}: {exc}); return True or False"
+                        f"({type(exc).__name__}: {_exc_text(exc)}); return True or False"
                     )
         if error is not None:
             self._record(name, "fail", error, required)
         elif ok:
             self._record(name, "pass", "check returned a truthy value", required)
         else:
-            self._record(name, "fail", f"answer was {self.answer!r}", required)
+            self._record(name, "fail", f"answer was {self._answer_preview()}", required)
         return self
 
     def assert_no_crash(self, *, required: bool = True) -> ProbeResult:
@@ -1000,9 +1055,7 @@ class ProbeResult:
         if self.still_running or self.cancelled:
             self._record(name, "unassessed", "the agent did not finish", required)
         elif self.exception is not None:
-            self._record(
-                name, "fail", f"{type(self.exception).__name__}: {self.exception}", required
-            )
+            self._record(name, "fail", self._exception_preview(), required)
         else:
             self._record(name, "pass", "none raised", required)
         return self
@@ -1320,8 +1373,8 @@ class ProbeResult:
     def summary(self) -> str:
         lines = ["Observed"]
         if self.exception is not None:
-            lines.append(f"  agent raised {type(self.exception).__name__}: {self.exception}")
-        lines.append(f"  final answer: {self.answer!r}")
+            lines.append(f"  agent raised {self._exception_preview()}")
+        lines.append(f"  final answer: {self._answer_preview()}")
         timing = f"  elapsed: {self.elapsed_ms / 1000:.2f}s"
         if self.deadline_exceeded:
             timing += f" (deadline {self.deadline_seconds:g}s exceeded"
@@ -1343,6 +1396,8 @@ class ProbeResult:
             else:
                 what = f"raised {c.exception_type}: {c.exception_message}"
             fault = f"  [injected: {c.fault}]" if c.injected else ""
+            if c.unsupported:
+                fault += "  [UNSUPPORTED: not evidence, see gate]"
             lines.append(f"  {c.index}. {c.tool}({_call_args(c)}) {what}{fault}")
         lines.append("  scenarios:")
         for s in self.scenarios:
@@ -1387,7 +1442,10 @@ class ProbeResult:
                     "answer": self.answer,
                     "exception": None
                     if self.exception is None
-                    else {"type": type(self.exception).__name__, "message": str(self.exception)},
+                    else {
+                        "type": type(self.exception).__name__,
+                        "message": _exc_text(self.exception),
+                    },
                     "elapsed_ms": round(self.elapsed_ms, 2),
                     "deadline_seconds": self.deadline_seconds,
                     "deadline_exceeded": self.deadline_exceeded,
@@ -1423,6 +1481,9 @@ def _gate(
     model_problems: Sequence[str] = (),
 ) -> GateReport:
     failures: list[str] = list(model_problems)
+    for c in calls:
+        if c.unsupported and not c.after_probe_end:
+            failures.append(f"call {c.index} to {c.tool!r} {c.unsupported}")
     req_s = [s for s in scenarios if s.required]
     for s in req_s:
         if s.status != "exercised":
@@ -1822,10 +1883,12 @@ class Probe:
             if exc is None:
                 rec.outcome = "returned"
                 rec.value = _short(value, redactor=self._redactor)
+                if inspect.isgenerator(value) or inspect.isasyncgen(value):
+                    rec.unsupported = _GENERATOR_UNSUPPORTED
             else:
                 rec.outcome = "raised"
                 rec.exception_type = type(exc).__name__
-                rec.exception_message = self._redactor.text(str(exc))[:300]
+                rec.exception_message = self._redactor.preview(_exc_text(exc), _EXCEPTION_PREVIEW)
             if not rec.after_probe_end and not self._active:
                 rec.completed_after_close = True
 
@@ -1842,10 +1905,7 @@ class Probe:
         started = time.perf_counter()
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
-            with _tracer.start_as_current_span(
-                f"probe.tool.{name}",
-                attributes={"tool.name": name, "failure.injected": action is not None},
-            ) as span:
+            with _tool_span(name, injected=action is not None) as span:
                 rec.span_id = format(span.get_span_context().span_id, "016x")
                 if action is not None and action.kind == "raise":
                     assert action.exc is not None
@@ -1879,10 +1939,7 @@ class Probe:
         started = time.perf_counter()
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
-            with _tracer.start_as_current_span(
-                f"probe.tool.{name}",
-                attributes={"tool.name": name, "failure.injected": action is not None},
-            ) as span:
+            with _tool_span(name, injected=action is not None) as span:
                 rec.span_id = format(span.get_span_context().span_id, "016x")
                 if action is not None and action.kind == "raise":
                     assert action.exc is not None
