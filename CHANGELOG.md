@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- [API stability policy](https://agentprobe-toolkit.pages.dev/stability/) (#86): what semantic versioning covers (`agentprobe.testing`, `agentprobe.faults`, `agentprobe.script`, `agentprobe.errors` and the JSON report schema), how deprecations work, and supported Python versions. A snapshot test of the stable API's structure (names, parameters, async-ness, properties and fields) fails when it changes unintentionally; it doesn't check types or behaviour.
+- `GOVERNANCE.md` (roles and how decisions are made), `MAINTAINERS.md` and `SUPPORT.md` (#87).
+
 ### Fixed
 - Redaction took quadratic time on base64 and similar text: the email and JWT patterns started a match at every word boundary (0.43 s for 100 KB of base64, minutes for an image). Both now start only where a run of their characters starts. Previews of whitespace-free values (minified JSON, base64) also no longer redact the whole value inside the run: 5 MB of base64 or minified JSON now adds tens of milliseconds with redaction on (a base64 run is cut only when nothing around it could continue it into an email or JWT). An email in quotes keeps its opening quote.
 - `import agentprobe.config` raised `ValueError` when `AGENTPROBE_PROMETHEUS_PORT` wasn't a number, because settings were read at import. `agentprobe.config.settings` is now read on first use, with a clear error naming the variable.
@@ -234,3 +238,13 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - Agent adapters for LangGraph, LangChain, and AutoGen
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
+
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.1...main
+[1.6.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.0...v1.6.1
+[1.6.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/chhayankjain/agentprobe-toolkit/releases/tag/v1.0.0

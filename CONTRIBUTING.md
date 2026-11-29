@@ -29,6 +29,8 @@ mypy agentprobe/ tests/test_public_types.py
 - [Good first issues](https://github.com/chhayankjain/agentprobe-toolkit/labels/good%20first%20issue) are small and need no model or API key.
 - Every roadmap issue has **Why / Scope / Acceptance criteria / Where to start / Size**. Comment to claim one. We aim to reply within two working days; see the [maintainer service targets](ROADMAP.md#maintainer-service-targets), including what happens when maintainers are away.
 - Have a real agent? Trying AgentProbe on it and reporting friction (#68) is the most valuable contribution right now.
+- [GOVERNANCE.md](GOVERNANCE.md) describes the roles (contributor, triager, reviewer, maintainer) and how to take on more; current maintainers are in [MAINTAINERS.md](MAINTAINERS.md).
+- Changing the stable API? Read the [API stability policy](docs/stability.md) first: removals and renames need a deprecation, and `tests/test_api_snapshot.py` shows exactly what changed.
 
 ## Workflow
 
