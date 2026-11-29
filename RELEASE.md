@@ -92,13 +92,23 @@ Pushing the tag triggers the **Release** workflow, which:
 1. builds the sdist and wheel and refuses to continue if the tag does not match `pyproject.toml`;
 2. runs `twine check --strict` and installs the wheel in a clean venv;
 3. publishes to PyPI via Trusted Publishing;
-4. creates the GitHub release with auto-generated notes and the built files attached.
+4. creates the GitHub release with auto-generated notes and the built files attached, after attesting their build provenance.
+
+PyPI stores a provenance attestation for each uploaded file as part of trusted publishing.
 
 ### 5. Verify
 
 ```bash
 pip install agentprobe-toolkit==X.Y.Z
 python -c "import agentprobe; print(agentprobe.__version__)"
+
+# Provenance: the PyPI file and the GitHub release copy were both built by release.yml here
+pip install pypi-attestations
+pypi-attestations verify pypi --repository https://github.com/chhayankjain/agentprobe-toolkit \
+    pypi:agentprobe_toolkit-X.Y.Z-py3-none-any.whl
+gh release download vX.Y.Z --pattern '*.whl' --dir /tmp/verify
+gh attestation verify /tmp/verify/agentprobe_toolkit-X.Y.Z-py3-none-any.whl \
+    --repo chhayankjain/agentprobe-toolkit
 ```
 
 Edit the generated GitHub release notes if needed.
