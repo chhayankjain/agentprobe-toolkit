@@ -9,11 +9,15 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please report it responsibly:
+Please report vulnerabilities privately through GitHub, not in a public issue:
 
-1. **Do not** open a public issue
-2. Email [chhayank44@gmail.com](mailto:chhayank44@gmail.com) with details
-3. Include steps to reproduce if possible
-4. Allow reasonable time for a fix before public disclosure
+1. Open [Report a vulnerability](https://github.com/chhayankjain/agentprobe-toolkit/security/advisories/new) (the **Security** tab, then **Report a vulnerability**).
+2. Describe the problem and include steps to reproduce if you can.
+3. Allow reasonable time for a fix before public disclosure.
 
-We aim to acknowledge reports within 48 hours and provide a fix within 7 days for critical issues.
+Only the maintainers can see the report. We aim to acknowledge reports within 48 hours and to fix critical issues within 7 days.
+
+## Scope notes
+
+- The demo agents in `agentprobe.agents` include a calculator tool whose input comes from a model. It evaluates arithmetic only, without `eval`, and refuses very large results.
+- Probe reports redact recognized secrets by default (unreleased; see the docs), but raw evidence such as `raw_args` is not redacted. Don't publish it.

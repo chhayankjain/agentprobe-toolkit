@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class Settings:
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
             otlp_endpoint=os.getenv("AGENTPROBE_OTLP_ENDPOINT"),
             no_console_trace=os.getenv("AGENTPROBE_NO_CONSOLE_TRACE") == "1",
-            prometheus_port=int(os.getenv("AGENTPROBE_PROMETHEUS_PORT", "8000")),
+            prometheus_port=_port(os.getenv("AGENTPROBE_PROMETHEUS_PORT", "8000")),
         )
 
     def require_openai(self) -> str:
@@ -63,5 +64,25 @@ class Settings:
         return self.anthropic_api_key
 
 
-# Module-level singleton — import this rather than constructing Settings manually.
-settings: Settings = Settings.from_env()
+def _port(raw: str) -> int:
+    try:
+        port = int(raw)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:
+        raise ValueError(f"AGENTPROBE_PROMETHEUS_PORT must be a port number, got {raw!r}")
+    return port
+
+
+_settings: Settings | None = None
+
+
+def __getattr__(name: str) -> Any:
+    """``settings`` is read from the environment on first use, not at import: a
+    bad environment variable must not make ``import agentprobe.config`` fail."""
+    global _settings
+    if name == "settings":
+        if _settings is None:
+            _settings = Settings.from_env()
+        return _settings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
