@@ -1,4 +1,5 @@
 [agentprobe.testing]
+class AgentProbeError(Exception)
 class AssertionRecord(object)
     fields: name, status, message, required
 class CallRecord(object)
@@ -11,7 +12,7 @@ class ModelCallAfterProbe(ModelCallRejected)
 class ModelCallRecord(object)
     fields: model, index, front_end, outcome, messages, tools_offered, step, step_description, returned_content, returned_tool_calls, detail, after_probe_end
     def to_dict(self)
-class ModelCallRejected(Exception)
+class ModelCallRejected(AgentProbeError)
 class Probe(object)
     def __init__(self, *, enforce=True, redact=True, redact_keys=(), redact_patterns=())
     active: property
@@ -25,8 +26,8 @@ class Probe(object)
     def run(self, agent, input=None, *args, timeout=None, **kwargs)
     def scenarios(self)
     def wrap(self, tools)
-class ProbeError(Exception)
-class ProbeGateError(AssertionError)
+class ProbeError(AgentProbeError)
+class ProbeGateError(AgentProbeError, AssertionError)
 class ProbeResult(object)
     fields: input, answer, raw_output, exception, elapsed_ms, deadline_seconds, deadline_exceeded, still_running, calls, scenarios, known_tools, cancelled, cancel_requested, assertions, model_calls, model_problems, scripted_models
     def assert_answer(self, check, description=None, *, required=True)
@@ -101,7 +102,8 @@ def tool_call(name, args=None, *, raw_args=None, id=None)
 def tool_calls(*calls)
 
 [agentprobe.errors]
-class HarnessLimitation(Exception)
+class AgentProbeError(Exception)
+class HarnessLimitation(AgentProbeError)
 class ParallelToolCallsUnsupported(HarnessLimitation)
     def __init__(self, n_calls, names)
-class ProbeError(Exception)
+class ProbeError(AgentProbeError)

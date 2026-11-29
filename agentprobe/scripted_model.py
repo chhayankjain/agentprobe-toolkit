@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from agentprobe._redaction import Redactor
-from agentprobe.errors import ProbeError
+from agentprobe.errors import AgentProbeError, ProbeError
 from agentprobe.script import Step, ToolCall
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-class ModelCallRejected(Exception):
+class ModelCallRejected(AgentProbeError):
     """A request to a scripted model was rejected. Recorded, and fails the gate
     (except late requests), even if the agent catches it."""
 

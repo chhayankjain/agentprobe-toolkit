@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
+from agentprobe.errors import AgentProbeError
 from agentprobe.probe import Probe, ProbeGateError, ProbeResult
 
 __version__ = "1.6.0"
@@ -78,6 +79,7 @@ __all__ = [
     "Probe",
     "ProbeResult",
     "ProbeGateError",
+    "AgentProbeError",
     # Injection
     "ToolFailureConfig",
     "ToolFailureInjector",

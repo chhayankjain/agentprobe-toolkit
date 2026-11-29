@@ -1,14 +1,30 @@
-"""Exceptions that describe the harness, not the agent under test.
+"""Exceptions AgentProbe raises about the test or the harness, not the agent.
 
-Trials that end in one of these are recorded with ``status="harness_error"``
-and excluded from every reliability metric, because they say nothing about
-how the agent handles faults.
+Every one of them subclasses :class:`AgentProbeError`, so ``except AgentProbeError``
+catches them all. The faults AgentProbe *injects* (:class:`~agentprobe.faults.ToolCallError`
+and its subclasses) deliberately don't: they stand in for real tool failures, so
+they must look like those to the agent.
+
+Benchmark trials that end in a :class:`HarnessLimitation` are recorded with
+``status="harness_error"`` and excluded from every reliability metric, because
+they say nothing about how the agent handles faults.
 """
 
 from __future__ import annotations
 
 
-class ProbeError(Exception):
+class AgentProbeError(Exception):
+    """Base class for every exception AgentProbe raises to report a problem with
+    the test or the harness: API misuse (:class:`ProbeError`), a failed gate
+    (``ProbeGateError``), a rejected scripted-model request (``ModelCallRejected``)
+    and harness limitations.
+
+    Injected faults (``ToolCallError`` and its subclasses) are not
+    ``AgentProbeError``: they simulate the tool failing.
+    """
+
+
+class ProbeError(AgentProbeError):
     """Misuse of the probe API (bad tool, bad scenario, wrong lifecycle).
 
     Importable from :mod:`agentprobe.testing`; defined here so every module of the
@@ -16,7 +32,7 @@ class ProbeError(Exception):
     """
 
 
-class HarnessLimitation(Exception):
+class HarnessLimitation(AgentProbeError):
     """The harness cannot faithfully run this trial (an adapter limitation)."""
 
 
@@ -37,4 +53,4 @@ class ParallelToolCallsUnsupported(HarnessLimitation):
         )
 
 
-__all__ = ["HarnessLimitation", "ParallelToolCallsUnsupported", "ProbeError"]
+__all__ = ["AgentProbeError", "HarnessLimitation", "ParallelToolCallsUnsupported", "ProbeError"]
