@@ -50,20 +50,11 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.5.0 (2026-11-20) | No required dependencies; answer assertions for varied wording; tool-call assertions; injected timeouts catchable as `TimeoutError`; strict type checking; the docs site | #103, #114, #29 |
 | 1.6.0 (2026-11-27) | Scripted models, to test what your agent does with bad model responses; fixes for ways a test could pass without testing anything | part of #71 |
 | 1.6.1 (2026-11-29) | Security fix for the demo agents' calculator | |
-| Unreleased | Reports redact secrets by default; each result holds only its own run's calls; bounded reports | #102 |
+| 1.7.0 (2026-11-30) | pytest plugin (`probe` fixture, marker, JSON report); reports redact secrets by default; each result holds only its own run's calls; bounded reports; API stability policy; governance and support docs; one base exception class; release provenance; CI on macOS with a coverage floor | #69, #102, #86, #87 |
 
-## Now: hardening before new features
+## Now: real agents, real friction
 
-Making what exists dependable before adding more:
-
-| | Issue |
-|---|---|
-| Per-test timeout; CI on macOS as well as Linux | |
-| API stability policy and a snapshot test of the stable API | #86 |
-| Governance, maintainers and support docs | #87 |
-| Coverage tracking | #30 |
-| Release supply chain: pinned CI actions, build provenance | |
-| One base class for every AgentProbe exception | |
+The hardening work is in 1.7.0. Now: developers trying AgentProbe on their own agents (#68), and fixing whatever gets in their way before adding features.
 
 ## Next: chosen by design partners
 
@@ -73,7 +64,6 @@ Design-partner feedback (#68) decides the order. Candidates:
 
 | | Issue |
 |---|---|
-| pytest plugin: `probe` fixture and marker, shipped in the package | #69 |
 | More outcome assertions, such as "admits failure" | #70 |
 | Live mode for real models, cost guards, pass-rate thresholds (scripted mode shipped in 1.6) | #71 |
 | Failure reports: richer terminal diagnostics and JUnit output for CI viewers | #72 |

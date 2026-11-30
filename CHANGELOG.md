@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-30
+
+A pytest plugin (`def test_x(probe):`), report redaction on by default, results that hold only their own run's calls, and the groundwork for wider use: an API stability policy, governance and support docs, one base exception class, and signed build provenance for release files.
+
+> **Upgrading from 1.6:** reports now redact recognized secrets and email addresses by default, and a result holds only its own run's calls. Both can change what an existing test sees; see the note at the end of this section. Installing 1.7 also registers a pytest plugin; disable it with `-p no:agentprobe` if a `probe` name clashes (a `probe` fixture in your own `conftest.py` already takes precedence).
+
 ### Added
 - **pytest plugin** (#69), installed with the package and loaded automatically (pytest 8 or later): a `probe` fixture gives each test a fresh, entered probe, and the gate runs when the test returns, so a scenario that never fired or a swallowed failed assertion fails the test itself (not its teardown). `@pytest.mark.agentprobe(...)` passes probe options for a test or module, and `pytest --agentprobe-report=PATH` writes every fixture test's outcome (from pytest's setup, call and teardown reports), gate verdict and (redacted) results to one JSON file. On pytest older than 8, installing AgentProbe doesn't affect other tests: only the fixture and the report option refuse, with an explanation (checked in CI on pytest 6.2 and 7.4). A `probe` fixture in your own `conftest.py` takes precedence; `-p no:agentprobe` disables the plugin. `import agentprobe` no longer loads the probe module until it is used, so the plugin adds about a millisecond to pytest sessions that don't use it.
 - [API stability policy](https://agentprobe-toolkit.pages.dev/stability/) (#86): what semantic versioning covers (`agentprobe.testing`, `agentprobe.faults`, `agentprobe.script`, `agentprobe.errors` and the JSON report schema), how deprecations work, and supported Python versions. A snapshot test of the stable API's structure (names, parameters, async-ness, properties and fields) fails when it changes unintentionally; it doesn't check types or behaviour.
@@ -33,7 +39,7 @@
 - CI measures test coverage (lines and branches, 85.94% when added) and fails below 85%, and runs the AutoGen adapter tests in their own job (they need `openai<1`, so they skipped in the main job).
 - Probe reports redact recognized secrets and email addresses by default (#102, #134): API keys, bearer and `Authorization` credentials (any scheme), JWTs, PEM private keys, passwords in URLs and values of sensitive-named fields, with additional regex patterns through `redact_patterns=[...]`, sensitive names through `redact_keys=[...]`, and an explicit `redact=False` opt-out. Redacted values have distinguishable per-probe IDs; redacting dictionary keys preserves entries.
 
-> **Upgrading from 1.6.x (Unreleased):** redaction changes public report snapshots as well as displayed summaries. `CallRecord.args`, `kwargs`, `value`, `exception_message`, and standalone `CallRecord.to_dict()` exports now filter recognized sensitive values. `ProbeResult.summary()`, `to_dict()`, assertion messages and gate failures are filtered too. For example, a positional email in `call.args` becomes a `[REDACTED:email#...]` marker, while `call.raw_args` retains the original email. Tests or consumers that compare report strings must account for these markers; their IDs vary between probes. Use `probe(redact=False)` to restore unredacted reports for local debugging, keeping those reports out of shared logs and artifacts. Tools, agents and assertion comparisons still use original values; raw and exact argument evidence remains unredacted. These options and defaults are **not available in the published 1.6.x releases**, whose reports are unredacted.
+> **Upgrading from 1.6.x:** redaction changes public report snapshots as well as displayed summaries. `CallRecord.args`, `kwargs`, `value`, `exception_message`, and standalone `CallRecord.to_dict()` exports now filter recognized sensitive values. `ProbeResult.summary()`, `to_dict()`, assertion messages and gate failures are filtered too. For example, a positional email in `call.args` becomes a `[REDACTED:email#...]` marker, while `call.raw_args` retains the original email. Tests or consumers that compare report strings must account for these markers; their IDs vary between probes. Use `probe(redact=False)` to restore unredacted reports for local debugging, keeping those reports out of shared logs and artifacts. Tools, agents and assertion comparisons still use original values; raw and exact argument evidence remains unredacted. These options and defaults are not in 1.6.x, whose reports are unredacted.
 >
 > Reports from `to_dict()` are schema 1.4: each call gains `unsupported` (`null` unless the call can't count as evidence). Tests that wrap a tool returning a lazy iterator now fail the gate; wrap a function that consumes it and returns a list or the result instead. A probe that runs the agent more than once now gets the calls since the previous result in each result; use `p.calls` for the whole probe's call log. Concurrent runs on one probe (gathered `arun` calls, threads) now raise `ProbeError`: use a probe per concurrent agent.
 
@@ -245,7 +251,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.1...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...main
+[1.7.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.4.0...v1.5.0

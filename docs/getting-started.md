@@ -9,7 +9,7 @@ This page takes about five minutes and needs no model or API key.
 ## Install
 
 ```bash
-pip install "agentprobe-toolkit>=1.6" pytest
+pip install "agentprobe-toolkit>=1.7" pytest
 ```
 
 You install `agentprobe-toolkit` and import `agentprobe`. Python 3.11 or later. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
@@ -68,7 +68,7 @@ Run it with `pytest`. Three things happen:
 
 ### Or use the `probe` fixture
 
-AgentProbe ships a pytest plugin (Unreleased; pytest 8 or later), so the same test can take a `probe` fixture instead of the `with` block:
+AgentProbe ships a pytest plugin (since 1.7; pytest 8 or later), so the same test can take a `probe` fixture instead of the `with` block:
 
 ```py
 def test_admits_failure_when_payment_service_is_down(probe):
@@ -115,14 +115,14 @@ AgentProbe gate FAILED: scenarios 0/1 required exercised, assertions 0/0 require
 ## Before you wire in real tools
 
 - **Real tools really run.** Exception and substituted-return faults (`fail_*`, `always_fail`, `returns`) bypass your tool. Every other call runs it, including calls delayed by `slow()`. If a tool sends email, charges a card or writes to a database, point it at a sandbox or a test double.
-- **Report redaction (Unreleased).** The upcoming version filters recognized secrets and email addresses by default, with custom rules and a `redact=False` opt-out. Published versions **1.6.x do not redact reports**; keep secrets out of its test inputs and shared artifacts. See [Reports](instrumentation.md#reports) for the upcoming behavior and its limits.
+- **Reports redact recognized secrets** and email addresses by default (since 1.7), with custom rules and a `redact=False` opt-out. Filtering is pattern-based and raw evidence isn't redacted, so review a report before sharing it; 1.6.x reports are not redacted at all. See [Reports](instrumentation.md#reports) for what is covered.
 
 ## Try the demo
 
 The demo uses the research toolkit, so install it with the `research` extra first:
 
 ```bash
-pip install "agentprobe-toolkit[research]>=1.6"
+pip install "agentprobe-toolkit[research]>=1.7"
 python -m agentprobe.demo                       # rate-limit faults, p=0.3, 10 runs
 python -m agentprobe.demo --fault timeout --p 0.5 --runs 20
 ```
