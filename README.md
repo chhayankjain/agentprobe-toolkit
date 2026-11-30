@@ -117,6 +117,8 @@ Built-in faults are `"timeout"`, `"rate_limit"`, `"api_error"` and `"malformed_o
 
 **Assertions** on the answer (`assert_answer_contains`, `assert_answer_not_contains`), on the run (`assert_no_crash`, `assert_within`) and on tool calls (`assert_called`, `assert_not_called`, `assert_called_with`, `assert_call_order`, `assert_called_times`, `assert_called_at_most`). Regex and predicate answer checks (`assert_answer_matches`, `assert_answer(check)`) tolerate varied wording. Every result separates what was **observed**, what was **asserted** and what was **inferred**, and exports versioned JSON with `result.to_dict()`.
 
+**pytest plugin** (Unreleased): a built-in `probe` fixture (`def test_x(probe): ...`) gives each test a fresh probe and runs the gate as part of the test; `pytest --agentprobe-report=agentprobe.json` writes every fault test's outcome and evidence to one file. See [getting started](https://agentprobe-toolkit.pages.dev/getting-started/#or-use-the-probe-fixture).
+
 See the [scenario](https://agentprobe-toolkit.pages.dev/reference/scenarios/) and [assertion](https://agentprobe-toolkit.pages.dev/reference/assertions/) reference for details.
 
 ## Integrations

@@ -119,6 +119,11 @@ autogen = [
     "openai<1.0",
 ]
 
+# The pytest plugin (the `probe` fixture): loaded automatically by pytest;
+# disable with `-p no:agentprobe`.
+[project.entry-points.pytest11]
+agentprobe = "agentprobe.pytest_plugin"
+
 [project.urls]
 Homepage = "https://github.com/chhayankjain/agentprobe-toolkit"
 Documentation = "https://agentprobe-toolkit.pages.dev/"

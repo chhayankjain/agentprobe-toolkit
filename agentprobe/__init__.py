@@ -21,14 +21,16 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-from agentprobe.errors import AgentProbeError
-from agentprobe.probe import Probe, ProbeGateError, ProbeResult
-
 __version__ = "1.6.0"
 
-#: Names loaded on first use, so ``import agentprobe`` stays dependency-free.
+#: Names loaded on first use, so ``import agentprobe`` stays dependency-free and
+#: cheap (the pytest plugin imports this package in every pytest session).
 #: A missing dependency raises ImportError naming the extra to install.
 _LAZY: dict[str, str] = {
+    "AgentProbeError": "agentprobe.errors",
+    "Probe": "agentprobe.probe",
+    "ProbeResult": "agentprobe.probe",
+    "ProbeGateError": "agentprobe.probe",
     "ToolFailureConfig": "agentprobe.injector.tool_failure",
     "ToolFailureInjector": "agentprobe.injector.tool_failure",
     "ToolFailureType": "agentprobe.injector.tool_failure",
@@ -46,6 +48,7 @@ _LAZY: dict[str, str] = {
 if TYPE_CHECKING:
     from agentprobe.benchmark.metrics import AgentMetrics, MetricsCalculator
     from agentprobe.benchmark.runner import BenchmarkConfig, BenchmarkRunner, RunResult
+    from agentprobe.errors import AgentProbeError
     from agentprobe.injector.tool_failure import (
         ToolFailureConfig,
         ToolFailureInjector,
@@ -53,6 +56,7 @@ if TYPE_CHECKING:
     )
     from agentprobe.observer.classifier import FailureCategory, FailureClassifier
     from agentprobe.observer.tracer import AgentProbeTracer, get_tracer
+    from agentprobe.probe import Probe, ProbeGateError, ProbeResult
 
 
 def __getattr__(name: str) -> Any:
