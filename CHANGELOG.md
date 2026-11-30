@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- The package summary on PyPI describes what AgentProbe is for (testing how an agent handles tool failures in pytest) instead of the research toolkit.
+
 ## [1.7.0] - 2026-11-30
 
 A pytest plugin (`def test_x(probe):`), report redaction on by default, results that hold only their own run's calls, and the groundwork for wider use: an API stability policy, governance and support docs, one base exception class, and signed build provenance for release files.

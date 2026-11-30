@@ -48,8 +48,10 @@ python -c "import agentprobe; print(agentprobe.__version__)"
 
 ```bash
 git checkout main && git pull
-git checkout -b release/vX.Y.Z
+git checkout -b prepare/vX.Y.Z
 ```
+
+Use `prepare/`, not `release/`: branches matching `release/*` are long-lived maintenance lines (such as `release/1.6.x`, where patch releases for an older minor version are made), and a repository rule stops them from being deleted.
 
 ### 2. Bump version numbers
 
@@ -80,7 +82,7 @@ Add a new section at the top with the release date and changes:
 
 ```bash
 git add -A && git commit -m "Bump version to X.Y.Z"
-git push -u origin release/vX.Y.Z
+git push -u origin prepare/vX.Y.Z
 gh pr create --title "Release vX.Y.Z" --base main
 # Merge the PR, then:
 git checkout main && git pull
@@ -111,12 +113,12 @@ gh attestation verify /tmp/verify/agentprobe_toolkit-X.Y.Z-py3-none-any.whl \
     --repo chhayankjain/agentprobe-toolkit
 ```
 
-Edit the generated GitHub release notes if needed.
+Then edit the generated GitHub release notes: start them with a one-line summary and, if the release has one, the CHANGELOG's upgrade note, so people upgrading see what can change for them before the list of PRs.
 
 ### 6. Clean up
 
 ```bash
-git push origin --delete release/vX.Y.Z
+git push origin --delete prepare/vX.Y.Z
 ```
 
 ## Who can release
