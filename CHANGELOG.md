@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- A wrapped LangChain tool wasn't intercepted when a framework called its underlying function (`tool.func` or `tool.coroutine`) directly instead of `invoke`: the call ran unrecorded and without its faults, so a scenario on it failed the gate as not exercised. The wrapped copy's `func` and `coroutine` are now wrapped too, and each call is still recorded once. Found while testing an agent framework that runs tools this way.
+
 ### Changed
 - The package summary on PyPI describes what AgentProbe is for (testing how an agent handles tool failures in pytest) instead of the research toolkit.
 

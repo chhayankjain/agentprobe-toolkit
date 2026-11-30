@@ -13,7 +13,7 @@ How `agentprobe.testing.probe()` touches your tools, and what it guarantees. Tra
 | You pass | You get back |
 |---|---|
 | a plain function (sync or async), or an object with an `async def __call__` | a new function with the same name, signature and docstring (`__wrapped__` points to yours) |
-| a LangChain `BaseTool` | a shallow copy (`model_copy()`) whose `_run` (and `_arun`, if the tool has its own async implementation) is wrapped |
+| a LangChain `BaseTool` | a shallow copy (`model_copy()`) whose `_run` (and `_arun`, if the tool has its own async implementation) is wrapped, and also its `func` and `coroutine` (`StructuredTool`, `Tool`), for frameworks that call those directly. Each call is recorded once, whichever way it arrives |
 | a list, tuple or `{name: tool}` dict | the same container type, with each tool wrapped |
 
 The schema a model sees for a wrapped LangChain tool is identical to the original. Because nothing is patched in place, there is nothing to restore. Two probes wrapping the same original tool, at the same time or one after another, cannot interfere with each other.
