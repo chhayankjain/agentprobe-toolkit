@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "agentprobe-toolkit>=1.6" pytest
+      - run: pip install "agentprobe-toolkit>=1.7" pytest
       # Point this at the folder with your fault tests. Tests marked `integration`
       # (real models) are left for the nightly run below.
       - run: pytest tests/ -m "not integration" --junitxml=agentprobe-results.xml
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "agentprobe-toolkit>=1.6" pytest
+      - run: pip install "agentprobe-toolkit>=1.7" pytest
       - run: pytest tests/ -m integration --junitxml=agentprobe-integration.xml
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}  # or your provider's key
@@ -84,9 +84,9 @@ The [real-model example](https://github.com/chhayankjain/agentprobe-toolkit/blob
 
 `result.to_dict()` returns versioned, JSON-safe output: the call log, scenario evidence, assertion results and the gate verdict. Write it to a file and upload it as an artifact to keep evidence of what each test exercised.
 
-Tests that use the `probe` fixture (Unreleased) can write all of this in one file: `pytest --agentprobe-report=agentprobe.json`. Each entry has the test's id, its `outcome` (`passed`, `gate_failed`, `failed`, `error`, `skipped`, `xfailed` or `xpassed`), the gate verdict (`null` when the test failed before the gate ran) and the `to_dict()` report of each run. Each entry also has `phases`, pytest's outcome for setup, call and teardown, and the overall `outcome` follows them: a test whose setup failed after the probe was created, or whose teardown raised (even after the body was skipped), is `error`, unless the body or gate already failed; `xfailed` and `xpassed` are kept, and under an `xfail` marker pytest counts a teardown failure as xfailed too. A test whose `probe` fixture never ran (for example, a skip marker) isn't listed. With `pytest-xdist`, each worker writes its own file, suffixed with the worker id (`agentprobe.json.gw0`).
+Tests that use the `probe` fixture (since 1.7) can write all of this in one file: `pytest --agentprobe-report=agentprobe.json`. Each entry has the test's id, its `outcome` (`passed`, `gate_failed`, `failed`, `error`, `skipped`, `xfailed` or `xpassed`), the gate verdict (`null` when the test failed before the gate ran) and the `to_dict()` report of each run. Each entry also has `phases`, pytest's outcome for setup, call and teardown, and the overall `outcome` follows them: a test whose setup failed after the probe was created, or whose teardown raised (even after the body was skipped), is `error`, unless the body or gate already failed; `xfailed` and `xpassed` are kept, and under an `xfail` marker pytest counts a teardown failure as xfailed too. A test whose `probe` fixture never ran (for example, a skip marker) isn't listed. With `pytest-xdist`, each worker writes its own file, suffixed with the worker id (`agentprobe.json.gw0`).
 
-!!! warning "Report redaction is Unreleased"
-    Published versions **1.6.x do not redact reports**: tool arguments, return values and answers appear verbatim. Keep secrets and customer data out of its fault-test inputs, or do not upload the JSON.
+!!! warning "Review reports before uploading them"
+    Since 1.7, reports redact recognized sensitive data by default. Filtering is pattern-based, so review artifacts before sharing them; raw evidence and external logs remain unredacted. See [Reports](../instrumentation.md#reports) for coverage and limitations.
 
-    The upcoming version redacts recognized sensitive data by default. Custom rules and `redact=False` are also Unreleased. Filtering is pattern-based, so review artifacts before sharing them; raw evidence and external logs remain unredacted. See [Reports](../instrumentation.md#reports) for coverage and limitations.
+    Versions **1.6.x do not redact reports**: tool arguments, return values and answers appear verbatim. On 1.6.x, keep secrets and customer data out of fault-test inputs, or don't upload the JSON.

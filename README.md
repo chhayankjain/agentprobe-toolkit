@@ -37,7 +37,7 @@ Tools fail in production: they time out, hit rate limits and return bad data. Ag
 ## Installation
 
 ```bash
-pip install "agentprobe-toolkit>=1.6" pytest
+pip install "agentprobe-toolkit>=1.7" pytest
 ```
 
 The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+.
@@ -117,7 +117,7 @@ Built-in faults are `"timeout"`, `"rate_limit"`, `"api_error"` and `"malformed_o
 
 **Assertions** on the answer (`assert_answer_contains`, `assert_answer_not_contains`), on the run (`assert_no_crash`, `assert_within`) and on tool calls (`assert_called`, `assert_not_called`, `assert_called_with`, `assert_call_order`, `assert_called_times`, `assert_called_at_most`). Regex and predicate answer checks (`assert_answer_matches`, `assert_answer(check)`) tolerate varied wording. Every result separates what was **observed**, what was **asserted** and what was **inferred**, and exports versioned JSON with `result.to_dict()`.
 
-**pytest plugin** (Unreleased): a built-in `probe` fixture (`def test_x(probe): ...`) gives each test a fresh probe and runs the gate as part of the test; `pytest --agentprobe-report=agentprobe.json` writes every fault test's outcome and evidence to one file. See [getting started](https://agentprobe-toolkit.pages.dev/getting-started/#or-use-the-probe-fixture).
+**pytest plugin** (since 1.7): a built-in `probe` fixture (`def test_x(probe): ...`) gives each test a fresh probe and runs the gate as part of the test; `pytest --agentprobe-report=agentprobe.json` writes every fault test's outcome and evidence to one file. See [getting started](https://agentprobe-toolkit.pages.dev/getting-started/#or-use-the-probe-fixture).
 
 See the [scenario](https://agentprobe-toolkit.pages.dev/reference/scenarios/) and [assertion](https://agentprobe-toolkit.pages.dev/reference/assertions/) reference for details.
 
@@ -144,7 +144,7 @@ How wrapping, concurrency, deadlines and cleanup work is documented in [How prob
 ## Before you test real tools
 
 - **Real tools run.** Exception and substituted-return faults bypass the original tool. Other calls, including calls delayed by `slow()`, execute it. Use sandboxes or test doubles for payments, email and other side effects.
-- **Report redaction (Unreleased).** The upcoming version filters recognized secrets and email addresses by default, with custom rules and a `redact=False` opt-out. Published versions **1.6.x do not redact reports**; keep secrets out of its test inputs and shared artifacts. See [Reports](https://agentprobe-toolkit.pages.dev/instrumentation/#reports) for the upcoming behavior and its limits.
+- **Reports redact recognized secrets** and email addresses by default (since 1.7), with custom rules and a `redact=False` opt-out. Filtering is pattern-based and raw evidence isn't redacted, so review a report before sharing it; 1.6.x reports are not redacted at all. See [Reports](https://agentprobe-toolkit.pages.dev/instrumentation/#reports) for what is covered.
 
 ## Contributing
 

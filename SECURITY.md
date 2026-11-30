@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.6.x   | Yes       |
+| 1.7.x   | Yes       |
+| 1.6.x   | Security fixes only |
 | < 1.6   | No        |
 
 ## Reporting a Vulnerability
@@ -26,13 +27,13 @@ Files from PyPI (PyPI stores an attestation for every file it receives through t
 ```bash
 pip install pypi-attestations
 pypi-attestations verify pypi --repository https://github.com/chhayankjain/agentprobe-toolkit \
-    pypi:agentprobe_toolkit-1.6.1-py3-none-any.whl
+    pypi:agentprobe_toolkit-1.7.0-py3-none-any.whl
 ```
 
-Files attached to a GitHub release, from the first release after 1.6.1:
+Files attached to a GitHub release (1.7.0 and later):
 
 ```bash
-gh attestation verify agentprobe_toolkit-X.Y.Z-py3-none-any.whl --repo chhayankjain/agentprobe-toolkit
+gh attestation verify agentprobe_toolkit-1.7.0-py3-none-any.whl --repo chhayankjain/agentprobe-toolkit
 ```
 
 The workflow's third-party actions are pinned to full commit SHAs, so a moved tag can't change what runs.
@@ -40,4 +41,4 @@ The workflow's third-party actions are pinned to full commit SHAs, so a moved ta
 ## Scope notes
 
 - The demo agents in `agentprobe.agents` include a calculator tool whose input comes from a model. It evaluates arithmetic only, without `eval`, and refuses very large results.
-- Probe reports redact recognized secrets by default (unreleased; see the docs), but raw evidence such as `raw_args` is not redacted. Don't publish it.
+- Since 1.7, probe reports redact recognized secrets by default (1.6.x reports are unredacted), but raw evidence such as `raw_args` is not redacted. Don't publish it.
