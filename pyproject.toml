@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agentprobe-toolkit"
 version = "1.7.0"
-description = "Fault injection and OpenTelemetry observability toolkit for evaluating the reliability of LLM agents (LangGraph, LangChain, AutoGen)"
+description = "Test how your LLM agent handles tool failures: inject deterministic faults into its tools from pytest, and fail CI unless every fault actually fired"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
