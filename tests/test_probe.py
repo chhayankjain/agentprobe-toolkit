@@ -463,6 +463,42 @@ class TestInstrumentation:
             assert asyncio.run(go()) == "confirmed"
         assert len(p.calls) == 2
 
+    def test_langchain_tool_function_called_directly_is_recorded_once(self):
+        """Frameworks that call ``tool.coroutine`` / ``tool.func`` instead of
+        ``invoke`` still go through the probe, and ``invoke`` still counts once."""
+        from langchain_core.tools import StructuredTool
+
+        async def lookup(order_id: str) -> str:
+            """Look up an order."""
+            return "confirmed"
+
+        def lookup_sync(order_id: str) -> str:
+            """Look up an order."""
+            return "confirmed"
+
+        a = StructuredTool.from_function(coroutine=lookup, name="lookup", description="Look up.")
+        s = StructuredTool.from_function(
+            func=lookup_sync, name="lookup_sync", description="Look up."
+        )
+        with probe() as p:
+            wa, ws = p.wrap([a, s])
+            p.on("lookup").fail_first(1)
+            p.on("lookup_sync").fail_first(1)
+
+            async def go():
+                with pytest.raises(ToolCallTimeout):
+                    await wa.coroutine(order_id="1")
+                assert await wa.coroutine(order_id="1") == "confirmed"
+                assert await wa.ainvoke({"order_id": "1"}) == "confirmed"
+
+            asyncio.run(go())
+            with pytest.raises(ToolCallTimeout):
+                ws.func("2")
+            assert ws.func("2") == "confirmed"
+            assert ws.invoke({"order_id": "2"}) == "confirmed"
+        assert [c.tool for c in p.calls] == ["lookup"] * 3 + ["lookup_sync"] * 3
+        assert a.coroutine is lookup and s.func is lookup_sync  # originals untouched
+
     def test_sync_tool_via_ainvoke_counted_once(self):
         t = _lc_tool()
         with probe() as p:

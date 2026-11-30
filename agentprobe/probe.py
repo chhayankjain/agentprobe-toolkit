@@ -1852,6 +1852,31 @@ class Probe:
                 return await self._acall(name, inner_arun, args, kwargs, key=key)
 
             object.__setattr__(clone, "_arun", arun)
+
+        # Some frameworks call a tool's underlying function directly (``tool.func``
+        # or ``tool.coroutine``) instead of ``invoke``/``_run``. Wrap those too, so
+        # such calls are recorded and get their faults. ``_run``/``_arun`` call them
+        # under the same key, which the guard above passes straight through: once.
+        inner_func = getattr(clone, "func", None)
+        if callable(inner_func):
+
+            @functools.wraps(inner_func)
+            def func(*args: Any, **kwargs: Any) -> Any:
+                if key in _ACTIVE_WRAPPERS.get():
+                    return inner_func(*args, **kwargs)
+                return self._call(name, inner_func, args, kwargs, key=key)
+
+            object.__setattr__(clone, "func", func)
+        inner_coroutine = getattr(clone, "coroutine", None)
+        if callable(inner_coroutine):
+
+            @functools.wraps(inner_coroutine)
+            async def coroutine(*args: Any, **kwargs: Any) -> Any:
+                if key in _ACTIVE_WRAPPERS.get():
+                    return await inner_coroutine(*args, **kwargs)
+                return await self._acall(name, inner_coroutine, args, kwargs, key=key)
+
+            object.__setattr__(clone, "coroutine", coroutine)
         return clone
 
     # ---- the call path -------------------------------------------------------------
