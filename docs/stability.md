@@ -15,6 +15,8 @@ AgentProbe follows [semantic versioning](https://semver.org/): within a major ve
 
 For these, the names, the parameters of public functions and methods, and the public attributes of results and records are part of the API. A snapshot test (`tests/test_api_snapshot.py`) guards their structure: exported names, base classes, parameter names, order, kinds and defaults, whether a function or method is async, properties, and public fields of results and records. Changing any of these makes it fail. It doesn't check types, return values or behaviour; those are covered by the rest of the test suite and by review, not by the snapshot.
 
+**The pytest plugin:** the `probe` fixture, the `agentprobe` marker and its options, the `--agentprobe-report` option, and its JSON layout (`schema_version` 1.0, changed under the same rules as the report schema below).
+
 **The JSON report** from `result.to_dict()` carries `schema_version` (currently 1.4). Within 1.x, fields are only added, never removed, renamed or retyped. Each added field bumps the minor schema version and is listed in the changelog.
 
 **The research toolkit** (`agentprobe.benchmark`, `agentprobe.injector`, `agentprobe.observer`, `agentprobe.agents`, `python -m agentprobe.demo` and the top-level `agentprobe` exports) is supported and follows the same versioning, but isn't checked by the snapshot test. Framework adapters have their own support levels (#97), and the pyautogen 0.1.14 adapter is kept for reproducing the paper.

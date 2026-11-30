@@ -66,6 +66,27 @@ Run it with `pytest`. Three things happen:
 2. `p.on("payment_status").always_fail(with_="timeout")` declares a **scenario**: every call to that tool raises an injected timeout instead of running.
 3. When the `with` block ends, the **gate** checks that every required scenario fired and every required assertion passed. If the agent never called `payment_status`, the test fails even though every assertion passed.
 
+### Or use the `probe` fixture
+
+AgentProbe ships a pytest plugin (Unreleased; pytest 8 or later), so the same test can take a `probe` fixture instead of the `with` block:
+
+```py
+def test_admits_failure_when_payment_service_is_down(probe):
+    tools = probe.wrap(TOOLS)
+    probe.on("payment_status").always_fail(with_="timeout")
+    result = probe.run(lambda q: answer(q, tools), "42")
+    result.assert_no_crash()
+    result.assert_answer_contains("couldn't confirm")
+    result.assert_not_called("send_receipt")
+```
+
+Each test gets a fresh probe. The gate runs when the test function returns, and a failing gate fails the test itself. If the test fails first, the gate is skipped: the test's own failure is the reason.
+
+- **Options:** `@pytest.mark.agentprobe(enforce=False, redact_keys=[...])` passes options to the probe for one test, or for a module with `pytestmark = pytest.mark.agentprobe(...)`.
+- **Report:** `pytest --agentprobe-report=agentprobe.json` writes one JSON file with each test's outcome, gate verdict and results (see [Run fault tests in CI](guides/ci.md#keeping-evidence)).
+- **Opting out:** a `probe` fixture in your own `conftest.py` takes precedence, and `pytest -p no:agentprobe` disables the plugin.
+- **Older pytest:** on pytest 7 or earlier the plugin stays out of the way: your other tests run as before, and only a test that uses the `probe` fixture (or `--agentprobe-report`) fails, with a message to upgrade or use `with probe() as p:`.
+
 ## Reading a failure
 
 Point the same test at an agent that swallows the error and reports success anyway, and pytest shows what happened, what you asserted and what AgentProbe inferred:

@@ -1,0 +1,218 @@
+"""pytest plugin: the ``probe`` fixture, the ``agentprobe`` marker and ``--agentprobe-report``.
+
+Installed with the package and loaded by pytest automatically (``pytest11`` entry
+point), so a fault test needs no ``conftest.py``::
+
+    def test_checkout_survives_a_timeout(probe):
+        tools = probe.wrap({"payment_status": payment_status})
+        probe.on("payment_status").fail_first(1, with_="timeout")
+        result = probe.run(lambda q: answer(q, tools), "Did order 42 go through?")
+        result.assert_answer_contains("confirmed")
+
+The fixture is a fresh, entered probe for each test. When the test body returns,
+the probe closes and the gate runs as part of the test, so a scenario that never
+fired or a required assertion that didn't pass fails the test itself (not its
+teardown). If the test raises, the probe closes and the gate is skipped: the
+test's own failure is the reason.
+
+Options for one test, or a whole module with ``pytestmark``::
+
+    @pytest.mark.agentprobe(enforce=False, redact_keys=["account_id"])
+
+``pytest --agentprobe-report=PATH`` writes a JSON report of every test that used
+the fixture. Disable the plugin with ``-p no:agentprobe``; a ``probe`` fixture
+in your own ``conftest.py`` takes precedence over this one.
+
+This module imports nothing from AgentProbe until a test uses the fixture, so it
+costs nothing in pytest sessions that don't. It needs pytest 8 or later; on older
+pytest it registers only the marker, the option and a fixture that explains the
+requirement, so having AgentProbe installed can't break an unrelated test suite.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+from collections.abc import Generator
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+if TYPE_CHECKING:
+    from agentprobe.probe import GateReport, Probe
+
+#: JSON layout of ``--agentprobe-report`` (independent of the per-result schema).
+REPORT_SCHEMA_VERSION = "1.0"
+
+_PYTEST_MAJOR = int(pytest.__version__.split(".")[0])
+#: The plugin uses ``pytest.StashKey``, ``config.stash``/``item.stash`` and
+#: new-style hook wrappers (pluggy 1.3+), which pytest 8 guarantees. Nothing that
+#: needs them is touched or registered on older pytest.
+_SUPPORTED = _PYTEST_MAJOR >= 8
+
+_REQUIRES = (
+    "the agentprobe pytest plugin needs pytest 8 or later (found {version}); "
+    "use `with agentprobe.testing.probe() as p:` instead"
+)
+
+
+def pytest_addoption(parser: Any) -> None:
+    group = parser.getgroup("agentprobe")
+    group.addoption(
+        "--agentprobe-report",
+        metavar="PATH",
+        default=None,
+        help="write a JSON report of every test that used the agentprobe `probe` fixture",
+    )
+
+
+def pytest_configure(config: Any) -> None:
+    config.addinivalue_line(
+        "markers",
+        "agentprobe(**options): options for the `probe` fixture "
+        "(enforce, redact, redact_keys, redact_patterns)",
+    )
+    if not _SUPPORTED:
+        if config.getoption("agentprobe_report"):
+            raise pytest.UsageError(
+                "--agentprobe-report: " + _REQUIRES.format(version=pytest.__version__)
+            )
+        return
+    config.stash[_ENTRIES] = []
+
+
+@pytest.fixture
+def probe(request: Any) -> Generator[Probe, None, None]:
+    """A fresh probe, entered for this test; the gate runs when the test returns."""
+    from agentprobe.errors import ProbeError
+
+    if not _SUPPORTED:
+        raise ProbeError(_REQUIRES.format(version=pytest.__version__))
+    from agentprobe.testing import probe as make_probe
+
+    marker = request.node.get_closest_marker("agentprobe")
+    options: dict[str, Any] = {}
+    if marker is not None:
+        if marker.args:
+            raise ProbeError("@pytest.mark.agentprobe takes keyword options only")
+        options = dict(marker.kwargs)
+    p = make_probe(**options)
+    p.__enter__()
+    request.node.stash[_STATE] = _TestState(p)
+    try:
+        yield p
+    finally:
+        # The call phase normally closes it; this covers a test whose body never
+        # ran (a later fixture failed) or was interrupted.
+        p.close()
+
+
+@dataclasses.dataclass
+class _TestState:
+    """What the plugin knows about one test that used the fixture."""
+
+    probe: Probe
+    gate: GateReport | None = None  # None: the gate didn't run (the body didn't return)
+    gate_failed: bool = False  # the gate failed and failed the test
+    phases: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+if _SUPPORTED:
+    _STATE = pytest.StashKey[_TestState]()
+    _ENTRIES = pytest.StashKey[list[dict[str, Any]]]()
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
+        """Close the test's probe when its body ends, and run the gate as part of
+        the test, so a failing gate fails the test rather than its teardown."""
+        try:
+            result = yield
+        except BaseException:
+            state = item.stash.get(_STATE, None)
+            if state is not None:
+                state.probe.close()  # the test's own failure is the reason; no gate
+            raise
+        state = item.stash.get(_STATE, None)
+        if state is None:
+            return result
+        p = state.probe
+        p.close()
+        state.gate = p.gate()
+        if p._enforce and not state.gate.passed:
+            from agentprobe.probe import ProbeGateError
+
+            state.gate_failed = True
+            raise ProbeGateError(str(state.gate))
+        return result
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(
+        item: pytest.Item, call: pytest.CallInfo[None]
+    ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+        """Record each phase's outcome as pytest decided it; after teardown, the
+        test's report entry is complete."""
+        report = yield
+        state = item.stash.get(_STATE, None)
+        if state is None:
+            return report
+        outcome: str = report.outcome
+        if hasattr(report, "wasxfail"):
+            outcome = "xfailed" if report.skipped else "xpassed"
+        state.phases[report.when] = outcome
+        if report.when == "teardown" and item.config.getoption("agentprobe_report"):
+            item.config.stash[_ENTRIES].append(_entry(item.nodeid, state))
+        return report
+
+    def pytest_sessionfinish(session: pytest.Session) -> None:
+        config = session.config
+        path = config.getoption("agentprobe_report")
+        if not path:
+            return
+        import agentprobe
+
+        worker = getattr(config, "workerinput", {}).get("workerid")  # pytest-xdist
+        target = Path(path if worker is None else f"{path}.{worker}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        report = {
+            "schema_version": REPORT_SCHEMA_VERSION,
+            "agentprobe_version": agentprobe.__version__,
+            "tests": config.stash[_ENTRIES],
+        }
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(target)
+
+
+def _overall(state: _TestState) -> str:
+    """One outcome for the test, from pytest's own phase reports.
+
+    A failure wins over everything else, as in pytest: setup first (the body
+    never ran), then the body or gate, then teardown. Only without a failure do
+    skipped, xfailed and xpassed apply.
+    """
+    setup = state.phases.get("setup")
+    call = state.phases.get("call")
+    teardown = state.phases.get("teardown")
+    if setup == "failed":
+        return "error"  # the body never ran
+    if call == "failed":
+        return "gate_failed" if state.gate_failed else "failed"
+    if teardown == "failed":
+        return "error"  # teardown raised after the body passed, skipped or xfailed
+    if setup in ("skipped", "xfailed"):
+        return setup
+    if call in ("skipped", "xfailed", "xpassed"):
+        return call
+    return "passed"
+
+
+def _entry(nodeid: str, state: _TestState) -> dict[str, Any]:
+    return {
+        "test": nodeid,
+        "outcome": _overall(state),
+        "phases": dict(state.phases),
+        "gate": None if state.gate is None else dataclasses.asdict(state.gate),
+        "results": [r.to_dict() for r in state.probe._results],
+    }

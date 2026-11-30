@@ -64,7 +64,7 @@ jobs:
 
       - name: Upload coverage report
         if: matrix.python-version == '3.12' && always() && hashFiles('coverage.xml') != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage.xml
@@ -84,9 +84,9 @@ jobs:
     name: test (autogen)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -99,6 +99,30 @@ jobs:
         env:
           AGENTPROBE_REQUIRE_AUTOGEN: "1"
         run: pytest tests/ --tb=short -m "not slow and not integration" -rs
+
+  old-pytest:
+    # pytest loads the plugin automatically, so installing AgentProbe must not
+    # break a suite on pytest older than the plugin supports (8).
+    name: plugin on pytest ${{ matrix.pytest }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pytest: ["6.2.5", "7.4.4"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install AgentProbe with an old pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install . "pytest==${{ matrix.pytest }}"
+
+      - name: Unrelated tests still pass; the fixture explains the requirement
+        run: python .github/scripts/check_plugin_old_pytest.py
 
   platforms:
     # Threads, timeouts, sockets and the scripted HTTP server behave differently
