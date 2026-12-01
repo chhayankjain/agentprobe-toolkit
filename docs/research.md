@@ -4,7 +4,7 @@ description: The AgentProbe benchmark and paper - a failure taxonomy and fault-i
 
 # Research
 
-AgentProbe began as the toolkit behind the paper *"AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"* (submitted to MAKE, MDPI, 2026).
+AgentProbe began as the toolkit behind the paper *"AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"* accepted for publication in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026).
 
 The benchmark harness, the failure taxonomy, every experiment batch, the paper source and the steps to reproduce its results are in the [`research/` folder on GitHub](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
 
@@ -15,6 +15,6 @@ The benchmark harness, the failure taxonomy, every experiment batch, the paper s
   title={AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents},
   author={Jain, Chhayank and Pattnaik, Sarthak and Pinsky, Eugene},
   year={2026},
-  note={Manuscript under review}
+  note={Accepted for publication in Machine Learning and Knowledge Extraction}
 }
 ```

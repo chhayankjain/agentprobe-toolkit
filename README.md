@@ -101,6 +101,25 @@ If the agent never calls `payment_status` at all (a cache, a hard-coded answer),
 
 The example imports your own agent. For a complete runnable example with no model or API key, follow [Getting started](https://agentprobe-toolkit.pages.dev/getting-started/).
 
+### See the difference in one command
+
+From a clone, `cd examples/your_agent && python demo.py` runs three checks while the payment service times out on every call. The agent is a stand-in with a deliberate bug, not a language model, so this shows a failure mode, not measured model behavior:
+
+```text
+1. Broken agent, check only for crashes
+    answer: 'Order 42 is confirmed and paid; receipt sent for order 42.'
+    PASS
+
+2. Broken agent, check the fault fired and the outcome
+    FAIL: answer contains "couldn't confirm": answer was 'Order 42 is confirmed and paid; receipt sent for order 42.'
+
+3. Fixed agent, same check as 2
+    answer: "I couldn't confirm the payment for order 42 right now. Please try again in a few minutes."
+    PASS
+```
+
+Check 1 asserts only that the agent didn't crash (AgentProbe's gate still confirms the fault fired), and it lets the false "confirmed" through. A careful plain pytest test could make check 2's assertions too. AgentProbe handles the parts that are easy to get wrong by hand: it injects the fault into the tool the agent actually calls, and it fails the test if the fault never reached the agent.
+
 ## Features
 
 **Fault scenarios**, declared per tool and applied in order:
@@ -152,14 +171,14 @@ Contributions are welcome. [Good first issues](https://github.com/chhayankjain/a
 
 ## Research
 
-AgentProbe began as the toolkit behind the paper *AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents* (under review). The benchmark, failure taxonomy, experiment data and reproduction steps are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
+AgentProbe began as the toolkit behind the paper *AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents*, accepted for publication in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026). The benchmark, failure taxonomy, experiment data and reproduction steps are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
 
 ```bibtex
 @misc{jain2026agentprobe,
   title={AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents},
   author={Jain, Chhayank and Pattnaik, Sarthak and Pinsky, Eugene},
   year={2026},
-  note={Manuscript under review}
+  note={Accepted for publication in Machine Learning and Knowledge Extraction}
 }
 ```
 
