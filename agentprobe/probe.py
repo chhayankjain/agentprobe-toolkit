@@ -85,19 +85,48 @@ SCHEMA_VERSION = "1.4"
 _tracer = get_tracer(__name__)
 
 
+#: ``agentprobe.fault.kind`` for each scenario action.
+_FAULT_KINDS = {"raise": "error", "return": "return", "delay": "delay"}
+
+
 @contextlib.contextmanager
-def _tool_span(name: str, *, injected: bool) -> Iterator[Any]:
+def _tool_span(name: str, action: _Action | None) -> Iterator[Any]:
     """A span per tool call. Exceptions are recorded here, not by OpenTelemetry,
-    so recording can never replace the exception the agent receives."""
+    so recording can never replace the exception the agent receives.
+
+    Attributes follow OpenTelemetry's GenAI conventions for tool calls
+    (``gen_ai.*``), plus ``agentprobe.*`` for the fault. ``tool.name`` and
+    ``failure.injected`` are kept for existing users. Attributes never carry
+    payloads (arguments, results, substituted values or scenario descriptions):
+    this tracing path doesn't apply report redaction. The scenario is identified
+    by its ``rule_id``, the same number the report uses.
+    """
+    attributes: dict[str, Any] = {
+        "tool.name": name,
+        "failure.injected": action is not None,
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": name,
+        "gen_ai.tool.type": "function",
+        "agentprobe.fault.injected": action is not None,
+    }
+    if action is not None:
+        attributes["agentprobe.fault.kind"] = _FAULT_KINDS.get(action.kind, action.kind)
+        if action.rule_id is not None:
+            attributes["agentprobe.scenario.id"] = action.rule_id
+            attributes["agentprobe.fault.injection"] = action.injection
     with _tracer.start_as_current_span(
         f"probe.tool.{name}",
-        attributes={"tool.name": name, "failure.injected": injected},
+        attributes=attributes,
         record_exception=False,
         set_status_on_exception=False,
     ) as span:
         try:
             yield span
         except BaseException as exc:
+            try:
+                span.set_attribute("error.type", type(exc).__qualname__)
+            except Exception:  # noqa: BLE001 - telemetry must not change what the agent sees
+                pass
             record_error(span, exc, _exc_text(exc))
             raise
 
@@ -301,6 +330,10 @@ class _Action:
     exc: BaseException | None = None
     seconds: float = 0.0
     value: Any = None
+    # Set when a rule applies the action: which scenario (its rule_id, as in the
+    # report) and which of its injections this is. Payload-free, for tracing.
+    rule_id: int | None = None
+    injection: int = 0
 
 
 @dataclass
@@ -1937,6 +1970,7 @@ class Probe:
                 if (a := rule.decide(rule.offered)) is not None:
                     action, rule_hit = a, rule
                     rule.injected += 1
+                    a.rule_id, a.injection = rule.rule_id, rule.injected
                     break
             rec = CallRecord(
                 index=self._next_index,
@@ -1997,7 +2031,7 @@ class Probe:
         started = time.perf_counter()
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
-            with _tool_span(name, injected=action is not None) as span:
+            with _tool_span(name, action) as span:
                 rec.span_id = format(span.get_span_context().span_id, "016x")
                 if action is not None and action.kind == "raise":
                     assert action.exc is not None
@@ -2031,7 +2065,7 @@ class Probe:
         started = time.perf_counter()
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
-            with _tool_span(name, injected=action is not None) as span:
+            with _tool_span(name, action) as span:
                 rec.span_id = format(span.get_span_context().span_id, "016x")
                 if action is not None and action.kind == "raise":
                     assert action.exc is not None

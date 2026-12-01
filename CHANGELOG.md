@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Tool-call spans carry OpenTelemetry's GenAI tool attributes (`gen_ai.operation.name="execute_tool"`, `gen_ai.tool.name`, `gen_ai.tool.type`) and payload-free fault attributes (`agentprobe.fault.injected`, `agentprobe.fault.kind`, `agentprobe.scenario.id` matching the report's `rule_id`, `agentprobe.fault.injection`), plus `error.type` when a call raised, so trace viewers can show which calls were faulted. `tool.name` and `failure.injected` are unchanged. Span attributes never carry tool arguments, results, substituted values or scenario descriptions, because tracing doesn't apply report redaction; exception events (message and stack trace) are recorded as before and aren't redacted either. Documented under Tracing in "How probing works".
+
 ### Fixed
 - A wrapped LangChain tool wasn't intercepted when a framework called its underlying function (`tool.func` or `tool.coroutine`) directly instead of `invoke`: the call ran unrecorded and without its faults, so a scenario on it failed the gate as not exercised. The wrapped copy's `func` and `coroutine` are now wrapped too, and each call is still recorded once. Found while testing an agent framework that runs tools this way.
 
