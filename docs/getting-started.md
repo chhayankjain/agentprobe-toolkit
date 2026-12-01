@@ -131,6 +131,7 @@ The demo runs a small LangGraph agent on a scripted model and prints metrics and
 
 ## Next
 
+- [Why not just mock?](guides/why-not-mock.md): when a mock is enough, and where the easy version goes wrong
 - [Test that your agent retries](guides/retries.md)
 - [Run fault tests in CI](guides/ci.md)
 - The [10-minute tutorial](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/examples/your_agent/README.md) on GitHub, with a complete example agent and a deliberately broken version.

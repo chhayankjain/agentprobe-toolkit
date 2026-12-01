@@ -8,6 +8,7 @@
 ### Documentation
 - `examples/your_agent/demo.py`: three checks on the same outage (a crash-only check passes on a buggy agent, an outcome check fails it, and the fixed agent passes), with its transcript in the README. A test keeps the transcript's outcomes current.
 - The paper is listed as accepted for publication in *Machine Learning and Knowledge Extraction* (MAKE) instead of under review.
+- New guide, "Why not just mock?": when `unittest.mock` is enough, and three ways the easy version of a mock test passes while the fault never reached the agent (a patch that never lands, an agent that skips the tool, a `side_effect` list that runs out), each with the correct mock fix and the AgentProbe version. Every example runs in the docs test suite (#156).
 
 ### Changed
 - The package summary on PyPI describes what AgentProbe is for (testing how an agent handles tool failures in pytest) instead of the research toolkit.
