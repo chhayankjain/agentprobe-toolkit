@@ -54,11 +54,19 @@ Details are in the [changelog](CHANGELOG.md).
 
 ## Now: real agents, real friction
 
-The hardening work is in 1.7.0. Now: developers trying AgentProbe on their own agents (#68), and fixing whatever gets in their way before adding features.
+The hardening work is in 1.7.0. Now: AgentProbe on real agents. Developers trying it on their own agents (#68), AgentProbe tests on open-source agents, and fixing whatever gets in the way before adding features. Fixes found that way are on `main` for the next release: wrapped LangChain tools also intercept calls to the tool's function directly (#153).
+
+## Planned: silent failures (1.8) and the MCP fault proxy (1.9)
+
+Plan, with diagrams and design constraints: [design/1.8-1.9-silent-failures-and-mcp-proxy.md](design/1.8-1.9-silent-failures-and-mcp-proxy.md). Tracked in the milestones of the same names.
+
+1. A "Why not just mock?" guide (#156).
+2. **1.8.0:** data faults on the real tool output (#75, #76), observable recovery checks (#77) and `assert_answer_empty()` (#154).
+3. **1.9.0:** an MCP fault proxy and `agentprobe check` (#80, #74), started once there is a real request for it.
 
 ## Next: chosen by design partners
 
-Design-partner feedback (#68) decides the order. Candidates:
+Design-partner feedback (#68) decides the order (milestone *Backlog: chosen by design partners*). Candidates:
 
 **Testing workflow**
 
@@ -67,21 +75,17 @@ Design-partner feedback (#68) decides the order. Candidates:
 | More outcome assertions, such as "admits failure" | #70 |
 | Live mode for real models, cost guards, pass-rate thresholds (scripted mode shipped in 1.6) | #71 |
 | Failure reports: richer terminal diagnostics and JUnit output for CI viewers | #72 |
-| `agentprobe check`: a CLI gate over saved reports | #74 |
 | Fault coverage report: which tools were tested against which faults | #104 |
 | Record and replay model responses | #105 |
 | Faults at the model call: rate limits, timeouts and errors from the LLM provider | #106 |
 | More CI recipes; a packaged GitHub Action only on demand | #73 |
 
-**Silent failures:** can AgentProbe tell you when your agent confidently used bad tool data?
+**More fault types** (after 1.8's data faults)
 
 | | Issue |
 |---|---|
-| Stale and wrong-value results (`returns(value)` covers the basic case today) | #75 |
-| Schema drift: missing, renamed or retyped fields | #76 |
 | Corrupted-but-valid tool output | #28 |
 | Schedules beyond per-call probability: bursts, intermittent, persistent | #27 |
-| Did the agent notice? Graders and `assert_noticed_bad_data()` | #77 |
 
 **Integrations:** exactly one more at a time, chosen by demand (label `candidate integration`).
 
@@ -91,7 +95,6 @@ Design-partner feedback (#68) decides the order. Candidates:
 | Adapter contract and conformance test suite | #78 |
 | Integration support levels, and live qualification before raising one | #97, #92 |
 | Modern AutoGen adapter; pyautogen 0.1.14 moves to `agentprobe.legacy` (kept for paper reproduction) | #79 |
-| MCP fault proxy: test any agent that uses tools over MCP | #80 |
 | OpenAI Agents SDK adapter | #33 |
 | CrewAI adapter | #32 |
 
