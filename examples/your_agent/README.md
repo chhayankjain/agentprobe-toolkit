@@ -16,7 +16,14 @@ def answer(question, tools=TOOLS, *, broken=False): ...
 pip install "agentprobe-toolkit>=1.7" pytest
 ```
 
-This tutorial needs AgentProbe 1.5 or later. No model or API key is needed for this tutorial.
+Use Python 3.11 or later. No model or API key is needed. The example agent lives in the repository, so get it too:
+
+```bash
+git clone https://github.com/chhayankjain/agentprobe-toolkit.git
+cd agentprobe-toolkit
+```
+
+(Or copy [`agent.py`](agent.py) and [`test_agent.py`](test_agent.py) into an empty folder and run `pytest` there.)
 
 ## 3. Write the fault test
 

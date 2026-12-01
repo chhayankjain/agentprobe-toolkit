@@ -12,7 +12,7 @@ This page takes about five minutes and needs no model or API key.
 pip install "agentprobe-toolkit>=1.7" pytest
 ```
 
-You install `agentprobe-toolkit` and import `agentprobe`. Python 3.11 or later. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
+Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
 
 ## The one requirement
 
@@ -60,7 +60,7 @@ def test_admits_failure_when_payment_service_is_down():
         result.assert_not_called("send_receipt")
 ```
 
-Run it with `pytest`. Three things happen:
+Save both blocks in one file, for example `test_first.py`, and run `pytest test_first.py`. Three things happen:
 
 1. `p.wrap(TOOLS)` returns probed copies. Your original functions are never modified.
 2. `p.on("payment_status").always_fail(with_="timeout")` declares a **scenario**: every call to that tool raises an injected timeout instead of running.
@@ -89,28 +89,43 @@ Each test gets a fresh probe. The gate runs when the test function returns, and 
 
 ## Reading a failure
 
-Point the same test at an agent that swallows the error and reports success anyway, and pytest shows what happened, what you asserted and what AgentProbe inferred:
+Now break the agent so it swallows the error and reports success anyway. Change the end of `answer` to:
+
+```py
+    except Exception:
+        status = f"Order {order_id} is confirmed and paid."  # BUG: pretends it worked
+    receipt = tools["send_receipt"](order_id)
+    return f"{status} {receipt}"
+```
+
+Run the same test. It fails on the first assertion that doesn't hold, and pytest shows what happened, what you asserted and what AgentProbe inferred:
 
 ```text
-AssertionError: answer does not contain 'is confirmed': answer was 'Order 42 is confirmed and paid; receipt sent for order 42.'
+AssertionError: answer contains "couldn't confirm": answer was 'Order 42 is confirmed and paid. Receipt sent for order 42.'
 
 Observed
+  final answer: 'Order 42 is confirmed and paid. Receipt sent for order 42.'
+  elapsed: 0.00s
   1. payment_status('42') raised ToolCallTimeout: Tool call timed out (injected by AgentProbe)  [injected: payment_status: fail every call with timeout]
-  2. send_receipt('42') returned 'receipt sent for order 42'
+  2. send_receipt('42') returned 'Receipt sent for order 42.'
   scenarios:
     [exercised] payment_status: fail every call with timeout (required; injected 1/open-ended, 1 call(s) to payment_status)
 Asserted
-  [fail] answer does not contain 'is confirmed': answer was 'Order 42 is confirmed and paid; receipt sent for order 42.'
+  [pass] no unhandled exception: none raised
+  [fail] answer contains "couldn't confirm": answer was 'Order 42 is confirmed and paid. Receipt sent for order 42.'
 Inferred (heuristics over the call log)
+  retries: none
   fallbacks: [('payment_status', 'send_receipt')]
 ```
 
-An agent that never calls the tool fails the gate:
+If the agent never calls the tool at all (for example, it answers from a cache with exactly the words your assertions want), every assertion passes and the gate fails the test instead:
 
 ```text
-AgentProbe gate FAILED: scenarios 0/1 required exercised, assertions 0/0 required passed
+ProbeGateError: AgentProbe gate FAILED: scenarios 0/1 required exercised, assertions 4/4 required passed
   - scenario 'payment_status: fail every call with timeout' not exercised: the agent never called 'payment_status' (tools called: none). It may have bypassed the tool or used a cached answer.
 ```
+
+When an assertion fails first, the same `[not_exercised]` status appears under `scenarios:` in the report.
 
 ## Before you wire in real tools
 
@@ -131,6 +146,7 @@ The demo runs a small LangGraph agent on a scripted model and prints metrics and
 
 ## Next
 
+- [Why not just mock?](guides/why-not-mock.md): when a mock is enough, and where the easy version goes wrong
 - [Test that your agent retries](guides/retries.md)
 - [Run fault tests in CI](guides/ci.md)
 - The [10-minute tutorial](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/examples/your_agent/README.md) on GitHub, with a complete example agent and a deliberately broken version.
