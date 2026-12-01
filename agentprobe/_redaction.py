@@ -280,9 +280,14 @@ class Redactor:
                 while start and (text[start - 1].isalnum() or text[start - 1] in "_-"):
                     start -= 1
                 key = re.split(r"[\"'\s:=]", text[start : match.end()], maxsplit=1)[0]
-                if _normalize(key).endswith("authorization") and _SCHEME.match(text, match.end()):
+                if _SCHEME.match(text, match.end()) and (
+                    _normalize(key).endswith("authorization") or self.sensitive(key)
+                ):
                     # "Basic abc", "Digest a=b, c=d", "Token xyz": the credentials
-                    # follow the scheme, up to the end of the header line.
+                    # follow the scheme, up to the end of the header line. The same
+                    # for any sensitive key ("secret: Basic dXNl...",
+                    # "x-api-key: Token 9f8e"), not just Authorization: stopping at
+                    # the first space would hide the scheme word and show the secret.
                     end = _header_end(text, match.end())
                     raw_value = value = text[match.end() : end]
                 if not self.sensitive(key, value):
