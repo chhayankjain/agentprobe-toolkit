@@ -57,6 +57,7 @@ nav:
   - Home: index.md
   - Getting started: getting-started.md
   - Guides:
+      - Why not just mock?: guides/why-not-mock.md
       - Test that your agent retries: guides/retries.md
       - Simulate timeouts and rate limits: guides/timeouts-and-rate-limits.md
       - Test wrong or stale tool data: guides/wrong-data.md
