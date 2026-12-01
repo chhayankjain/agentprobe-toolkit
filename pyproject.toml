@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentprobe-toolkit"
-version = "1.7.0"
+version = "1.7.1"
 description = "Test how your LLM agent handles tool failures: inject deterministic faults into its tools from pytest, and fail CI unless every fault actually fired"
 readme = "README.md"
 license = "MIT"

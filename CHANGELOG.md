@@ -19,6 +19,13 @@
 - The `langchain` extra now requires `langgraph>=1.2.0` (was `>=1.0.0`). A fresh install of langgraph 1.0 or 1.1 currently resolves `langgraph-prebuilt` 1.0.13, which imports `ExecutionInfo` from `langgraph.runtime` (only in 1.2+). LangGraph 1.2.0 is our tested minimum with currently resolved dependencies; older versions require additional compatible pins.
 - The package summary on PyPI describes what AgentProbe is for (testing how an agent handles tool failures in pytest) instead of the research toolkit.
 
+## [1.7.1] - 2026-12-01
+
+Security fix only. Users of 1.7.0 should upgrade, and rotate any credential that may appear in a 1.7.0 report someone else could read.
+
+### Fixed
+- Redaction leaked the credential when a sensitive key other than `Authorization` had a scheme-style value: `secret: Basic dXNl...`, `x-api-key: Token 9f8e...` or a Digest value showed everything after the scheme word. Any sensitive key with a scheme now hides the value to the end of the line (or its closing quote), as `Authorization` already did. Found by mutation testing the redaction code.
+
 ## [1.7.0] - 2026-11-30
 
 A pytest plugin (`def test_x(probe):`), report redaction on by default, results that hold only their own run's calls, and the groundwork for wider use: an API stability policy, governance and support docs, one base exception class, and signed build provenance for release files.
@@ -268,7 +275,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.1...main
+[1.7.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.5.0...v1.6.0

@@ -35,6 +35,35 @@ def test_authorization_with_any_scheme(text, secret):
 
 
 @pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("password: Basic s3cr3tvalue", "s3cr3tvalue"),
+        ("secret: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA"),
+        ("x-api-key: Token 9f8e7d6c5b4a", "9f8e7d6c5b4a"),
+        ("client_secret: Digest username=x, response=6629fae4", "6629fae4"),
+        ("{'secret': 'Basic dXNlcjpwYXNz'}", "dXNlcjpwYXNz"),
+    ],
+)
+def test_other_sensitive_keys_with_a_scheme_hide_the_credential(text, secret):
+    """Before 1.8 only Authorization took the whole value; any other sensitive key
+    stopped at the first space and showed the credential after the scheme word."""
+    out = R.text(text)
+    assert secret not in out, out
+    assert "[REDACTED:" in out
+
+
+def test_a_scheme_value_is_hidden_only_to_the_end_of_its_line_or_quote():
+    assert R.text("secret: Basic abc\nnext=ok").endswith("\nnext=ok")
+    out = R.text("{'secret': 'Basic abc', 'mode': 'fast'}")
+    assert "'mode': 'fast'" in out and "abc" not in out
+
+
+@pytest.mark.parametrize("text", ["note: Basic plan selected", "max_tokens: Basic 5"])
+def test_a_scheme_word_under_a_harmless_key_is_kept(text):
+    assert R.text(text) == text
+
+
+@pytest.mark.parametrize(
     "text",
     [
         PEM,
