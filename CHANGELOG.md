@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-02
+
+Security fix only (GHSA-wm6x-m48h-mh99).
+
+### Fixed
+- Redaction leaked the credential when a sensitive key other than `Authorization` had a scheme-style value: `secret: Basic dXNl...`, `x-api-key: Token 9f8e...` or a Digest value showed everything after the scheme word. Any sensitive key with a scheme now hides the value to the end of the line (or its closing quote), as `Authorization` already did. Found by mutation testing the redaction code.
+
 ## [1.7.0] - 2026-11-30
 
 A pytest plugin (`def test_x(probe):`), report redaction on by default, results that hold only their own run's calls, and the groundwork for wider use: an API stability policy, governance and support docs, one base exception class, and signed build provenance for release files.
@@ -251,7 +258,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.1...main
+[1.7.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.5.0...v1.6.0
