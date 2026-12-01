@@ -167,6 +167,26 @@ Only `exercised` satisfies a required scenario. An agent that skips the tool, or
 
 **Each result holds the calls since the previous result.** `result.calls` and `result.model_calls` contain the tool calls and scripted-model requests made since the previous result in this probe (since the start of the probe, for the first result), so a second run never inherits the first run's calls. Calls made inside the `with` block before a run, or between runs, count toward the next result. Because of that, runs on one probe can't overlap: starting a run while another is in progress (gathered `arun` calls, another thread, or a run inside an agent) raises `ProbeError`. Use a separate probe for each concurrent agent. `p.calls` still lists every call, and scenarios and the probe's gate cover all runs.
 
+## Tracing
+
+With OpenTelemetry installed (the `observability` extra, or your own SDK setup), every probed tool call emits a span, named `probe.tool.<tool name>`, through whatever tracer provider your application configured. Without OpenTelemetry, nothing is emitted and nothing is sent anywhere.
+
+| Attribute | Value |
+|---|---|
+| `gen_ai.operation.name` | `execute_tool` |
+| `gen_ai.tool.name` | the tool's name |
+| `gen_ai.tool.type` | `function` |
+| `agentprobe.fault.injected` | `true` when a scenario acted on this call |
+| `agentprobe.fault.kind` | `error`, `return` or `delay` (only when injected) |
+| `agentprobe.scenario.id` | the scenario's `rule_id`, the same number as in the report (only when injected) |
+| `agentprobe.fault.injection` | which of that scenario's injections this was: 1, 2, ... (only when injected) |
+| `error.type` | the exception's class name, when the call raised (an injected fault or a real error) |
+| `tool.name`, `failure.injected` | the same values under the names used before 1.8 |
+
+The `gen_ai.*` names follow OpenTelemetry's [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/), which are still experimental.
+
+**This tracing path does not apply report redaction.** So span attributes carry no payloads: no tool arguments, results, substituted values or scenario descriptions. Use `agentprobe.scenario.id` to find the scenario in the report. Exceptions are different: when a call raises, the span records an exception event with the exception's message and stack trace (and its status is set to error), as OpenTelemetry does. Those can contain input data, for example an error message that includes an argument, and they are not redacted. If that matters, filter exception events in your span processor or exporter, or don't export spans from fault tests.
+
 ## Gate rule
 
 > A probe passes only when every required scenario was exercised and every required assertion passed. Unassessed results, errors and missing evidence never pass.
