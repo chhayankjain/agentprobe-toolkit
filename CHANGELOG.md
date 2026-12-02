@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.7.1] - 2026-12-02
+## [1.7.1] - Unreleased
 
 Security fix only (GHSA-wm6x-m48h-mh99).
 
