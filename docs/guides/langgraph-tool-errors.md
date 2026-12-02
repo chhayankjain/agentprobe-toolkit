@@ -4,7 +4,7 @@ description: Test whether a LangGraph agent survives tool exceptions. ToolNode r
 
 # LangGraph tool errors
 
-By default, LangGraph's `ToolNode` only turns argument-validation errors into messages. **Any other exception a tool raises ends the run.** A tool that times out once can crash the whole agent. Fault tests make this visible and verify the fix.
+By default, LangGraph's `ToolNode` only turns argument-validation errors into messages (since `langgraph-prebuilt` 1.0.2; 1.0.1 handled every error). **Any other exception a tool raises ends the run.** A tool that times out once can crash the whole agent. Fault tests make this visible and verify the fix.
 
 ## A small graph
 

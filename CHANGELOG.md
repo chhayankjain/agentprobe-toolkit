@@ -6,12 +6,14 @@
 - A wrapped LangChain tool wasn't intercepted when a framework called its underlying function (`tool.func` or `tool.coroutine`) directly instead of `invoke`: the call ran unrecorded and without its faults, so a scenario on it failed the gate as not exercised. The wrapped copy's `func` and `coroutine` are now wrapped too, and each call is still recorded once. Found while testing an agent framework that runs tools this way.
 
 ### Documentation
+- The LangGraph tool-errors guide says which `langgraph-prebuilt` version introduced the default it describes (1.0.2; 1.0.1 handled every tool error).
 - `examples/your_agent/demo.py`: three checks on the same outage (a crash-only check passes on a buggy agent, an outcome check fails it, and the fixed agent passes), with its transcript in the README. A test keeps the transcript's outcomes current.
 - Getting started, walked through from a clean install of 1.7.0: the failure examples are now the output this page's own test produces (the first failing assertion, and the gate message when every assertion passes), it shows the one-line change that breaks the agent, says where to save the test, and notes the Python 3.11 requirement. The tutorial says how to get the example agent (clone, or copy two files) before running it.
 - The paper is listed as accepted for publication in *Machine Learning and Knowledge Extraction* (MAKE) instead of under review.
 - New guide, "Why not just mock?": when `unittest.mock` is enough, and three ways the easy version of a mock test passes while the fault never reached the agent (a patch that never lands, an agent that skips the tool, a `side_effect` list that runs out), each with the correct mock fix and the AgentProbe version. Every example runs in the docs test suite (#156).
 
 ### Changed
+- The `langchain` extra now requires `langgraph>=1.2.0` (was `>=1.0.0`). A fresh install of langgraph 1.0 or 1.1 currently resolves `langgraph-prebuilt` 1.0.13, which imports `ExecutionInfo` from `langgraph.runtime` (only in 1.2+). LangGraph 1.2.0 is our tested minimum with currently resolved dependencies; older versions require additional compatible pins.
 - The package summary on PyPI describes what AgentProbe is for (testing how an agent handles tool failures in pytest) instead of the research toolkit.
 
 ## [1.7.0] - 2026-11-30
