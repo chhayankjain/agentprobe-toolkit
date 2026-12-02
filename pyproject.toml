@@ -52,7 +52,10 @@ dependencies = []
 langchain = [
     "langchain-core>=1.0.0",
     "langchain>=1.0.0",
-    "langgraph>=1.0.0",
+    # 1.2.0 is the tested minimum with currently resolved dependencies: a fresh langgraph
+    # 1.0 or 1.1 resolves langgraph-prebuilt 1.0.13, which needs langgraph 1.2
+    # (langchain-ai/langgraph#7404). Older versions require additional compatible pins.
+    "langgraph>=1.2.0",
 ]
 # Tracing and metrics export (AgentProbeTracer, OTLP, Prometheus), the fault
 # injectors and the failure classifier.
