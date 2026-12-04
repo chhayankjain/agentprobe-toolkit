@@ -16,14 +16,14 @@ class ModelCallRejected(AgentProbeError)
 class Probe(object)
     def __init__(self, *, enforce=True, redact=True, redact_keys=(), redact_patterns=())
     active: property
-    async def arun(self, agent, input=None, *args, timeout=None, cancel_grace=1.0, **kwargs)
+    async def arun(self, agent, input=<no input>, *args, timeout=None, cancel_grace=1.0, **kwargs)
     calls: property
     def close(self)
     def gate(self)
     late_calls: property
     def model(self, *steps, max_calls=None, allow_unused=False)
     def on(self, tool)
-    def run(self, agent, input=None, *args, timeout=None, **kwargs)
+    def run(self, agent, input=<no input>, *args, timeout=None, **kwargs)
     def scenarios(self)
     def wrap(self, tools)
 class ProbeError(AgentProbeError)

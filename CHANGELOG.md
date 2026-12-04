@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+> **Upgrading:** `p.run(agent, None)` and `p.arun(agent, None)` now pass `None` to the agent; before, an explicit `None` was dropped and the agent was called with no input. A zero-argument agent called this way still works, with a `DeprecationWarning`: write `p.run(agent)` instead.
+
 ### Added
 - Tool-call spans carry OpenTelemetry's GenAI tool attributes (`gen_ai.operation.name="execute_tool"`, `gen_ai.tool.name`, `gen_ai.tool.type`) and payload-free fault attributes (`agentprobe.fault.injected`, `agentprobe.fault.kind`, `agentprobe.scenario.id` matching the report's `rule_id`, `agentprobe.fault.injection`), plus `error.type` when a call raised, so trace viewers can show which calls were faulted. `tool.name` and `failure.injected` are unchanged. Span attributes never carry tool arguments, results, substituted values or scenario descriptions, because tracing doesn't apply report redaction; exception events (message and stack trace) are recorded as before and aren't redacted either. Documented under Tracing in "How probing works".
 
@@ -19,8 +21,12 @@
 - New guide, "Why not just mock?": when `unittest.mock` is enough, and three ways the easy version of a mock test passes while the fault never reached the agent (a patch that never lands, an agent that skips the tool, a `side_effect` list that runs out), each with the correct mock fix and the AgentProbe version. Every example runs in the docs test suite (#156).
 
 ### Changed
+- `run()` and `arun()` tell an omitted input from an explicit `None`, and pass `None` to the agent like any other input. This fixes resuming a LangGraph graph from a static breakpoint (`interrupt_before` with a checkpointer): `p.run(graph, None, config=config)` used to call `graph.invoke(config=...)` and fail with a `TypeError`. Whether a zero-argument agent can take `None` is decided from its signature only: the agent is never called twice, a `TypeError` raised inside it is reported once, and an agent whose signature can't be inspected receives `None`. Results and reports are unchanged: an omitted input is still reported as `None` (`result.input`, `to_dict()["input"]`).
 - The `langchain` extra now requires `langgraph>=1.2.0` (was `>=1.0.0`). A fresh install of langgraph 1.0 or 1.1 currently resolves `langgraph-prebuilt` 1.0.13, which imports `ExecutionInfo` from `langgraph.runtime` (only in 1.2+). LangGraph 1.2.0 is our tested minimum with currently resolved dependencies; older versions require additional compatible pins.
 - The package summary on PyPI describes what AgentProbe is for (testing how an agent handles tool failures in pytest) instead of the research toolkit.
+
+### Deprecated
+- Passing `None` as the input to an agent that takes no input (`p.run(agent, None)` for `def agent(): ...`). It still calls `agent()`, with a `DeprecationWarning`; omit the input instead. From 2.0, `None` will be passed.
 
 ## [1.7.1] - 2026-12-01
 
