@@ -51,18 +51,18 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.6.0 (2026-11-27) | Scripted models, to test what your agent does with bad model responses; fixes for ways a test could pass without testing anything | part of #71 |
 | 1.6.1 (2026-11-29) | Security fix for the demo agents' calculator | |
 | 1.7.0 (2026-11-30) | pytest plugin (`probe` fixture, marker, JSON report); reports redact secrets by default; each result holds only its own run's calls; bounded reports; API stability policy; governance and support docs; one base exception class; release provenance; CI on macOS with a coverage floor | #69, #102, #86, #87 |
+| 1.7.1 (2026-12-01) | Security fix: report redaction could leave a credential visible after a scheme word (`secret: Basic …`) for sensitive keys other than `Authorization` | |
 
 ## Now: real agents, real friction
 
-The hardening work is in 1.7.0. Now: AgentProbe on real agents. Developers trying it on their own agents (#68), AgentProbe tests on open-source agents, and fixing whatever gets in the way before adding features. Fixes found that way are on `main` for the next release: wrapped LangChain tools also intercept calls to the tool's function directly (#153).
+The hardening work is in 1.7. Now: AgentProbe on real agents. Developers trying it on their own agents (#68), AgentProbe tests on open-source agents, and fixing whatever gets in the way before adding features. On `main` for the next release: wrapped LangChain tools also intercept calls to the tool's function directly (#153); tool spans carry OpenTelemetry's GenAI tool attributes and payload-free fault attributes (#160); the `langchain` extra requires LangGraph 1.2 or later (#162); and the "Why not just mock?" guide (#156).
 
 ## Planned: silent failures (1.8) and the MCP fault proxy (1.9)
 
 Plan, with diagrams and design constraints: [design/1.8-1.9-silent-failures-and-mcp-proxy.md](design/1.8-1.9-silent-failures-and-mcp-proxy.md). Tracked in the milestones of the same names.
 
-1. A "Why not just mock?" guide (#156).
-2. **1.8.0:** data faults on the real tool output (#75, #76), observable recovery checks (#77) and `assert_answer_empty()` (#154).
-3. **1.9.0:** an MCP fault proxy and `agentprobe check` (#80, #74), started once there is a real request for it.
+1. **1.8.0:** data faults on the real tool output (#75, #76), observable recovery checks (#77) and `assert_answer_empty()` (#154).
+2. **1.9.0:** an MCP fault proxy and `agentprobe check` (#80, #74), started once there is a real request for it.
 
 ## Next: chosen by design partners
 

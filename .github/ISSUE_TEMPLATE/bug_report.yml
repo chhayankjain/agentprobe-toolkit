@@ -18,11 +18,16 @@ body:
     id: reproduce
     attributes:
       label: Steps to reproduce
-      description: Minimal steps to reproduce the behavior.
+      description: Minimal steps to reproduce the behavior. A short failing test is ideal.
       placeholder: |
-        1. Install with `pip install -e ".[ollama]"`
-        2. Run `python research/experiments/run_benchmarks.py --frameworks langgraph --tasks tool_use --baseline-only`
-        3. See error...
+        1. pip install "agentprobe-toolkit>=1.7.1" pytest
+        2. Save this as test_bug.py:
+           from agentprobe.testing import probe
+
+           def test_bug():
+               with probe() as p:
+                   ...
+        3. Run `pytest test_bug.py` and see ...
     validations:
       required: true
 
@@ -40,11 +45,12 @@ body:
       label: Environment
       description: Include Python version, OS, and relevant package versions.
       placeholder: |
-        - OS: macOS 15 / Ubuntu 22.04
-        - Python: 3.12.0
-        - AgentProbe: 1.1.0
-        - Ollama: 0.3.x
-        - Model: llama3.1:latest
+        - AgentProbe: 1.7.1 (python -c "import agentprobe; print(agentprobe.__version__)")
+        - Python: 3.12.x
+        - OS: macOS 15 / Ubuntu 24.04
+        - pytest: 8.x
+        - Framework, if any: langgraph 1.2.x / langchain 1.x
+        - Research benchmark only: Ollama version and model
     validations:
       required: true
 

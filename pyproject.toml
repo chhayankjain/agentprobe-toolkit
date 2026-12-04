@@ -134,6 +134,7 @@ Repository = "https://github.com/chhayankjain/agentprobe-toolkit"
 Issues = "https://github.com/chhayankjain/agentprobe-toolkit/issues"
 Changelog = "https://github.com/chhayankjain/agentprobe-toolkit/blob/main/CHANGELOG.md"
 Roadmap = "https://github.com/chhayankjain/agentprobe-toolkit/issues/38"
+Paper = "https://doi.org/10.3390/make8120417"
 
 # The distribution is ``agentprobe-toolkit`` (``agentprobe`` was already taken on PyPI);
 # the import name stays ``agentprobe``. Hatchling must be told explicitly, since it

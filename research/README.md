@@ -11,7 +11,7 @@ This folder holds the research side of AgentProbe: the benchmark harness, the ex
 
 All commands below are run from the repository root.
 
-AgentProbe began as the toolkit behind the paper *"AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"* (submitted to MAKE, MDPI, 2026). The benchmark side runs agents many times under seeded, probabilistic faults and reports failure rate, recovery rate, MTTR and latency percentiles across LangGraph, LangChain and AutoGen. Everything below documents that toolkit and how to reproduce the paper.
+AgentProbe began as the toolkit behind the paper *"AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"* (published in *Machine Learning and Knowledge Extraction*, MDPI, 2026, 8(12), 417; [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417); citation in the [main README](../README.md#research)). The benchmark side runs agents many times under seeded, probabilistic faults and reports failure rate, recovery rate, MTTR and latency percentiles across LangGraph, LangChain and AutoGen. Everything below documents that toolkit and how to reproduce the paper.
 
 ```bash
 # From a clone, for development or to run the paper's experiments

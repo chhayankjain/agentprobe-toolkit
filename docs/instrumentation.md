@@ -171,6 +171,9 @@ Only `exercised` satisfies a required scenario. An agent that skips the tool, or
 
 With OpenTelemetry installed (the `observability` extra, or your own SDK setup), every probed tool call emits a span, named `probe.tool.<tool name>`, through whatever tracer provider your application configured. Without OpenTelemetry, nothing is emitted and nothing is sent anywhere.
 
+!!! note "Unreleased: not in 1.7.1"
+    The attribute table below describes `main`, for the next release. In 1.7.1, the current release, a tool span carries only `tool.name` and `failure.injected`; exception recording works as described below.
+
 | Attribute | Value |
 |---|---|
 | `gen_ai.operation.name` | `execute_tool` |

@@ -37,3 +37,22 @@ abstract: >-
   agents. It implements a five-category failure taxonomy with configurable
   injectors, OpenTelemetry-based tracing, and benchmark queries
   spanning tool use, retrieval-style, and multi-agent-style prompts.
+references:
+  - type: article
+    title: "AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"
+    authors:
+      - family-names: Jain
+        given-names: Chhayank
+      - family-names: Pattnaik
+        given-names: Sarthak
+      - family-names: Pinsky
+        given-names: Eugene
+    journal: "Machine Learning and Knowledge Extraction"
+    publisher:
+      name: MDPI
+    volume: 8
+    issue: 12
+    start: 417
+    year: 2026
+    doi: "10.3390/make8120417"
+    url: "https://www.mdpi.com/2504-4990/8/12/417"

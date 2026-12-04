@@ -7,10 +7,11 @@ Core API: `from agentprobe.testing import probe`; `with probe() as p:`; `tools =
 ## Docs
 
 - [Getting started](https://agentprobe-toolkit.pages.dev/getting-started/): install and a first fault test
+- [Why not just mock?](https://agentprobe-toolkit.pages.dev/guides/why-not-mock/): when `unittest.mock` is enough, and three ways an easy mock test passes without the fault reaching the agent
 - [Test that your agent retries](https://agentprobe-toolkit.pages.dev/guides/retries/)
 - [Simulate timeouts and rate limits](https://agentprobe-toolkit.pages.dev/guides/timeouts-and-rate-limits/)
 - [Test wrong or stale tool data](https://agentprobe-toolkit.pages.dev/guides/wrong-data/)
-- [LangGraph tool errors](https://agentprobe-toolkit.pages.dev/guides/langgraph-tool-errors/): ToolNode re-raises tool exceptions by default
+- [LangGraph tool errors](https://agentprobe-toolkit.pages.dev/guides/langgraph-tool-errors/): with the default handler in `langgraph-prebuilt` 1.0.2 and later, ToolNode turns only argument-validation errors into messages; other tool exceptions end the run
 - [Inject the exceptions your code handles](https://agentprobe-toolkit.pages.dev/guides/real-exceptions/)
 - [Script the model](https://agentprobe-toolkit.pages.dev/guides/scripted-model/): test what the agent does with bad tool arguments, unknown tools, loops and empty replies (`p.model(script...)`, since 1.6)
 - [Run fault tests in CI](https://agentprobe-toolkit.pages.dev/guides/ci/): includes the `probe` pytest fixture and `--agentprobe-report` (since 1.7)

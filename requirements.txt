@@ -3,7 +3,7 @@
 # Prefer: pip install -e ".[ollama]"   (add dev, plotting, openai, anthropic, autogen as needed)
 
 # Agent frameworks (LangChain 1.x is required for langchain.agents.create_agent)
-langgraph>=1.0.0
+langgraph>=1.2.0  # tested minimum, as in pyproject.toml (langchain-ai/langgraph#7404)
 langchain>=1.0.0
 langchain-core>=1.0.0
 

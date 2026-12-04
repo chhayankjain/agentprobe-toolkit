@@ -27,13 +27,13 @@ Files from PyPI (PyPI stores an attestation for every file it receives through t
 ```bash
 pip install pypi-attestations
 pypi-attestations verify pypi --repository https://github.com/chhayankjain/agentprobe-toolkit \
-    pypi:agentprobe_toolkit-1.7.0-py3-none-any.whl
+    pypi:agentprobe_toolkit-1.7.1-py3-none-any.whl
 ```
 
 Files attached to a GitHub release (1.7.0 and later):
 
 ```bash
-gh attestation verify agentprobe_toolkit-1.7.0-py3-none-any.whl --repo chhayankjain/agentprobe-toolkit
+gh attestation verify agentprobe_toolkit-1.7.1-py3-none-any.whl --repo chhayankjain/agentprobe-toolkit
 ```
 
 The workflow's third-party actions are pinned to full commit SHAs, so a moved tag can't change what runs.
