@@ -61,6 +61,7 @@ import threading
 import time
 import types
 import uuid
+import warnings
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -1622,6 +1623,68 @@ def _scenario_problem(s: ScenarioEvidence, known_tools: list[str], calls: list[C
 # ---------------------------------------------------------------------------
 
 
+class _NoInput:
+    """The default for ``run``/``arun``'s *input*: no input was given.
+
+    Distinct from ``None``, which is passed to the agent like any other input.
+    """
+
+    _instance: _NoInput | None = None
+
+    def __new__(cls) -> _NoInput:
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "<no input>"
+
+    def __reduce__(self) -> str:
+        return "_NO_INPUT"
+
+
+_NO_INPUT: Any = _NoInput()
+
+
+def _agent_call_args(
+    call: Callable[..., Any], input: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> tuple[Any, ...]:
+    """The positional arguments for one agent call.
+
+    An omitted *input* adds nothing; any given input, ``None`` included, is the
+    first argument. One compatibility case remains from before 1.8, when an
+    explicit ``None`` was dropped: if the signature proves that the call can't
+    bind with ``None`` but can bind without it (a zero-argument agent called as
+    ``p.run(agent, None)``), ``None`` is still dropped, with a
+    ``DeprecationWarning``. If the signature can't be inspected, ``None`` is
+    passed. The agent is never called to find out.
+    """
+    if input is _NO_INPUT:
+        return args
+    if input is None:
+        try:
+            sig = inspect.signature(call)
+        except (TypeError, ValueError):
+            return (None, *args)
+        try:
+            sig.bind(None, *args, **kwargs)
+        except TypeError:
+            try:
+                sig.bind(*args, **kwargs)
+            except TypeError:
+                pass  # binds neither way: pass None and let the call report it
+            else:
+                warnings.warn(
+                    "run()/arun() was given input=None for an agent that takes no input; "
+                    "None is dropped for now, but from 2.0 it will be passed to the agent. "
+                    "Omit the input instead: p.run(agent)",
+                    DeprecationWarning,
+                    stacklevel=3,  # the p.run(...) call (from arun, the awaiting task)
+                )
+                return args
+    return (input, *args)
+
+
 class Probe:
     """Wraps tools, holds scenario rules and the call log, and enforces the gate.
 
@@ -2101,7 +2164,7 @@ class Probe:
     def run(
         self,
         agent: Any,
-        input: Any = None,
+        input: Any = _NO_INPUT,
         *args: Any,
         timeout: float | None = None,
         **kwargs: Any,
@@ -2113,6 +2176,10 @@ class Probe:
         is also accepted when no event loop is running in this thread; inside a
         running loop (an async test) use ``await p.arun(...)`` instead, which this
         method tells you before doing anything.
+
+        ``p.run(agent)`` calls the agent with no input; any *input* given,
+        ``None`` included, is passed as the first argument (see "How the agent
+        is called" in the docs for the deprecated zero-argument fallback).
 
         Exceptions from the agent are captured in the result, not raised. With
         ``timeout`` the agent runs in a worker thread. Python cannot stop a
@@ -2128,7 +2195,7 @@ class Probe:
                     "this agent is async and an event loop is already running here; "
                     "use `await p.arun(agent, input)` instead of `p.run(...)`"
                 )
-            call_args = ((input,) if input is not None else ()) + args
+            call_args = _agent_call_args(call, input, args, kwargs)
 
             def target() -> Any:
                 res = call(*call_args, **kwargs)
@@ -2197,7 +2264,7 @@ class Probe:
     async def arun(
         self,
         agent: Any,
-        input: Any = None,
+        input: Any = _NO_INPUT,
         *args: Any,
         timeout: float | None = None,
         cancel_grace: float = 1.0,
@@ -2223,7 +2290,7 @@ class Probe:
         self._begin_run()
         try:
             call = _agent_callable(agent, prefer_async=True)
-            call_args = ((input,) if input is not None else ()) + args
+            call_args = _agent_call_args(call, input, args, kwargs)
             budget = None if timeout is None else _finite_number("timeout", timeout, low=0.0)
             grace = _finite_number("cancel_grace", cancel_grace, low=0.0)
             thread_done = threading.Event()  # set when a sync agent's thread really finishes
@@ -2370,7 +2437,9 @@ class Probe:
         with self._lock:
             signatures = dict(self._signatures)
         result = ProbeResult(
-            input=input,
+            # The sentinel stays internal: an omitted input is reported as None,
+            # as before.
+            input=None if input is _NO_INPUT else input,
             answer=answer,
             raw_output=output,
             exception=error,

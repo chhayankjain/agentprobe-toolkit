@@ -165,7 +165,7 @@ def test_async_to_sync_change_is_detected(monkeypatch: Any) -> None:
     monkeypatch.setattr(Probe, "arun", arun)
     actual = current_api()
     assert actual != SNAPSHOT.read_text(encoding="utf-8")
-    assert "    def arun(self, agent, input=None, *args" in actual
+    assert "    def arun(self, agent, input=<no input>, *args" in actual
 
 
 if __name__ == "__main__":

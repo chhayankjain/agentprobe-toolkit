@@ -6,6 +6,17 @@ How `agentprobe.testing.probe()` touches your tools, and what it guarantees. Tra
 
 `p.run()` and `p.arun()` raise `ProbeError` unless the probe has been entered with `with probe() as p:` (or `async with`). Outside the block no fault would be injected and nothing checked, so a test could pass without testing anything. You can declare scenarios and wrap tools before entering.
 
+## How the agent is called
+
+!!! note "Unreleased: not in 1.7.1"
+    Passing an explicit `None` to the agent, and the deprecation warning below, are on `main` for the next release. In 1.7.1, the current release, `p.run(agent, None)` drops `None` and calls `agent()`.
+
+`p.run(agent)` calls `agent()` with no input. `p.run(agent, x, *args, **kwargs)` calls `agent(x, *args, **kwargs)`, or `agent.invoke(...)` for a runnable or compiled graph; `p.arun` does the same with `ainvoke` when there is one.
+
+`None` is an input like any other: `p.run(agent, None)` passes `None`. For example, a LangGraph graph compiled with `interrupt_before=[...]` and a checkpointer stops before that node, and `p.run(graph, None, config=config)` resumes it from the checkpoint. (A dynamic `interrupt()` resumes with `Command(resume=...)` instead.)
+
+In 1.7.1 and earlier, an explicit `None` was dropped. For compatibility, when an agent's signature shows it can't take `None` but can run without it (a zero-argument agent called as `p.run(agent, None)`), `None` is still dropped, with a `DeprecationWarning`; omit the input instead. This fallback is removed in 2.0. AgentProbe decides from the signature only: the agent is never called a second time, and an agent whose signature can't be inspected receives `None`.
+
 ## Your tools are never modified
 
 `p.wrap(tools)` returns **new objects**:
