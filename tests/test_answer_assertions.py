@@ -152,6 +152,96 @@ def test_an_awaitable_check_fails_the_gate():
                 pass  # caught inside the block; the gate must still fail
 
 
+_RAN: list[str] = []
+
+
+def _generator_check(answer: str):
+    _RAN.append("generator")
+    raise AssertionError("This answer is wrong")  # never reached unless consumed
+    yield False
+
+
+async def _async_generator_check(answer: str):
+    _RAN.append("async generator")
+    raise AssertionError("This answer is wrong")
+    yield False
+
+
+class _IteratorObject:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise StopIteration
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        _generator_check,
+        _async_generator_check,
+        lambda answer: iter([False]),
+        lambda answer: map(bool, [""]),
+        lambda answer: _IteratorObject(),
+    ],
+    ids=["generator", "async-generator", "list-iterator", "map", "iterator-object"],
+)
+def test_iterator_results_fail_instead_of_passing(check, recwarn):
+    _RAN.clear()
+    r = _result("wrong")
+    with pytest.raises(
+        AssertionError, match=r"returned an iterator \(\w+\); iterator results aren't evaluated"
+    ):
+        r.assert_answer(check, "lazy check")
+    assert r.assertions[-1].status == "fail"
+    assert _RAN == []  # rejected without running a generator's body
+    assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+
+@pytest.mark.parametrize("check", [_generator_check, _async_generator_check])
+def test_an_iterator_check_fails_the_gate_even_when_caught(check):
+    with pytest.raises(AssertionError, match="gate FAILED"):
+        with probe() as p:
+            result = p.run(lambda: "wrong")
+            try:
+                result.assert_answer(check)
+            except AssertionError:
+                pass  # caught inside the block; the gate must still fail
+
+
+def test_a_started_generator_is_rejected_without_running_its_cleanup():
+    cleanup: list[str] = []
+
+    def started_generator():
+        try:
+            yield False
+        finally:
+            cleanup.append("ran")
+            raise RuntimeError("cleanup failed")
+
+    g = started_generator()
+    next(g)
+    with pytest.raises(AssertionError, match="gate FAILED"):
+        with probe() as p:
+            result = p.run(lambda: "wrong")
+            try:
+                result.assert_answer(lambda answer: g)
+            except AssertionError:
+                pass  # caught inside the block; the gate must still fail
+            assert result.assertions[-1].status == "fail"
+    assert cleanup == []  # AgentProbe didn't close the caller's generator
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        g.close()  # the caller's own cleanup, run here rather than at garbage collection
+
+
+def test_reusable_containers_are_judged_by_truthiness():
+    r = _result("ok")
+    r.assert_answer(lambda a: [a], "non-empty list")
+    with pytest.raises(AssertionError):
+        r.assert_answer(lambda a: [], "empty list")
+    assert [a.status for a in r.assertions] == ["pass", "fail"]
+
+
 class _NoTruthValue:
     """Like a multi-element NumPy array: bool() raises."""
 

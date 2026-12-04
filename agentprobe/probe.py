@@ -1089,6 +1089,9 @@ class ProbeResult:
         fails with that exception, never passes. *check* must be synchronous:
         if it returns an awaitable (an ``async def`` function, for example), the
         assertion fails instead of treating the unawaited coroutine as true.
+        Likewise, if it returns an iterator (a generator function's result,
+        ``map(...)``, ``iter(...)``), the assertion fails: iterator results
+        aren't evaluated as predicates, and a generator's body hasn't run.
         """
         label = description or getattr(check, "__name__", None) or repr(check)
         name = f"answer satisfies {label}"
@@ -1111,6 +1114,19 @@ class ProbeResult:
                 error = (
                     "the check returned an awaitable, so it never ran; "
                     "pass a synchronous function (await your async check yourself)"
+                )
+            elif isinstance(value, (collections.abc.Iterator, collections.abc.AsyncIterator)):
+                # A generator function (a ``yield`` anywhere in the check) returns
+                # a generator without running its body, and a generator (like most
+                # iterators) is truthy, so bool() would pass a check that never
+                # ran. Iterator results aren't evaluated as predicates. Neither
+                # consume nor close it: either could run arbitrary code (a started
+                # generator's cleanup), and nothing may stop this failure being
+                # recorded.
+                error = (
+                    f"the check returned an iterator ({type(value).__name__}); iterator "
+                    "results aren't evaluated as predicates (a generator check's body "
+                    "never runs); return True or False, for example with all(...)"
                 )
             else:
                 try:
