@@ -14,7 +14,7 @@ description: Reference for AgentProbe assertions and ProbeResult - answer checks
 | `assert_answer_not_contains(text, *, case_sensitive=False)` | The agent produced an answer **without** *text*. A crash, `None` or a blank answer never passes |
 | `assert_answer_matches(pattern, *, flags=0)` | A regular expression matches somewhere in the answer (`re.search`; case-sensitive unless `flags=re.IGNORECASE` or `(?i)`). *Since 1.5* |
 | `assert_answer_not_matches(pattern, *, flags=0)` | The pattern matches nowhere in the answer. A crash, `None` or a blank answer never passes. *Since 1.5* |
-| `assert_answer(check, description=None)` | `check(answer)` returns a truthy value. If `check` raises, or returns an awaitable (an `async def` check), the assertion fails. *Since 1.5* |
+| `assert_answer(check, description=None)` | `check(answer)` returns a truthy value. If `check` raises, or returns an awaitable (an `async def` check) or an iterator (a generator or async generator check, `map(...)`, `iter(...)`), the assertion fails: iterator results aren't evaluated as predicates, and a generator's body hasn't run. Return `True` or `False`, for example with `all(...)`. *Since 1.5; iterators rejected since 1.8* |
 | `assert_no_crash()` | No exception escaped the agent |
 | `assert_within(seconds)` | The run finished in time |
 | `assert_scenarios_exercised()` | Every required scenario fired (also enforced when the block ends) |
