@@ -1,6 +1,6 @@
 """AgentProbe quickstart: inject faults into an agent and measure it, with no model needed.
 
-    pip install "agentprobe-toolkit[research]>=1.7"
+    pip install "agentprobe-toolkit[research]>=1.7.1"
     python examples/quickstart.py
 
 This uses the same building blocks as ``python -m agentprobe.demo``, spelled out

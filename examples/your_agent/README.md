@@ -13,7 +13,7 @@ def answer(question, tools=TOOLS, *, broken=False): ...
 ## 2. Install
 
 ```bash
-pip install "agentprobe-toolkit>=1.7" pytest
+pip install "agentprobe-toolkit>=1.7.1" pytest
 ```
 
 Use Python 3.11 or later. No model or API key is needed. The example agent lives in the repository, so get it too:

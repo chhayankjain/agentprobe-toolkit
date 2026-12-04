@@ -37,7 +37,7 @@ Tools fail in production: they time out, hit rate limits and return bad data. Ag
 ## Installation
 
 ```bash
-pip install "agentprobe-toolkit>=1.7" pytest
+pip install "agentprobe-toolkit>=1.7.1" pytest
 ```
 
 The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+.
@@ -171,14 +171,19 @@ Contributions are welcome. [Good first issues](https://github.com/chhayankjain/a
 
 ## Research
 
-AgentProbe began as the toolkit behind the paper *AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents*, accepted for publication in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026). The benchmark, failure taxonomy, experiment data and reproduction steps are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
+AgentProbe began as the toolkit behind the paper *AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents*, published in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026; [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417)). The benchmark, failure taxonomy, experiment data and reproduction steps are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
 
 ```bibtex
-@misc{jain2026agentprobe,
+@article{jain2026agentprobe,
   title={AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents},
   author={Jain, Chhayank and Pattnaik, Sarthak and Pinsky, Eugene},
+  journal={Machine Learning and Knowledge Extraction},
+  volume={8},
+  number={12},
+  pages={417},
   year={2026},
-  note={Accepted for publication in Machine Learning and Knowledge Extraction}
+  publisher={MDPI},
+  doi={10.3390/make8120417}
 }
 ```
 

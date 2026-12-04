@@ -50,7 +50,7 @@ mypy agentprobe/ tests/test_public_types.py
 
 - We use [Ruff](https://docs.astral.sh/ruff/) for linting and formatting
 - Line length: 100 characters
-- Type hints are encouraged but not strictly required
+- Library changes must pass the strict mypy check shown above. Add appropriate annotations to new or changed library APIs.
 - Keep changes focused — one feature or fix per PR
 
 ## Running Experiments

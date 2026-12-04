@@ -15,7 +15,7 @@ Your agent's tools will time out, hit rate limits and return bad data. AgentProb
 A test fails unless every fault you declared **actually fired**. An agent that skips the tool or answers from a cache can't pass a fault test by accident.
 
 ```bash
-pip install "agentprobe-toolkit>=1.7" pytest
+pip install "agentprobe-toolkit>=1.7.1" pytest
 ```
 
 ```py
@@ -53,5 +53,9 @@ Nothing is mocked except the fault: your agent runs for real, with real tools, a
 - LangChain tools (`@tool`, `StructuredTool`, `BaseTool` subclasses), wrapped as copies with the same schema.
 - LangGraph agents: pass the wrapped tools to your graph.
 - Any agent callable or object with `invoke()`, sync or async.
+
+## Citing AgentProbe
+
+If you use AgentProbe in a paper, report or benchmark, please cite the [research paper](research.md#citation). To cite the software itself, use GitHub's "Cite this repository" button, which reads `CITATION.cff`. When you publish numbers, state the AgentProbe version (`agentprobe.__version__`) and the fault configuration you used, so others can compare them.
 
 AgentProbe is MIT-licensed. Source, issues and discussions are on [GitHub](https://github.com/chhayankjain/agentprobe-toolkit).
