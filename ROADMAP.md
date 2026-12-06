@@ -57,6 +57,8 @@ Details are in the [changelog](CHANGELOG.md).
 
 The hardening work is in 1.7. Now: AgentProbe on real agents. Developers trying it on their own agents (#68), AgentProbe tests on open-source agents, and fixing whatever gets in the way before adding features. On `main` for the next release: wrapped LangChain tools also intercept calls to the tool's function directly (#153); tool spans carry OpenTelemetry's GenAI tool attributes and payload-free fault attributes (#160); the `langchain` extra requires LangGraph 1.2 or later (#162); and the "Why not just mock?" guide (#156).
 
+In progress with a contributor: faults at the model call (#106), such as a provider's rate limits and timeouts. The design is being reviewed on the issue. The first slice is offline only: rate-limit and timeout faults on non-streaming model calls, never reaching a live provider.
+
 ## Planned: silent failures (1.8) and the MCP fault proxy (1.9)
 
 Plan, with diagrams and design constraints: [design/1.8-1.9-silent-failures-and-mcp-proxy.md](design/1.8-1.9-silent-failures-and-mcp-proxy.md). Tracked in the milestones of the same names.
@@ -77,7 +79,6 @@ Design-partner feedback (#68) decides the order (milestone *Backlog: chosen by d
 | Failure reports: richer terminal diagnostics and JUnit output for CI viewers | #72 |
 | Fault coverage report: which tools were tested against which faults | #104 |
 | Record and replay model responses | #105 |
-| Faults at the model call: rate limits, timeouts and errors from the LLM provider | #106 |
 | More CI recipes; a packaged GitHub Action only on demand | #73 |
 
 **More fault types** (after 1.8's data faults)
@@ -142,7 +143,6 @@ Browse all [good first issues](https://github.com/chhayankjain/agentprobe-toolki
 - **A general plugin registry.** Designed after several real integrations show what the interface needs (#78 comes first).
 - **Security and prompt-injection fuzzing.** A different problem with different users. AgentProbe stays focused on reliability.
 - **Dashboards** (#31). Reports in CI come first.
-- **Faults at the model call** (#106): rate limits, timeouts and errors from the LLM provider. Tool faults come first; picked up when design partners ask.
 
 These can change when users ask for them. Open a [Discussion](https://github.com/chhayankjain/agentprobe-toolkit/discussions) with your use case.
 
