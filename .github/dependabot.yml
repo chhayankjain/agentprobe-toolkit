@@ -1,4 +1,7 @@
 version: 2
+# No `labels:` keys: Dependabot then applies its default labels ("dependencies" plus the
+# ecosystem, e.g. "github_actions") and creates them if they're missing. Custom labels
+# must already exist in the repository, or Dependabot comments on every PR instead.
 updates:
   # Python dependencies are declared as open-ended ">=" floors, not pins, so routine
   # version bumps would only raise users' minimums without changing what CI tests.
@@ -9,8 +12,6 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 0
-    labels:
-      - dependencies
 
   - package-ecosystem: github-actions
     directory: "/"
@@ -20,5 +21,3 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
-    labels:
-      - ci
