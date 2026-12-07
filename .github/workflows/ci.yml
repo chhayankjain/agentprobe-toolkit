@@ -69,8 +69,8 @@ jobs:
           name: coverage
           path: coverage.xml
 
-      - name: Run the own-agent example and tutorial tests
-        run: pytest examples/your_agent -v --tb=short --junitxml=agentprobe-example.xml
+      - name: Run the offline own-agent and retry policy examples
+        run: pytest examples/your_agent examples/retry_policies -v --tb=short --junitxml=agentprobe-example.xml
 
       - name: Check the real-model and third-party examples offline (live tests are skipped)
         run: |
@@ -151,8 +151,8 @@ jobs:
           AGENTPROBE_REQUIRE_CLIENTS: "1"
         run: pytest tests/ --tb=short -m "not slow and not integration"
 
-      - name: Run the own-agent example and tutorial tests
-        run: pytest examples/your_agent --tb=short
+      - name: Run the offline own-agent and retry policy examples
+        run: pytest examples/your_agent examples/retry_policies --tb=short
 
   lint:
     runs-on: ubuntu-latest
@@ -264,4 +264,4 @@ jobs:
           test -f CONTRIBUTING.md
           pip install ".[dev,plotting]" langchain-openai
           pytest tests/ -q -m "not slow and not integration"
-          pytest examples/your_agent -q
+          pytest examples/your_agent examples/retry_policies -q
