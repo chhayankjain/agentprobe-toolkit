@@ -4,6 +4,7 @@
 |---|---|---|
 | `quickstart.py` | Inject seeded faults into a LangGraph agent, run a 10-run benchmark, print metrics and the span-linked injection log | nothing: uses the scripted model |
 | [`your_agent/`](your_agent/README.md) | Test an existing agent's tools with deterministic scenarios, assertions, and a pytest CI workflow; `demo.py` shows a crash-only check passing on a buggy agent while an outcome check fails it | pytest; no model or API key |
+| [`retry_policies/`](retry_policies/demo.py) | Compare timeout-only and rate-limit-aware retries with a scripted model and recorded delays | LangChain Core; no model service or API key |
 | [`third_party_agent/`](third_party_agent/README.md) | Fault tests on an agent we don't own (a LangGraph tutorial email assistant), without editing its code; found the bug in the [case study](../docs/case-studies/agents-from-scratch.md) | a checkout of the upstream repo; Ollama |
 | [`real_model_agent/`](real_model_agent/README.md) | The same tests on a real LLM agent (LangChain `create_agent` on local Ollama), with results across models and prompts | Ollama; `langchain>=1.5`; no API key |
 
