@@ -31,7 +31,7 @@ Tools fail in production: they time out, hit rate limits and return bad data. Ag
 - **Deterministic scenarios.** Fail specified tool calls predictably, without relying on random outages. Live-model responses and external tools can still vary.
 - **Evidence-based.** A test fails unless every fault you declared actually fired. An agent that skips the tool or answers from a cache cannot pass by accident.
 - **Non-invasive.** Your agent and tools run unchanged; AgentProbe steps in only at the tool boundary, on copies of your tools.
-- **Model-side failures too.** Script the model's responses (bad tool arguments, unknown tools, endless tool calls, empty replies) to test what your agent does with them, with a cap on model calls. *Since 1.6.*
+- **Model-side failures too.** Script model responses (bad tool arguments, unknown tools, loops, empty replies) and inject offline OpenAI or Anthropic rate-limit and timeout exceptions through the LangChain front end. Every attempt is recorded and capped. *Scripted responses since 1.6; provider faults are not yet released.*
 - **Just pytest.** No model, API key or service is needed for scripted agents, so fault tests run in any CI.
 
 ## Installation
