@@ -227,7 +227,7 @@ class TestConsumption:
 
 class TestModelFaults:
     def test_rate_limit_is_recorded_and_langgraph_retry_reaches_next_step(self):
-        openai = pytest.importorskip("openai")
+        openai = pytest.importorskip("openai", minversion="1.0.0")
         from langgraph.graph import END, START, MessagesState, StateGraph
 
         with probe() as p:
@@ -285,7 +285,7 @@ class TestModelFaults:
         assert p.gate().passed
 
     def test_caught_injected_fault_counts_as_exercised(self):
-        openai = pytest.importorskip("openai")
+        openai = pytest.importorskip("openai", minversion="1.0.0")
 
         with probe() as p:
             m = p.model(script.rate_limited(provider="openai", retry_after=7))
@@ -296,7 +296,7 @@ class TestModelFaults:
         assert p.gate().passed
 
     def test_consumed_fault_does_not_fall_through_after_script_exhaustion(self):
-        openai = pytest.importorskip("openai")
+        openai = pytest.importorskip("openai", minversion="1.0.0")
 
         with probe(enforce=False) as p:
             m = p.model(script.rate_limited(provider="openai", retry_after=7))
@@ -310,7 +310,7 @@ class TestModelFaults:
         assert any("were all used" in failure for failure in gate_failures(p))
 
     def test_injected_fault_counts_toward_the_attempt_budget(self):
-        openai = pytest.importorskip("openai")
+        openai = pytest.importorskip("openai", minversion="1.0.0")
 
         with probe(enforce=False) as p:
             m = p.model(
