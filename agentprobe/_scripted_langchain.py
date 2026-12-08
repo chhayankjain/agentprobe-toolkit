@@ -123,9 +123,43 @@ class ScriptedChatModel(BaseChatModel):
             raise self._unsupported(messages, kwargs, "the request has no messages")
         _, served = self.script._begin(normalized, _tool_names(kwargs.get("tools")), "langchain")
         try:
+            if served.exception is not None:
+                raise served.exception
             return ChatResult(generations=[ChatGeneration(message=_ai_message(served))])
         finally:
             self.script._end()
+
+    def with_structured_output(
+        self, schema: Any, *, include_raw: bool = False, **kwargs: Any
+    ) -> Any:
+        """Reject structured-output use instead of silently treating it as scripted text."""
+        raise self._unsupported(
+            [],
+            kwargs,
+            "with_structured_output() is not supported by the scripted model",
+        )
+
+    def batch(
+        self,
+        inputs: list[Any],
+        config: Any = None,
+        *,
+        return_exceptions: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        """Batching is unsupported; record and fail the gate instead of serving steps."""
+        raise self._unsupported([], kwargs, "batch() is not supported by the scripted model")
+
+    async def abatch(
+        self,
+        inputs: list[Any],
+        config: Any = None,
+        *,
+        return_exceptions: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        """Async batching is unsupported and always fails the gate."""
+        raise self._unsupported([], kwargs, "abatch() is not supported by the scripted model")
 
     def _unsupported(
         self, messages: list[BaseMessage], kwargs: dict[str, Any], detail: str
