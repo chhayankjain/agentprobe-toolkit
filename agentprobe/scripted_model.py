@@ -9,12 +9,12 @@ through a front end:
 
 Contract (see the docs page "Script the model"):
 
-* Every request is recorded as *attempted*, then either *served* (it gets the
-  next scripted response) or *rejected*. The checks and the choice of step
-  happen under one lock, so at most ``max_calls`` requests are ever served,
+* Every request is recorded as *attempted*, then either *served*, *injected*
+  (a declared provider exception is raised), or *rejected*. The checks and the
+  choice of step happen under one lock, so ``max_calls`` bounds attempts,
   retries included.
-* Delivering a response consumes its step. After the last step any further
-  request is rejected with :class:`ScriptExhausted`.
+* Consuming a response or injected fault consumes its step. After the last
+  step any further request is rejected with :class:`ScriptExhausted`.
 * Scripts are sequential: a request that arrives while another is being served
   is rejected with :class:`ScriptOverlap`, never given a step at random.
 * Every rejection fails the probe's gate, even if the agent catches the
@@ -31,11 +31,11 @@ import copy
 import dataclasses
 import threading
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from agentprobe._redaction import Redactor
 from agentprobe.errors import AgentProbeError, ProbeError
-from agentprobe.script import Step, ToolCall
+from agentprobe.script import ModelFault, Step, ToolCall
 
 if TYPE_CHECKING:
     from agentprobe._scripted_server import ScriptedServer
@@ -69,7 +69,7 @@ class ModelCallRejected(AgentProbeError):
 
 
 class ModelBudgetExceeded(ModelCallRejected):
-    """The agent asked for more than ``max_calls`` model responses."""
+    """The agent asked for more than ``max_calls`` model attempts."""
 
     outcome = "budget_exceeded"
 
@@ -126,7 +126,8 @@ def message(
 class ModelCallRecord:
     """One request that reached a scripted model. Observed, never inferred.
 
-    ``outcome`` is ``"served"`` or the reason it was rejected:
+    ``outcome`` is ``"served"`` for a response, ``"injected"`` for a declared
+    provider fault, or the reason a request was rejected:
     ``"budget_exceeded"``, ``"exhausted"``, ``"overlap"``, ``"unsupported"`` or
     ``"late"`` (after the probe closed; never evidence).
     """
@@ -141,6 +142,9 @@ class ModelCallRecord:
     step_description: str | None = None
     returned_content: str | None = None
     returned_tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    fault: str | None = None
+    provider: str | None = None
+    retry_after: float | None = None
     detail: str | None = None  # why it was rejected
     after_probe_end: bool = False
 
@@ -154,6 +158,44 @@ class Served:
 
     content: str
     tool_calls: tuple[tuple[str, ToolCall], ...]  # (id, call)
+    exception: BaseException | None = None
+
+
+def _model_fault_exception(fault: ModelFault) -> BaseException:
+    """Build a fresh provider exception without importing SDKs at module load."""
+    try:
+        import httpx
+
+        if fault.provider == "openai":
+            from openai import APITimeoutError, RateLimitError
+        else:
+            from anthropic import APITimeoutError, RateLimitError
+    except ImportError as exc:
+        extra = "openai" if fault.provider == "openai" else "anthropic"
+        step = "rate_limited" if fault.kind == "rate_limit" else "timed_out"
+        raise ProbeError(
+            f"script.{step}(provider={fault.provider!r}) requires the provider SDK and httpx; "
+            f"install agentprobe-toolkit[{extra}]"
+        ) from exc
+
+    request = httpx.Request("POST", "https://api.agentprobe.invalid/v1/chat/completions")
+    if fault.kind == "timeout":
+        return cast(BaseException, APITimeoutError(request))
+
+    assert fault.retry_after is not None
+    response = httpx.Response(
+        429,
+        headers={"retry-after": str(fault.retry_after)},
+        request=request,
+    )
+    return cast(
+        BaseException,
+        RateLimitError(
+            "Rate limit injected by AgentProbe",
+            response=response,
+            body={"error": {"message": "Rate limit injected by AgentProbe"}},
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +239,8 @@ class ScriptedModel:
             if not isinstance(s, Step):
                 raise ProbeError(
                     f"step {i} is not a script step; build steps with script.tool_call, "
-                    "script.tool_calls, script.reply or script.repeat"
+                    "script.tool_calls, script.reply, script.rate_limited, "
+                    "script.timed_out or script.repeat"
                 )
             if s.times is None and i != len(steps):
                 raise ProbeError(
@@ -218,7 +261,7 @@ class ScriptedModel:
         total = None if unbounded else sum(s.times or 0 for s in steps)
         if total is not None and max_calls is not None and total > max_calls:
             raise ProbeError(
-                f"the script has {total} responses but max_calls={max_calls}, so it could "
+                f"the script has {total} model attempts but max_calls={max_calls}, so it could "
                 "never be used up; raise max_calls or shorten the script"
             )
         self._steps = steps
@@ -228,7 +271,7 @@ class ScriptedModel:
         self._lock = threading.Lock()
         self._delivered = [0] * len(steps)
         self._cursor = 0
-        self._served = 0
+        self._attempts = 0
         self._records: list[ModelCallRecord] = []
         self._in_flight = False
         self._closed = False
@@ -288,13 +331,18 @@ class ScriptedModel:
                 )
             elif self._cursor >= len(self._steps):
                 rejection = ScriptExhausted(
-                    f"the script's {self._served} response(s) were all used; the agent "
+                    f"the script's {self._attempts} step(s) were all used; the agent "
                     f"asked for another (request {index})"
                 )
-            elif self._max_calls is not None and self._served >= self._max_calls:
+            elif self._max_calls is not None and self._attempts >= self._max_calls:
                 rejection = ModelBudgetExceeded(
                     f"max_calls={self._max_calls} reached; the agent asked for another "
                     f"response (request {index})"
+                )
+            elif self._steps[self._cursor].kind == "fault" and front_end != "langchain":
+                rejection = UnsupportedModelRequest(
+                    "provider fault steps require model.langchain(); they cannot be "
+                    "passed through by the scripted HTTP server"
                 )
             if rejection is not None:
                 self._records.append(
@@ -312,20 +360,25 @@ class ScriptedModel:
                 raise rejection
             pos = self._cursor
             step = self._steps[pos]
+            exception = _model_fault_exception(step.fault) if step.fault is not None else None
             self._delivered[pos] += 1
             if step.times is not None and self._delivered[pos] >= step.times:
                 self._cursor += 1
-            self._served += 1
+            self._attempts += 1
             calls = tuple(
                 (c.id or f"{_GENERATED_PREFIX}{self._id}_{index}_{k}", c)
                 for k, c in enumerate(step.calls, start=1)
             )
-            served = Served(content=step.text if step.kind == "reply" else "", tool_calls=calls)
+            served = Served(
+                content=step.text if step.kind == "reply" else "",
+                tool_calls=calls,
+                exception=exception,
+            )
             record = ModelCallRecord(
                 model=self._id,
                 index=index,
                 front_end=front_end,
-                outcome="served",
+                outcome="injected" if step.fault is not None else "served",
                 messages=messages,
                 tools_offered=tools_offered,
                 step=pos + 1,
@@ -340,6 +393,9 @@ class ScriptedModel:
                     }
                     for cid, c in calls
                 ],
+                fault=step.fault.kind if step.fault is not None else None,
+                provider=step.fault.provider if step.fault is not None else None,
+                retry_after=step.fault.retry_after if step.fault is not None else None,
             )
             self._records.append(record)
             self._in_flight = True
@@ -396,10 +452,10 @@ class ScriptedModel:
         with self._lock:
             out: list[str] = []
             for r in self._records:
-                if r.outcome not in ("served", "late"):
+                if r.outcome not in ("served", "injected", "late"):
                     out.append(f"scripted model {self._id}, request {r.index}: {r.detail}")
             if not self._allow_unused:
-                ended = f"the run ended after {self._served} served model call(s)"
+                ended = f"the run ended after {self._attempts} scripted model attempt(s)"
                 for i, (step, n) in enumerate(zip(self._steps, self._delivered), start=1):
                     if step.times is None and n == 0:
                         out.append(

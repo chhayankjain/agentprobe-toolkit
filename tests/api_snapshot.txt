@@ -10,7 +10,7 @@ class GateReport(object)
 class ModelBudgetExceeded(ModelCallRejected)
 class ModelCallAfterProbe(ModelCallRejected)
 class ModelCallRecord(object)
-    fields: model, index, front_end, outcome, messages, tools_offered, step, step_description, returned_content, returned_tool_calls, detail, after_probe_end
+    fields: model, index, front_end, outcome, messages, tools_offered, step, step_description, returned_content, returned_tool_calls, fault, provider, retry_after, detail, after_probe_end
     def to_dict(self)
 class ModelCallRejected(AgentProbeError)
 class Probe(object)
@@ -91,13 +91,15 @@ class ToolCallTimeout(ToolCallError, TimeoutError)
 
 [agentprobe.script]
 class Step(object)
-    fields: kind, calls, text, times
+    fields: kind, calls, text, times, fault
     def describe(self, *, redactor=None)
 class ToolCall(object)
     fields: name, args, raw_args, id
     def describe(self, *, redactor=None)
+def rate_limited(*, provider, retry_after=1.0)
 def repeat(step, times=None)
 def reply(text)
+def timed_out(*, provider)
 def tool_call(name, args=None, *, raw_args=None, id=None)
 def tool_calls(*calls)
 
