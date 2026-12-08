@@ -132,6 +132,22 @@ class TestDeclaration:
         args["order_id"] = "changed"
         assert step.calls[0].args == {"order_id": "1"}
 
+    @pytest.mark.parametrize(
+        "make, match",
+        [
+            (lambda: script.rate_limited(provider="openai", retry_after=-1), "retry_after"),
+            (
+                lambda: script.rate_limited(provider="openai", retry_after=float("nan")),
+                "retry_after",
+            ),
+            (lambda: script.rate_limited(provider="other"), "provider must be"),  # type: ignore[arg-type]
+            (lambda: script.timed_out(provider="other"), "provider must be"),  # type: ignore[arg-type]
+        ],
+    )
+    def test_invalid_model_fault_steps(self, make, match):
+        with pytest.raises(ProbeError, match=match):
+            make()
+
     def test_no_model_after_close(self):
         p = probe()
         with p:
@@ -167,7 +183,7 @@ class TestConsumption:
         with probe(enforce=False) as p:
             m = p.model(script.reply("only"), script.reply("never"))
             p.run(lambda q: agent_loop(m.langchain(), q), "hi")
-        assert "the run ended after 1 served model call(s)" in gate_failures(p)[0]
+        assert "the run ended after 1 scripted model attempt(s)" in gate_failures(p)[0]
 
     def test_allow_unused(self):
         with probe() as p:
@@ -207,6 +223,149 @@ class TestConsumption:
         with probe() as p:
             m = p.model(script.reply("one"))
             m.langchain().invoke("a")
+
+
+class TestModelFaults:
+    def test_rate_limit_is_recorded_and_langgraph_retry_reaches_next_step(self):
+        openai = pytest.importorskip("openai")
+        from langgraph.graph import END, START, MessagesState, StateGraph
+
+        with probe() as p:
+            m = p.model(
+                script.rate_limited(provider="openai", retry_after=25),
+                script.reply("Recovered after the rate limit."),
+            )
+            original = m.langchain()
+            bound = original.bind_tools([lookup])
+            assert bound.bound is original
+            retrying = bound.with_retry(
+                retry_if_exception_type=(openai.RateLimitError,),
+                wait_exponential_jitter=False,
+                stop_after_attempt=2,
+            )
+
+            graph = StateGraph(MessagesState)
+            graph.add_node(
+                "assistant",
+                lambda state: {"messages": [retrying.invoke(state["messages"])]},
+            )
+            graph.add_edge(START, "assistant")
+            graph.add_edge("assistant", END)
+            result = graph.compile().invoke({"messages": [HumanMessage("Check status.")]})
+
+            assert result["messages"][-1].content == "Recovered after the rate limit."
+
+        first, second = m.calls
+        assert [call.outcome for call in m.calls] == ["injected", "served"]
+        assert first.fault == "rate_limit" and first.provider == "openai"
+        assert first.retry_after == 25
+        assert second.tools_offered == ["lookup"]
+        assert "Rate limit injected by AgentProbe" not in str(first.to_dict())
+        assert p.gate().passed
+
+    async def test_anthropic_timeout_raises_provider_error_and_async_retry_succeeds(self):
+        anthropic = pytest.importorskip("anthropic")
+
+        async with probe() as p:
+            m = p.model(
+                script.timed_out(provider="anthropic"),
+                script.reply("Recovered after the timeout."),
+            )
+            retrying = m.langchain().with_retry(
+                retry_if_exception_type=(anthropic.APITimeoutError,),
+                wait_exponential_jitter=False,
+                stop_after_attempt=2,
+            )
+            result = await retrying.ainvoke("Check status.")
+            assert result.content == "Recovered after the timeout."
+
+        assert [call.outcome for call in m.calls] == ["injected", "served"]
+        assert m.calls[0].fault == "timeout" and m.calls[0].provider == "anthropic"
+        assert m.calls[0].retry_after is None
+        assert p.gate().passed
+
+    def test_caught_injected_fault_counts_as_exercised(self):
+        openai = pytest.importorskip("openai")
+
+        with probe() as p:
+            m = p.model(script.rate_limited(provider="openai", retry_after=7))
+            with pytest.raises(openai.RateLimitError):
+                m.langchain().invoke("This call is expected to fail.")
+
+        assert m.calls[0].outcome == "injected"
+        assert p.gate().passed
+
+    def test_consumed_fault_does_not_fall_through_after_script_exhaustion(self):
+        openai = pytest.importorskip("openai")
+
+        with probe(enforce=False) as p:
+            m = p.model(script.rate_limited(provider="openai", retry_after=7))
+            llm = m.langchain()
+            with pytest.raises(openai.RateLimitError):
+                llm.invoke("First request.")
+            with pytest.raises(ScriptExhausted):
+                llm.invoke("Unexpected retry.")
+
+        assert [call.outcome for call in m.calls] == ["injected", "exhausted"]
+        assert any("were all used" in failure for failure in gate_failures(p))
+
+    def test_injected_fault_counts_toward_the_attempt_budget(self):
+        openai = pytest.importorskip("openai")
+
+        with probe(enforce=False) as p:
+            m = p.model(
+                script.repeat(
+                    script.rate_limited(provider="openai", retry_after=7),
+                    times=None,
+                ),
+                max_calls=1,
+            )
+            llm = m.langchain()
+            with pytest.raises(openai.RateLimitError):
+                llm.invoke("First request.")
+            with pytest.raises(ModelBudgetExceeded):
+                llm.invoke("Retry request.")
+
+        assert [call.outcome for call in m.calls] == ["injected", "budget_exceeded"]
+        assert any("max_calls=1 reached" in failure for failure in gate_failures(p))
+
+    def test_http_server_rejects_provider_fault_steps(self):
+        with probe(enforce=False) as p:
+            m = p.model(script.rate_limited(provider="openai", retry_after=7))
+            with m.serve() as server:
+                status, body = post(server.base_url, USER)
+
+        assert status == 400
+        assert "require model.langchain()" in body["error"]["message"]
+        assert any(call.outcome == "unsupported" for call in m.calls)
+        assert any("unused" in failure for failure in gate_failures(p))
+
+    def test_structured_output_is_rejected_and_fails_gate(self):
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("not structured"))
+            with pytest.raises(UnsupportedModelRequest, match="with_structured_output"):
+                m.langchain().with_structured_output(dict)
+
+        assert m.calls[0].outcome == "unsupported"
+        assert any("with_structured_output" in failure for failure in gate_failures(p))
+
+    def test_batch_is_rejected_and_fails_gate(self):
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("not batched"))
+            with pytest.raises(UnsupportedModelRequest, match=r"batch\(\)"):
+                m.langchain().batch(["one", "two"])
+
+        assert m.calls[0].outcome == "unsupported"
+        assert any("batch()" in failure for failure in gate_failures(p))
+
+    async def test_abatch_is_rejected_and_fails_gate(self):
+        async with probe(enforce=False) as p:
+            m = p.model(script.reply("not batched"))
+            with pytest.raises(UnsupportedModelRequest, match=r"abatch\(\)"):
+                await m.langchain().abatch(["one", "two"])
+
+        assert m.calls[0].outcome == "unsupported"
+        assert any("abatch()" in failure for failure in gate_failures(p))
 
 
 class TestBudget:
