@@ -20,13 +20,32 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from agentprobe._redaction import Redactor
 from agentprobe.errors import ProbeError
 
-__all__ = ["Step", "ToolCall", "tool_call", "tool_calls", "reply", "repeat"]
+__all__ = [
+    "Step",
+    "ToolCall",
+    "tool_call",
+    "tool_calls",
+    "reply",
+    "rate_limited",
+    "timed_out",
+    "repeat",
+]
+
+
+@dataclass(frozen=True)
+class ModelFault:
+    """A provider-shaped failure raised by a scripted model step."""
+
+    kind: Literal["rate_limit", "timeout"]
+    provider: Literal["openai", "anthropic"]
+    retry_after: float | None = None
 
 
 @dataclass(frozen=True)
@@ -51,14 +70,16 @@ class ToolCall:
 class Step:
     """One scripted model response, served ``times`` times (``None`` = every later call).
 
-    Build steps with :func:`tool_call`, :func:`tool_calls`, :func:`reply` and
-    :func:`repeat`; don't construct this class directly.
+    Build steps with :func:`tool_call`, :func:`tool_calls`, :func:`reply`,
+    :func:`rate_limited`, :func:`timed_out` and :func:`repeat`; don't construct
+    this class directly.
     """
 
-    kind: str  # "tool_calls" | "reply"
+    kind: str  # "tool_calls" | "reply" | "fault"
     calls: tuple[ToolCall, ...] = ()
     text: str = ""
     times: int | None = 1
+    fault: ModelFault | None = None
     _validated: bool = field(default=False, repr=False, compare=False)
 
     def describe(self, *, redactor: Redactor | None = None) -> str:
@@ -66,6 +87,11 @@ class Step:
             text = redactor.text(self.text) if redactor is not None else self.text
             text = text if len(text) <= 40 else text[:37] + "..."
             what = f"reply {text!r}"
+        elif self.kind == "fault" and self.fault is not None:
+            what = f"{self.fault.kind} from {self.fault.provider}"
+            if self.fault.retry_after is not None:
+                what += f" (retry_after={self.fault.retry_after:g}s)"
+            what = f"inject {what}"
         else:
             what = "tool call " + ", ".join(c.describe(redactor=redactor) for c in self.calls)
         if self.times is None:
@@ -138,6 +164,48 @@ def reply(text: str) -> Step:
     return Step(kind="reply", text=text)
 
 
+def _provider(provider: str) -> Literal["openai", "anthropic"]:
+    if provider not in ("openai", "anthropic"):
+        raise ProbeError(
+            f"provider must be 'openai' or 'anthropic', got {provider!r}; "
+            "use the corresponding SDK exception for other providers"
+        )
+    return provider  # type: ignore[return-value]
+
+
+def rate_limited(
+    *, provider: Literal["openai", "anthropic"], retry_after: int | float = 1.0
+) -> Step:
+    """Inject the selected provider's rate-limit exception on one model call.
+
+    The optional provider SDK is imported only when this step is reached. Its
+    exception carries HTTP 429 and a Retry-After header. The failure occurs
+    above the provider SDK, so it exercises agent/LangChain retry handling, not
+    the SDK's own transport retries.
+    """
+    if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
+        raise ProbeError(f"retry_after must be a finite non-negative number, got {retry_after!r}")
+    try:
+        retry_after_value = float(retry_after)
+    except OverflowError:
+        retry_after_value = math.inf
+    if not math.isfinite(retry_after_value) or retry_after_value < 0:
+        raise ProbeError(f"retry_after must be a finite non-negative number, got {retry_after!r}")
+    return Step(
+        kind="fault",
+        fault=ModelFault("rate_limit", _provider(provider), retry_after_value),
+    )
+
+
+def timed_out(*, provider: Literal["openai", "anthropic"]) -> Step:
+    """Inject the selected provider's timeout exception on one model call.
+
+    This raises immediately; it does not simulate a stalled request, cancel a
+    hung task, or enforce a wall-clock deadline.
+    """
+    return Step(kind="fault", fault=ModelFault("timeout", _provider(provider)))
+
+
 def repeat(step: Step, times: int | None = None) -> Step:
     """Serve *step* ``times`` times, or on every later call when ``times`` is None.
 
@@ -158,4 +226,4 @@ def repeat(step: Step, times: int | None = None) -> Step:
         raise ProbeError(
             "a repeated tool_call can't have a fixed id: each delivery needs a unique id"
         )
-    return Step(kind=step.kind, calls=step.calls, text=step.text, times=times)
+    return Step(kind=step.kind, calls=step.calls, text=step.text, times=times, fault=step.fault)

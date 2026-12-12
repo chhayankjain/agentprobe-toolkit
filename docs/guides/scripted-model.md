@@ -137,13 +137,53 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 
 ## Steps
 
-| Step | The model returns |
+| Step | Behavior |
 |---|---|
 | `script.tool_call(name, args=None, *, raw_args=None, id=None)` | One tool call. `raw_args` is a string delivered unchanged, such as malformed JSON. By default every delivery gets a fresh, unique ID. |
 | `script.tool_calls(*calls)` | Several tool calls in one response |
 | `script.reply(text)` | A final text answer. `reply("")` is the empty reply. |
+| `script.rate_limited(provider=..., retry_after=...)` | A provider-shaped HTTP 429 exception. |
+| `script.timed_out(provider=...)` | A provider-shaped timeout exception raised immediately. |
 | `script.repeat(step, times=None)` | The step `times` times, or on every later call. An unbounded `repeat` must come last and needs `max_calls`. |
 
+## Inject provider failures offline
+
+Provider-fault steps are supported by `model.langchain()` and use the selected
+SDK's real exception class. Install the relevant optional extra (`[openai]` or
+`[anthropic]`) in addition to `[langchain]`:
+
+```py
+import openai
+
+with probe() as p:
+    model = p.model(
+        script.rate_limited(provider="openai", retry_after=25),
+        script.reply("Done."),
+    )
+    llm = model.langchain().with_retry(
+        retry_if_exception_type=(openai.RateLimitError,),
+        wait_exponential_jitter=False,
+        stop_after_attempt=2,
+    )
+    answer = llm.invoke("Do the task")
+
+assert answer.content == "Done."
+assert [call.outcome for call in model.calls] == ["injected", "served"]
+assert model.calls[0].retry_after == 25
+```
+
+The exception is raised above the provider SDK, so this tests the agent or
+LangChain retry policy; it does not test the SDK's own transport retries. Each
+retry crosses the scripted model and is recorded as another attempt. The fault
+counts as exercised when injected; check recovery with explicit assertions.
+Reports record the fault type and `retry_after`, not the exception text.
+
+This mode is offline: the scripted model never calls a live provider. After the
+script runs out, another attempt raises `ScriptExhausted` and fails the gate.
+Timeout steps raise immediately; they do not simulate stalled requests, cancel
+in-flight work or enforce deadlines. Provider-fault steps are not supported by
+`model.serve()`, streaming, `with_structured_output()` or batch calls; those
+paths raise and fail the gate instead of passing through.
 With the LangChain front end (`model.langchain()`), a `raw_args` string that isn't a JSON object appears in `AIMessage.invalid_tool_calls`, the same way LangChain's provider integrations report unparsable arguments. The raw string is also kept in `additional_kwargs["tool_calls"]`. With the server it is the `arguments` string, byte for byte.
 
 ## What fails the gate

@@ -5,6 +5,7 @@
 > **Upgrading:** `p.run(agent, None)` and `p.arun(agent, None)` now pass `None` to the agent; before, an explicit `None` was dropped and the agent was called with no input. A zero-argument agent called this way still works, with a `DeprecationWarning`: write `p.run(agent)` instead.
 
 ### Added
+- Scripted LangChain models can inject provider-shaped OpenAI and Anthropic rate-limit and timeout exceptions for offline agent-retry tests. Attempts, fault type and `retry_after` are recorded without storing exception text; injected timeouts raise immediately and do not claim to cancel stalled requests. Provider fault steps fail closed when used through unsupported front ends.
 - Tool-call spans carry OpenTelemetry's GenAI tool attributes (`gen_ai.operation.name="execute_tool"`, `gen_ai.tool.name`, `gen_ai.tool.type`) and payload-free fault attributes (`agentprobe.fault.injected`, `agentprobe.fault.kind`, `agentprobe.scenario.id` matching the report's `rule_id`, `agentprobe.fault.injection`), plus `error.type` when a call raised, so trace viewers can show which calls were faulted. `tool.name` and `failure.injected` are unchanged. Span attributes never carry tool arguments, results, substituted values or scenario descriptions, because tracing doesn't apply report redaction; exception events (message and stack trace) are recorded as before and aren't redacted either. Documented under Tracing in "How probing works".
 
 ### Fixed

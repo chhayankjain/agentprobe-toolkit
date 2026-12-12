@@ -1512,6 +1512,10 @@ class ProbeResult:
             for r in self.model_calls:
                 if r.outcome == "served":
                     what = f"served step {r.step}: {r.step_description}"
+                elif r.outcome == "injected":
+                    what = f"injected {r.provider} {r.fault}"
+                    if r.retry_after is not None:
+                        what += f" (retry_after={r.retry_after:g}s)"
                 else:
                     what = f"REJECTED ({r.outcome}): {r.detail}"
                 lines.append(f"    model {r.model}, request {r.index}: {what}")

@@ -123,9 +123,90 @@ class ScriptedChatModel(BaseChatModel):
             raise self._unsupported(messages, kwargs, "the request has no messages")
         _, served = self.script._begin(normalized, _tool_names(kwargs.get("tools")), "langchain")
         try:
+            if served.exception is not None:
+                raise served.exception
             return ChatResult(generations=[ChatGeneration(message=_ai_message(served))])
         finally:
             self.script._end()
+
+    def with_structured_output(
+        self, schema: Any, *, include_raw: bool = False, **kwargs: Any
+    ) -> Any:
+        """Reject this path for fault scripts; preserve LangChain's default otherwise."""
+        if self.script.has_fault_steps:
+            raise self._unsupported(
+                [],
+                kwargs,
+                "with_structured_output() is not supported with provider fault steps",
+            )
+        return super().with_structured_output(schema, include_raw=include_raw, **kwargs)
+
+    def batch(
+        self,
+        inputs: list[Any],
+        config: Any = None,
+        *,
+        return_exceptions: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        """Reject batching only when provider faults could be hidden by inherited calls."""
+        if self.script.has_fault_steps:
+            raise self._unsupported(
+                [], kwargs, "batch() is not supported with provider fault steps"
+            )
+        return super().batch(inputs, config=config, return_exceptions=return_exceptions, **kwargs)
+
+    async def abatch(
+        self,
+        inputs: list[Any],
+        config: Any = None,
+        *,
+        return_exceptions: bool = False,
+        **kwargs: Any,
+    ) -> list[Any]:
+        """Reject async batching only when provider faults could be hidden."""
+        if self.script.has_fault_steps:
+            raise self._unsupported(
+                [], kwargs, "abatch() is not supported with provider fault steps"
+            )
+        return await super().abatch(
+            inputs, config=config, return_exceptions=return_exceptions, **kwargs
+        )
+
+    def batch_as_completed(  # type: ignore[override]  # Runnable overloads do not match the scripted model's broad output type.
+        self,
+        inputs: Sequence[Any],
+        config: Any = None,
+        *,
+        return_exceptions: bool = False,
+        **kwargs: Any,
+    ) -> Iterator[tuple[int, Any | Exception]]:
+        """Reject completion-order batching when provider faults are scripted."""
+        if self.script.has_fault_steps:
+            raise self._unsupported(
+                [], kwargs, "batch_as_completed() is not supported with provider fault steps"
+            )
+        yield from super().batch_as_completed(  # type: ignore[call-overload]
+            inputs, config=config, return_exceptions=return_exceptions, **kwargs
+        )
+
+    async def abatch_as_completed(  # type: ignore[override]  # Runnable overloads do not match the scripted model's broad output type.
+        self,
+        inputs: Sequence[Any],
+        config: Any = None,
+        *,
+        return_exceptions: bool = False,
+        **kwargs: Any,
+    ) -> AsyncIterator[tuple[int, Any | Exception]]:
+        """Reject async completion-order batching when provider faults are scripted."""
+        if self.script.has_fault_steps:
+            raise self._unsupported(
+                [], kwargs, "abatch_as_completed() is not supported with provider fault steps"
+            )
+        async for item in super().abatch_as_completed(  # type: ignore[call-overload]
+            inputs, config=config, return_exceptions=return_exceptions, **kwargs
+        ):
+            yield item
 
     def _unsupported(
         self, messages: list[BaseMessage], kwargs: dict[str, Any], detail: str
