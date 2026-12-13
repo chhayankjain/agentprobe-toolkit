@@ -1,0 +1,71 @@
+---
+description: What AgentProbe supports today, per execution path - tool wrapping, the LangChain scripted model and the OpenAI-compatible scripted server - and what is not supported yet.
+---
+
+# Compatibility
+
+AgentProbe has three ways in: wrapping your tools, scripting the model through
+LangChain, and scripting the model over HTTP. What works depends on the path,
+not only on the framework. Unsupported operations sent through the scripted model
+are rejected and recorded. Calls outside AgentProbe's wrapped tools or scripted
+endpoint are not automatically intercepted. Required scenarios that remain
+unexercised fail the gate.
+
+## Tools: `p.wrap()`
+
+| Your tools | Supported | Notes |
+|---|---|---|
+| Plain functions, sync or async | Yes | |
+| Objects with `async def __call__` | Yes | |
+| Bound methods, such as a tool object's `execute` | Yes | Pass them in a dict, `p.wrap({"query_order": tool.execute})`; the key is the tool's name in rules and assertions |
+| LangChain `BaseTool`, `StructuredTool`, `Tool` | Yes | `_run` and `_arun` are wrapped. Calls to `func` and `coroutine` directly are intercepted too, *on `main`, planned for 1.8* (#153). Each call is recorded once |
+| A list, tuple or `{name: tool}` dict of the above | Yes | Same container type back |
+| Tools the agent imports at module level | Not directly | The agent has to receive its tools, or the test swaps them in itself. See the [case study](../case-studies/agents-from-scratch.md) |
+| An already-compiled LangGraph graph | Not yet | Build the graph from the wrapped tools ([#64](https://github.com/chhayankjain/agentprobe-toolkit/issues/64)) |
+| MCP tools | Not yet | An MCP fault proxy is planned for 1.9, on demand ([#80](https://github.com/chhayankjain/agentprobe-toolkit/issues/80)) |
+| HTTP calls inside a tool | Indirectly | AgentProbe fails or replaces the whole tool call, not individual requests |
+
+## Running the agent: `p.run()` / `p.arun()`
+
+| Agent | Supported |
+|---|---|
+| A function or async function | Yes |
+| A LangChain runnable or compiled LangGraph graph (`invoke` / `ainvoke`) | Yes; tested with `create_react_agent` and `ToolNode` |
+
+## Scripted model: LangChain front end, `model.langchain()`
+
+| Feature | Supported |
+|---|---|
+| `invoke` / `ainvoke`, tool calling with `bind_tools` | Yes |
+| Bad arguments, unknown tools, loops, empty replies, call budgets | Yes |
+| Provider faults: `script.rate_limited()`, `script.timed_out()` with OpenAI or Anthropic exception classes | Yes, *unreleased: on `main` for 1.8* |
+| Streaming (`stream`, `astream`, LangGraph `stream_mode="messages"`) | No; raises `UnsupportedModelRequest` |
+| `with_structured_output()`, batch calls with provider faults | No; raises |
+
+## Scripted model: OpenAI-compatible server, `model.serve()`
+
+For agents that call an OpenAI-compatible endpoint directly: point the client's
+`base_url` at the server.
+
+| Feature | Supported |
+|---|---|
+| `POST /chat/completions`, non-streaming | Yes |
+| Tested clients | OpenAI Python SDK (`openai>=1`), Pydantic AI's OpenAI Chat Completions model |
+| Bad arguments, unknown tools, loops, empty replies, call budgets | Yes |
+| Streaming (`stream: true`), `n > 1` | No; HTTP 400, fails the gate |
+| Responses API (`/v1/responses`), Anthropic Messages API (`/v1/messages`), other endpoints | No; fails the gate |
+| Provider faults | No; use the LangChain front end |
+| Concurrent requests | Served in arrival order; give each concurrent caller its own scripted model when the order matters ([details](../guides/scripted-model.md)) |
+
+## Frameworks without a dedicated adapter
+
+AgentProbe has no adapter for the OpenAI Agents SDK
+([#33](https://github.com/chhayankjain/agentprobe-toolkit/issues/33)), CrewAI
+([#32](https://github.com/chhayankjain/agentprobe-toolkit/issues/32)), Google ADK
+or LlamaIndex. Tool wrapping still works wherever you can hand the framework
+your own functions. The scripted server works with any client that sends
+non-streaming Chat Completions requests to a configurable `base_url`.
+
+Using a path that isn't listed here? Open an
+[issue](https://github.com/chhayankjain/agentprobe-toolkit/issues) with what
+you tried; this page is updated from real integrations.

@@ -68,6 +68,7 @@ nav:
   - Reference:
       - Scenarios: reference/scenarios.md
       - Assertions and results: reference/assertions.md
+      - Compatibility: reference/compatibility.md
       - How probing works: instrumentation.md
       - API stability: stability.md
   - Case study: case-studies/agents-from-scratch.md
