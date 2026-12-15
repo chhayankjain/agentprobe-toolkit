@@ -1,0 +1,705 @@
+"""Framework-level interception (experimental).
+
+``Probe.intercept()`` patches LangChain's base classes for the duration of a ``with``
+block, so every chat model and tool in the process goes through the probe, wherever
+the app created, imported, cached or compiled it. Nothing is passed into the app.
+
+- Chat models: ``BaseChatModel._generate_with_cache`` / ``_agenerate_with_cache`` (the
+  path every ``invoke``/``ainvoke``/``batch``/``generate`` call takes) and
+  ``stream``/``astream`` are served from a scripted model or a policy instead of the
+  provider. A real provider is never called.
+- Tools: every LangChain tool instance alive when the block starts (found through the
+  garbage collector) or created during it is instrumented in place: ``_run``,
+  ``_arun``, ``func`` and ``coroutine``, so calling a tool's function directly is
+  covered too. Code that kept its own reference to a tool's function before the block
+  isn't covered.
+
+- The OpenAI Python SDK (``openai>=1``): ``chat.completions.create`` and ``parse`` on
+  every client (sync and async, Azure and OpenAI-compatible base URLs included) are
+  answered the same way, as ``ChatCompletion`` objects (chunks when ``stream=True``).
+  Tools an SDK app runs itself are plain functions and aren't intercepted.
+
+Lifetime: calls are attributed by the block's scope, a context variable. Work started
+from the block carries it: the code in the block, runs started with ``p.run``/``p.arun``,
+threads they start (the scope is passed on at ``Thread.start``), thread-pool jobs (at
+``ThreadPoolExecutor.submit``, so pools that existed before the block count too) and
+asyncio tasks (which copy their context). When the block ends, any of that work may
+still be going: a run past its deadline, or a thread, job or task the agent left
+running. Its model and tool calls are refused (``InterceptClosedError``) instead of
+reaching a real provider or tool, and the patches stay installed, passing all other
+calls straight to the original code, until all of it has finished. Then everything is
+restored. Each wrapper keeps its own reference to the original it delegates to, so a
+call that is in progress while the patches are removed still completes normally.
+
+Limits: the Anthropic SDK, LiteLLM, embeddings and non-chat LLMs are not intercepted;
+one block at a time per process; a streamed response arrives as one chunk. Not
+attributed: work handed to a thread that existed before the block through the app's
+own queue, callbacks scheduled with ``loop.call_soon``/``call_later``, and other
+processes. A long-lived worker thread started during a block keeps that block's scope,
+so its later calls are refused even when they serve a later block.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import contextlib
+import contextvars
+import gc
+import importlib
+import json
+import threading
+import time
+import uuid
+import weakref
+from collections.abc import AsyncIterator, Callable, Iterator
+from typing import TYPE_CHECKING, Any
+
+from agentprobe.errors import ProbeError
+
+if TYPE_CHECKING:  # pragma: no cover
+    from agentprobe.probe import Probe
+
+_LOCK = threading.RLock()
+
+
+class InterceptClosedError(ProbeError):
+    """A model or tool call came from work that outlived its intercept block (a run past
+    its deadline, or a thread, thread-pool job or task the agent left running): it is
+    refused rather than sent to the real provider or tool."""
+
+
+_TASK_CONTEXT = hasattr(asyncio.Task, "get_context")  # Python 3.12+
+_POOL = threading.local()  # .submitting > 0 while ThreadPoolExecutor.submit starts workers
+
+
+def _in_pool_submit() -> bool:
+    """A ThreadPoolExecutor is starting a worker thread (from inside submit)."""
+    return int(getattr(_POOL, "submitting", 0)) > 0
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _settle(_: Any = None) -> None:
+    """A piece of tracked work finished: restore everything if nothing else remains."""
+    _prune()
+
+
+class _Scope:
+    """One ``with p.intercept(...)`` block, and the work started from it."""
+
+    def __init__(self, probe: Any, route: _Route | None, tools: str, stub_result: Any) -> None:
+        self.probe = probe
+        self.route = route
+        self.tools = tools
+        self.stub_result = stub_result
+        self.active = True
+        #: Done-checks for runs that outlived the block (the probe's timed-out runs).
+        self.stragglers: list[Callable[[], bool]] = []
+        #: Done-checks for threads and thread-pool jobs started from the block's context.
+        self.children: list[Callable[[], bool]] = []
+        #: The event loop the block runs in, if any: its tasks carry the scope too.
+        self.loop = _running_loop()
+        # Python 3.11 can't read a task's context: count tasks started since the block began.
+        self._tasks_before: weakref.WeakSet[Any] = weakref.WeakSet(
+            asyncio.all_tasks(self.loop) if self.loop is not None and not _TASK_CONTEXT else ()
+        )
+        self._watched: weakref.WeakSet[Any] = weakref.WeakSet()
+
+    def add_child(self, done: Callable[[], bool]) -> None:
+        with _LOCK:
+            self.children = [d for d in self.children if not d()]
+            self.children.append(done)
+            if not self.active and self not in _STATE.lingering:
+                _STATE.lingering.append(self)  # a closed block's work keeps the patches
+
+    def settled(self) -> bool:
+        """Nothing started from this block can still make a call."""
+        if not all(done() for done in self.stragglers):
+            return False
+        self.children = [d for d in self.children if not d()]
+        return not self.children and not self._pending_tasks()
+
+    def _pending_tasks(self) -> bool:
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return False  # a closed loop's tasks can never run again
+        try:
+            tasks = asyncio.all_tasks(loop)
+        except Exception:  # noqa: BLE001 - can't tell, so assume work remains
+            return True
+        mine = [t for t in tasks if not t.done() and self._owns(t)]
+        if mine and _running_loop() is loop:  # callbacks only from the loop's own thread
+            for task in mine:
+                if task not in self._watched:
+                    self._watched.add(task)
+                    task.add_done_callback(_settle)
+        return bool(mine)
+
+    def _owns(self, task: Any) -> bool:
+        if _TASK_CONTEXT:
+            return task.get_context().get(_SCOPE) is self
+        return task not in self._tasks_before
+
+
+_SCOPE: contextvars.ContextVar[_Scope | None] = contextvars.ContextVar(
+    "agentprobe_intercept_scope", default=None
+)
+
+
+class _State:
+    active: _Scope | None = None
+    lingering: list[_Scope] = []
+    originals: dict[tuple[type, str], Any] = {}
+    undo_tools: list[Any] = []
+    covered: set[str] = set()  # names of the tool instances instrumented so far
+
+
+_STATE = _State()
+
+
+class _Route:
+    """Where an intercepted chat-model request is served from."""
+
+    def __init__(self, model: Any) -> None:
+        from agentprobe.scripted_model import ScriptedModel
+
+        self._chat: Any = None
+        self._respond: Callable[..., Any] | None = None
+        if isinstance(model, ScriptedModel):
+            self._chat = model.langchain()
+        elif callable(getattr(model, "respond", None)):
+            self._respond = model.respond
+        else:
+            raise ProbeError(
+                "intercept(model=...) takes a scripted model from p.model(...), or None "
+                f"to leave chat models alone; got {type(model).__name__}"
+            )
+
+    def result(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
+        from langchain_core.outputs import ChatGeneration, ChatResult
+
+        if self._chat is not None:
+            return self._chat._serve(list(messages), kwargs)
+        assert self._respond is not None
+        message = self._respond(owner, list(messages), kwargs)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def _chunk(message: Any) -> Any:
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.messages.tool import tool_call_chunk
+
+    chunks = [
+        tool_call_chunk(name=c["name"], args=json.dumps(c["args"]), id=c["id"], index=i)
+        for i, c in enumerate(getattr(message, "tool_calls", None) or [])
+    ]
+    return AIMessageChunk(content=message.content, tool_call_chunks=chunks)
+
+
+def _openai_classes() -> tuple[Any, Any] | None:
+    """``Completions`` and ``AsyncCompletions`` from openai>=1, or None."""
+    try:
+        module = importlib.import_module("openai.resources.chat.completions")
+        return module.Completions, module.AsyncCompletions
+    except (ImportError, AttributeError):
+        return None
+
+
+def _given(value: Any) -> bool:
+    return value is not None and type(value).__name__ not in ("NotGiven", "Omit")
+
+
+def _text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(getattr(part, "text", ""))
+            for part in content
+        )
+    return str(content)
+
+
+def _lc_messages(raw: Any) -> list[Any]:
+    """OpenAI chat messages (dicts or SDK objects) as LangChain messages."""
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+    out: list[Any] = []
+    for m in raw or []:
+        d = m if isinstance(m, dict) else (m.model_dump() if hasattr(m, "model_dump") else dict(m))
+        role = d.get("role")
+        text = _text(d.get("content"))
+        if role in ("system", "developer"):
+            out.append(SystemMessage(text))
+        elif role == "user":
+            out.append(HumanMessage(text))
+        elif role == "assistant":
+            calls = []
+            for tc in d.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                calls.append(
+                    {
+                        "name": fn.get("name") or "",
+                        "args": args if isinstance(args, dict) else {},
+                        "id": tc.get("id") or "",
+                        "type": "tool_call",
+                    }
+                )
+            out.append(AIMessage(content=text, tool_calls=calls))
+        elif role in ("tool", "function"):
+            out.append(ToolMessage(text, tool_call_id=d.get("tool_call_id") or d.get("name") or ""))
+    return out
+
+
+def _payload(message: Any, model: Any) -> dict[str, Any]:
+    calls = [
+        {
+            "id": c.get("id") or f"call_{uuid.uuid4().hex[:16]}",
+            "type": "function",
+            "function": {"name": c["name"], "arguments": json.dumps(c["args"])},
+        }
+        for c in getattr(message, "tool_calls", None) or []
+    ]
+    calls += [
+        {
+            "id": c.get("id") or f"call_{uuid.uuid4().hex[:16]}",
+            "type": "function",
+            "function": {"name": c.get("name") or "", "arguments": c.get("args") or ""},
+        }
+        for c in getattr(message, "invalid_tool_calls", None) or []
+    ]
+    content = _text(message.content)
+    return {
+        "id": f"chatcmpl-agentprobe-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": str(model) if _given(model) else "agentprobe",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "tool_calls" if calls else "stop",
+                "logprobs": None,
+                "message": {
+                    "role": "assistant",
+                    "content": content if (content or not calls) else None,
+                    "tool_calls": calls or None,
+                    "refusal": None,
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+
+
+def _chunks(payload: dict[str, Any]) -> list[Any]:
+    types = importlib.import_module("openai.types.chat")
+    choice = payload["choices"][0]
+    message = choice["message"]
+    head = {k: payload[k] for k in ("id", "created", "model")}
+    delta: dict[str, Any] = {"role": "assistant", "content": message["content"]}
+    if message["tool_calls"]:
+        delta["tool_calls"] = [{"index": i, **tc} for i, tc in enumerate(message["tool_calls"])]
+    first = {
+        **head,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+    }
+    last = {
+        **head,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}],
+    }
+    return [types.ChatCompletionChunk.model_validate(c) for c in (first, last)]
+
+
+class _Stream:
+    """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers."""
+
+    def __init__(self, chunks: list[Any]) -> None:
+        self._chunks = chunks
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._chunks)
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        for c in self._chunks:
+            yield c
+
+    def __enter__(self) -> _Stream:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+    async def __aenter__(self) -> _Stream:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+def _openai_response(route: _Route, owner: Any, kwargs: dict[str, Any], *, parse: bool) -> Any:
+    types = importlib.import_module("openai.types.chat")
+    request = {
+        k: kwargs[k] for k in ("tools", "tool_choice", "response_format") if _given(kwargs.get(k))
+    }
+    result = route.result(owner, _lc_messages(kwargs.get("messages")), request)
+    message = result.generations[0].message
+    payload = _payload(message, kwargs.get("model"))
+    if _given(kwargs.get("stream")) and kwargs.get("stream"):
+        return _Stream(_chunks(payload))
+    if not parse:
+        return types.ChatCompletion.model_validate(payload)
+    completion = types.ParsedChatCompletion.model_validate(payload)
+    schema = kwargs.get("response_format")
+    parsed = message.additional_kwargs.get("parsed")
+    if parsed is None and payload["choices"][0]["message"]["content"]:
+        try:
+            parsed = json.loads(payload["choices"][0]["message"]["content"])
+        except ValueError:
+            parsed = None
+    if isinstance(schema, type) and hasattr(schema, "model_validate") and isinstance(parsed, dict):
+        parsed = schema.model_validate(parsed)
+    completion.choices[0].message.parsed = parsed
+    return completion
+
+
+def _decide() -> tuple[str, _Scope | None]:
+    """How to treat a call right now: ("route", scope), ("refuse", scope) or ("original", None)."""
+    scope = _SCOPE.get()
+    if scope is not None:
+        return ("route", scope) if scope.active else ("refuse", scope)
+    active = _STATE.active
+    if active is not None:
+        return "route", active
+    if _STATE.lingering:
+        _prune()  # safe mid-call: every wrapper holds its own original
+    return "original", None
+
+
+def _closed(what: str) -> InterceptClosedError:
+    return InterceptClosedError(
+        f"refused {what}: it came from work that outlived its intercept block (a run past "
+        "its deadline, or a thread, thread-pool job or task started from the block). It was "
+        "not sent to the real provider or tool."
+    )
+
+
+def _resolve_tool(name: str, tool: Any) -> tuple[str, Any, Any]:
+    action, scope = _decide()
+    if action == "refuse":
+        raise _closed(f"a call to tool {name!r}")
+    if action == "original" or scope is None or scope.tools == "off":
+        return "original", None, None
+    scope.probe._register(name, tool)  # idempotent
+    if scope.tools == "stub":
+        value = scope.stub_result
+        return "route", scope.probe, (lambda: value)
+    return "route", scope.probe, None
+
+
+def _instrument(tool: Any) -> None:
+    from agentprobe.probe import _WRAPPED_MARK
+
+    # The scope of the code creating or calling the tool (so a tool made by work that
+    # outlived its block is refused too), else the active block.
+    scope = _SCOPE.get() or _STATE.active
+    if scope is None or _WRAPPED_MARK in tool.__dict__:
+        return  # nothing to route to, or already wrapped (by p.wrap() or earlier)
+    undo = scope.probe._instrument_langchain(
+        tool, resolve=lambda name, t=tool: _resolve_tool(name, t)
+    )
+    _STATE.undo_tools.append(undo)
+    _STATE.covered.add(tool.name)
+
+
+def _scan_tools() -> None:
+    """Instrument every LangChain tool alive now, so even a direct ``tool.func()`` call
+    made later in the block reaches the probe."""
+    from langchain_core.tools import BaseTool
+
+    for obj in gc.get_objects():
+        # The type's MRO, not isinstance(): pydantic's metaclass answers isinstance() by
+        # probing the object's attributes, and some objects (SQLAlchemy's class registry)
+        # raise from that.
+        try:
+            is_tool = BaseTool in type(obj).__mro__
+        except Exception:  # noqa: BLE001 - an odd type is simply not a tool
+            continue
+        if is_tool:
+            _instrument(obj)
+
+
+def _install() -> None:
+    if _STATE.originals:
+        return
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.tools import BaseTool
+
+    from agentprobe._scripted_langchain import ScriptedChatModel
+
+    # What each wrapper delegates to, captured now, in the wrappers' closures: cleanup can
+    # run in the middle of a call (the call that finds the last piece of work finished),
+    # and that call must still reach the original.
+    generate = BaseChatModel._generate_with_cache
+    agenerate = BaseChatModel._agenerate_with_cache
+    stream_original = BaseChatModel.stream
+    astream_original = BaseChatModel.astream
+    tool_run = BaseTool.run
+    tool_arun = BaseTool.arun
+    tool_init_original = BaseTool.__init__
+    thread_start_original = threading.Thread.start
+    pool_submit = concurrent.futures.ThreadPoolExecutor.submit
+
+    def model_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
+        """(True, result) when the scripted model or policy answers; else (False, None)."""
+        action, scope = _decide()
+        if action == "refuse":
+            raise _closed("a chat model request")
+        if action == "route" and scope is not None and scope.route is not None:
+            if not isinstance(self, ScriptedChatModel):
+                return True, scope.route.result(self, messages, kwargs)
+        return False, None
+
+    def _generate_with_cache(
+        self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
+    ) -> Any:
+        handled, result = model_call(self, messages, kwargs)
+        if handled:
+            return result
+        return generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    async def _agenerate_with_cache(
+        self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
+    ) -> Any:
+        handled, result = model_call(self, messages, kwargs)
+        if handled:
+            return result
+        return await agenerate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    def stream(
+        self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
+    ) -> Any:
+        messages = self._convert_input(input).to_messages()
+        handled, result = model_call(self, messages, kwargs)
+        if handled:
+            yield _chunk(result.generations[0].message)
+            return
+        yield from stream_original(self, input, config, stop=stop, **kwargs)
+
+    async def astream(
+        self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
+    ) -> AsyncIterator[Any]:
+        messages = self._convert_input(input).to_messages()
+        handled, result = model_call(self, messages, kwargs)
+        if handled:
+            yield _chunk(result.generations[0].message)
+            return
+        async for item in astream_original(self, input, config, stop=stop, **kwargs):
+            yield item
+
+    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _instrument(self)  # a tool the scan missed: instrument before it runs
+        return tool_run(self, *args, **kwargs)
+
+    async def arun(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _instrument(self)
+        return await tool_arun(self, *args, **kwargs)
+
+    def tool_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        tool_init_original(self, *args, **kwargs)
+        _instrument(self)  # a tool created during the block
+
+    def thread_start(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """A thread started from a block's context carries the block's scope, and the
+        block's cleanup waits for it. A thread-pool worker doesn't: each job carries the
+        scope of whoever submitted it (see submit below)."""
+        scope = _SCOPE.get()
+        if scope is None or _in_pool_submit():
+            return thread_start_original(self, *args, **kwargs)
+        finished = threading.Event()
+        inner = self.run
+
+        def run_in_scope() -> None:
+            token = _SCOPE.set(scope)
+            try:
+                inner()
+            finally:
+                _SCOPE.reset(token)
+                finished.set()
+                _settle()
+
+        self.run = run_in_scope
+        scope.add_child(finished.is_set)
+        try:
+            return thread_start_original(self, *args, **kwargs)
+        except BaseException:
+            finished.set()  # it never started
+            raise
+
+    def submit(self: Any, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        """A job runs with its submitter's scope (or none), whichever worker runs it."""
+        scope = _SCOPE.get()
+
+        def job(*a: Any, **k: Any) -> Any:
+            token = _SCOPE.set(scope)
+            try:
+                return fn(*a, **k)
+            finally:
+                _SCOPE.reset(token)
+
+        _POOL.submitting = getattr(_POOL, "submitting", 0) + 1
+        try:
+            future = pool_submit(self, job, *args, **kwargs)
+        finally:
+            _POOL.submitting -= 1
+        if scope is not None:
+            scope.add_child(future.done)
+            future.add_done_callback(_settle)
+        return future
+
+    patched: dict[tuple[type, str], Any] = {
+        (BaseChatModel, "_generate_with_cache"): _generate_with_cache,
+        (BaseChatModel, "_agenerate_with_cache"): _agenerate_with_cache,
+        (BaseChatModel, "stream"): stream,
+        (BaseChatModel, "astream"): astream,
+        (BaseTool, "run"): run,
+        (BaseTool, "arun"): arun,
+        (BaseTool, "__init__"): tool_init,
+        (threading.Thread, "start"): thread_start,
+        (concurrent.futures.ThreadPoolExecutor, "submit"): submit,
+    }
+
+    sdk = _openai_classes()
+    if sdk is not None:
+        sync_cls, async_cls = sdk
+        sdk_create, sdk_acreate = sync_cls.create, async_cls.create
+        sdk_parse, sdk_aparse = sync_cls.parse, async_cls.parse
+
+        def sdk_call(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
+            action, scope = _decide()
+            if action == "refuse":
+                raise _closed("an OpenAI SDK request")
+            if action == "route" and scope is not None and scope.route is not None:
+                return True, _openai_response(scope.route, self, kwargs, parse=parse)
+            return False, None
+
+        def oa_create(self: Any, *args: Any, **kwargs: Any) -> Any:
+            handled, result = sdk_call(self, kwargs, False)
+            return result if handled else sdk_create(self, *args, **kwargs)
+
+        async def oa_acreate(self: Any, *args: Any, **kwargs: Any) -> Any:
+            handled, result = sdk_call(self, kwargs, False)
+            if handled:
+                return result
+            return await sdk_acreate(self, *args, **kwargs)
+
+        def oa_parse(self: Any, *args: Any, **kwargs: Any) -> Any:
+            handled, result = sdk_call(self, kwargs, True)
+            return result if handled else sdk_parse(self, *args, **kwargs)
+
+        async def oa_aparse(self: Any, *args: Any, **kwargs: Any) -> Any:
+            handled, result = sdk_call(self, kwargs, True)
+            if handled:
+                return result
+            return await sdk_aparse(self, *args, **kwargs)
+
+        patched.update(
+            {
+                (sync_cls, "create"): oa_create,
+                (async_cls, "create"): oa_acreate,
+                (sync_cls, "parse"): oa_parse,
+                (async_cls, "parse"): oa_aparse,
+            }
+        )
+
+    for (cls, attr), fn in patched.items():
+        # (had it in its own __dict__, the raw entry to put back)
+        _STATE.originals[(cls, attr)] = (attr in cls.__dict__, cls.__dict__.get(attr))
+    for (cls, attr), fn in patched.items():
+        setattr(cls, attr, fn)
+
+
+def _uninstall() -> None:
+    for (cls, attr), (had, raw) in _STATE.originals.items():
+        if had:
+            setattr(cls, attr, raw)
+        else:
+            delattr(cls, attr)
+    _STATE.originals = {}
+    for undo in reversed(_STATE.undo_tools):
+        undo()
+    _STATE.undo_tools = []
+    _STATE.covered = set()
+
+
+def _prune() -> None:
+    with _LOCK:
+        _STATE.lingering = [s for s in _STATE.lingering if not s.settled()]
+        if _STATE.active is None and not _STATE.lingering and _STATE.originals:
+            _uninstall()
+
+
+def covered_tool_names() -> set[str]:
+    """Names of the LangChain tool instances instrumented so far (while installed)."""
+    return set(_STATE.covered)
+
+
+def installed() -> bool:
+    """Whether the interceptor's patches are in place (a block is active, or work started
+    from one is still going)."""
+    return bool(_STATE.originals)
+
+
+@contextlib.contextmanager
+def intercept(
+    probe: Probe, model: Any = None, *, tools: str = "probe", stub_result: Any = None
+) -> Iterator[None]:
+    if tools not in ("probe", "stub", "off"):
+        raise ProbeError(f"tools must be 'probe', 'stub' or 'off', got {tools!r}")
+    if not probe.active:
+        raise ProbeError("intercept() needs an entered probe: use it inside `with probe() as p:`")
+    try:
+        import langchain_core  # noqa: F401
+    except ImportError as exc:  # pragma: no cover - needs the [langchain] extra
+        raise ProbeError(
+            "intercept() needs langchain-core: pip install 'agentprobe-toolkit[langchain]'"
+        ) from exc
+
+    route = _Route(model) if model is not None else None
+    with _LOCK:
+        _prune()
+        if _STATE.active is not None:
+            raise ProbeError("intercept() is already active; blocks can't be nested")
+        scope = _Scope(probe, route, tools, stub_result)
+        _install()
+        _STATE.active = scope
+    token = _SCOPE.set(scope)
+    try:
+        if tools != "off":
+            _scan_tools()
+        yield
+    finally:
+        _SCOPE.reset(token)
+        with _LOCK:
+            scope.active = False
+            _STATE.active = None
+            scope.stragglers = [done for done in probe._stragglers if not done()]
+            if not scope.settled() and scope not in _STATE.lingering:
+                _STATE.lingering.append(scope)  # work started from the block is still going
+            _prune()

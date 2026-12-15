@@ -1,0 +1,219 @@
+"""Intercepting the OpenAI SDK, and sweeping an agent that calls it directly."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+
+pytest.importorskip("openai.resources.chat.completions")  # openai>=1
+pytest.importorskip("langchain_core")
+
+import openai  # noqa: E402
+
+from agentprobe import _intercept  # noqa: E402
+from agentprobe.sweep import sweep  # noqa: E402
+from agentprobe.testing import probe, script  # noqa: E402
+
+REAL_RUNS: list[str] = []
+
+# A dead address: if interception ever failed, the request couldn't leave this machine.
+client = openai.OpenAI(api_key="sk-dummy", base_url="http://127.0.0.1:9/v1", max_retries=0)
+aclient = openai.AsyncOpenAI(api_key="sk-dummy", base_url="http://127.0.0.1:9/v1", max_retries=0)
+
+
+def get_weather(city: str) -> str:
+    REAL_RUNS.append(city)
+    return f"sunny in {city}"
+
+
+def book_trip(city: str, date: str) -> str:
+    REAL_RUNS.append(city)
+    return f"booked {city} on {date}"
+
+
+TOOLS = {"get_weather": get_weather, "book_trip": book_trip}
+SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Weather in a city.",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "book_trip",
+            "description": "Book a trip.",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}, "date": {"type": "string"}},
+                "required": ["city", "date"],
+            },
+        },
+    },
+]
+
+
+def naive_sdk_agent(question: str) -> str:
+    """No error handling and no turn limit; tools looked up in the module's TOOLS."""
+    messages: list = [{"role": "user", "content": question}]
+    while True:
+        msg = client.chat.completions.create(model="gpt-4o-mini", messages=messages, tools=SCHEMAS)
+        reply = msg.choices[0].message
+        messages.append(reply)  # the SDK object, as many apps do
+        if not reply.tool_calls:
+            return reply.content or ""
+        for call in reply.tool_calls:
+            out = TOOLS[call.function.name](**json.loads(call.function.arguments))
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
+
+
+SESSIONS: dict[str, list] = {}
+
+
+def hardened_sdk_agent(question: str, session_id: str) -> str:
+    messages = SESSIONS.setdefault(session_id, [])
+    messages.append({"role": "user", "content": question})
+    for _ in range(8):
+        reply = (
+            client.chat.completions.create(model="gpt-4o-mini", messages=messages, tools=SCHEMAS)
+            .choices[0]
+            .message
+        )
+        messages.append(reply)
+        if not reply.tool_calls:
+            return reply.content or ""
+        for call in reply.tool_calls:
+            tool = TOOLS.get(call.function.name)
+            try:
+                if tool is None:
+                    raise KeyError(f"unknown tool {call.function.name}")
+                out = tool(**json.loads(call.function.arguments))
+            except Exception as exc:  # every tool call gets an answer
+                out = f"error: {exc}"
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
+    messages.append({"role": "assistant", "content": "Sorry, I couldn't finish that."})
+    return "Sorry, I couldn't finish that."
+
+
+TOOLS_FROM = [f"{__name__}:TOOLS"]
+
+
+def test_sdk_calls_are_served_sync_async_and_streaming():
+    async def ask_async(question):
+        r = await aclient.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": question}]
+        )
+        return r.choices[0].message.content
+
+    def ask_streaming(question):
+        stream = client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": question}], stream=True
+        )
+        return "".join(c.choices[0].delta.content or "" for c in stream if c.choices)
+
+    with probe() as p:
+        model = p.model(script.reply("sync"), script.reply("async"), script.reply("streamed"))
+        with p.intercept(model):
+            sync = p.run(
+                lambda q: (
+                    client.chat.completions.create(
+                        model="m", messages=[{"role": "user", "content": q}]
+                    )
+                    .choices[0]
+                    .message.content
+                ),
+                "hi",
+            )
+            asynchronous = asyncio.run(p.arun(ask_async, "hi"))
+            streamed = p.run(ask_streaming, "hi")
+    assert (sync.answer, asynchronous.answer, streamed.answer) == ("sync", "async", "streamed")
+
+
+def test_a_provider_fault_raises_the_sdks_own_exception():
+    with probe(enforce=False) as p:
+        model = p.model(script.rate_limited(provider="openai", retry_after=2))
+        with p.intercept(model):
+            result = p.run(
+                lambda q: client.chat.completions.create(
+                    model="m", messages=[{"role": "user", "content": q}]
+                ),
+                "hi",
+            )
+    assert isinstance(result.exception, openai.RateLimitError)
+
+
+def test_sweep_finds_the_naive_sdk_agents_bugs_and_never_runs_a_real_tool():
+    REAL_RUNS.clear()
+    report = sweep(naive_sdk_agent, "Weather in Austin?", tools_from=TOOLS_FROM, loop_cap=12)
+    assert report.tools == ["get_weather", "book_trip"]
+    causes = report.causes()
+    assert {"tool_failure", "unknown_tool", "invalid_args", "unbounded"} <= set(causes)
+    assert "KeyError" in causes["unknown_tool"][0].detail
+    assert "TypeError" in causes["invalid_args"][0].detail  # the stub keeps the signature
+    assert REAL_RUNS == []
+
+
+def test_sweep_passes_a_hardened_sdk_agent():
+    REAL_RUNS.clear()
+    report = sweep(hardened_sdk_agent, "Weather in Austin?", tools_from=TOOLS_FROM)
+    assert report.ok and report.complete, str(report)
+    assert REAL_RUNS == []
+
+
+def test_without_tools_from_no_scenario_runs_a_real_tool():
+    REAL_RUNS.clear()
+    report = sweep(naive_sdk_agent, "Weather in Austin?")
+    assert REAL_RUNS == []
+    assert any("tools_from" in note for note in report.notes)
+    statuses = {r.name: r.status for r in report.results}
+    assert statuses["get_weather: all tool scenarios"] == "untested"  # never executed
+    assert statuses["model keeps calling tools"] == "untested"
+    assert statuses["two tool calls, one fails"] == "untested"
+    assert statuses["model sends invalid arguments"] == "untested"
+    assert not any(name.endswith("normal call") for name in statuses)
+    assert statuses["model calls a tool that doesn't exist"] == "fail"  # still checked
+    assert not report.complete
+    with pytest.raises(AssertionError, match="Not tested"):
+        report.assert_ok()
+
+
+@pytest.mark.parametrize("path", ["sync", "async"])
+def test_the_sdk_call_that_cleans_up_still_reaches_the_sdk(monkeypatch, path):
+    """With nothing cleaning up when leftover work finishes, the next SDK call does it: the
+    patches come off in the middle of that call, which must still reach the real SDK."""
+    monkeypatch.setattr(_intercept, "_settle", lambda _=None: None, raising=False)
+
+    def slow(question):
+        time.sleep(0.1)
+        return "late"
+
+    with probe(enforce=False) as p:
+        with p.intercept(p.model(script.reply("scripted"))):
+            assert p.run(slow, "hi", timeout=0.01).still_running
+    deadline = time.monotonic() + 3
+    while not all(s.settled() for s in _intercept._STATE.lingering):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert _intercept.installed()  # nobody has cleaned up yet
+
+    messages = [{"role": "user", "content": "hi"}]
+    # The real SDK runs and fails to connect (nothing listens on port 9): it was reached.
+    with pytest.raises(openai.APIConnectionError):
+        if path == "sync":
+            client.chat.completions.create(model="m", messages=messages)
+        else:
+            fresh = openai.AsyncOpenAI(
+                api_key="sk-dummy", base_url="http://127.0.0.1:9/v1", max_retries=0
+            )
+            asyncio.run(fresh.chat.completions.create(model="m", messages=messages))
+    assert not _intercept.installed()

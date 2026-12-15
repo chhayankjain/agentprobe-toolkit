@@ -20,6 +20,7 @@ class Probe(object)
     calls: property
     def close(self)
     def gate(self)
+    def intercept(self, model=None, *, tools='probe', stub_result='AgentProbe stub result')
     late_calls: property
     def model(self, *steps, max_calls=None, allow_unused=False)
     def on(self, tool)

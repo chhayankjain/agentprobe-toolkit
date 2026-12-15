@@ -70,7 +70,7 @@ jobs:
           path: coverage.xml
 
       - name: Run the offline own-agent, retry policy, recovery scenario and existing-app examples
-        run: pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app -v --tb=short --junitxml=agentprobe-example.xml
+        run: pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app examples/sweep -v --tb=short --junitxml=agentprobe-example.xml
 
       - name: Check the real-model and third-party examples offline (live tests are skipped)
         run: |
@@ -152,7 +152,7 @@ jobs:
         run: pytest tests/ --tb=short -m "not slow and not integration"
 
       - name: Run the offline own-agent, retry policy, recovery scenario and existing-app examples
-        run: pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app --tb=short
+        run: pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app examples/sweep --tb=short
 
   lint:
     runs-on: ubuntu-latest
@@ -264,4 +264,4 @@ jobs:
           test -f CONTRIBUTING.md
           pip install ".[dev,plotting]" langchain-openai
           pytest tests/ -q -m "not slow and not integration"
-          pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app -q
+          pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app examples/sweep -q

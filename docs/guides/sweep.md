@@ -1,0 +1,208 @@
+---
+description: Experimental. Run a LangChain or LangGraph agent through tool failures, invalid tool calls, a looping model and a broken follow-up in one pytest call, with no scenarios and no wiring.
+---
+
+# Sweep an agent for failures (experimental)
+
+!!! warning "Experimental"
+    `sweep()` and `Probe.intercept()` are new. Their names, checks and report format may change
+    in any release. They support LangChain and LangGraph apps, and apps that call the OpenAI
+    Python SDK directly.
+
+The other guides test one failure at a time. A sweep runs your agent through a standard set of
+failures in one call, without hand-written scenarios and without passing anything into your app:
+
+```py
+from agentprobe.sweep import sweep
+
+from my_app import chat  # your entry point: chat(question) or chat(question, session_id)
+
+
+def test_the_agent_survives_failures():
+    sweep(chat, "Where is order 42?").assert_ok()
+```
+
+The runnable version is
+[`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep):
+a LangGraph bot with a real `ChatOpenAI` model and real tools.
+
+## What it does
+
+- **Intercepts every LangChain chat model** in the process, wherever your app created it (at
+  import time, in a factory, cached, compiled into a graph). The sweep answers every request
+  itself, so no provider is called and no key is needed. Set a dummy key if your provider class
+  insists on one at construction (`OPENAI_API_KEY=sk-dummy`).
+- **Stubs every LangChain tool instance** before the agent runs: every tool alive when the sweep
+  starts or created during it, through every entry point (`invoke`, `run`, and calling
+  `tool.func` or `tool.coroutine` directly). Plain-function tools are stubbed when you name their
+  registry with `tools_from`.
+- **Finds your tools** from the schemas bound to the model, and generates valid arguments from
+  them. A tool that no stub covers is **never run**: its scenarios are reported as not tested.
+
+Then it runs each scenario in a fresh probe:
+
+| Scenario | Fails when |
+|---|---|
+| each tool raises an error, times out, is rate limited | the request ends with the exception |
+| each tool returns nothing | the request ends with an exception |
+| the model calls a tool that doesn't exist | the request ends with an exception |
+| the model sends arguments that fail the tool's schema | the request ends with an exception |
+| the model asks for two calls at once and one fails | a call that already succeeded runs again, or the request ends with the exception |
+| the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
+| the model returns an empty reply | the request ends with an exception |
+
+**The follow-up check.** If your entry point takes a session argument (`session_id`, `session`,
+`thread_id` or `conversation_id`), every scenario also asks a second question in the same
+session, and checks that it reaches the model and gets its own answer. This catches apps that
+treat a failed step as an interrupt and "resume" it on the next message, answering the old
+question and dropping the new one.
+
+## Reading the report
+
+`print(report)` groups failed scenarios by cause, with the usual fix for each:
+
+```text
+2 problems found:
+
+1. A tool failure ends the request (7 scenarios)
+   Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
+   e.g. lookup_order raises an error: the request ended with ToolCallAPIError: Tool API returned HTTP 503
+   Usual fix: catch tool exceptions and send the error back to the model (...)
+```
+
+`report.table()` lists every scenario, and `report.causes()` returns the failed scenarios grouped
+by cause.
+
+**A sweep that didn't test something doesn't pass.** A scenario that applies to your agent but
+couldn't be exercised is reported as *not tested*: a tool no stub covers, a tool whose normal
+call already fails, a tool call the agent ignored, a finishing tool (like `Done`) that ends the
+turn instead of running. `report.assert_ok()` fails on any failure and on any of these gaps, and
+when no tool was found. Waive a gap explicitly when it's expected:
+
+```py
+sweep(chat, "Reply to this email").assert_ok(waive=["Done"])  # Done ends the turn by design
+```
+
+`waive` takes tool names, scenario names or scenario kinds; `allow_no_tools=True` accepts an agent
+without tools. Scenarios that don't apply at all (no tool takes arguments, say) are *not
+applicable* and never block.
+
+**The sweep stops** instead of carrying on when continuing could be unsafe or meaningless:
+
+- a tool result reaches the model without going through a stub: some code answered the tool call
+  outside AgentProbe, so real tool code may have run once (see *What isn't covered* below);
+- a run doesn't finish within `timeout` (default 120 s). Its later model and tool calls are
+  refused (see *Work that outlives the sweep*).
+
+A pass means the agent handled the failure without crashing, looping, re-running a call or
+losing the conversation. The model's replies are fixed text, so a sweep says nothing about
+whether a real model would answer well.
+
+## Agents that call the OpenAI SDK directly
+
+The OpenAI SDK's `client.chat.completions.create()` and `parse()` are intercepted too, on every
+client (sync and async, including Azure and OpenAI-compatible base URLs): the sweep returns real
+`ChatCompletion` objects (chunks with `stream=True`), so your parsing code runs unchanged.
+
+Tools are the difference. An SDK agent runs plain functions itself, which the sweep can't stub on
+its own, so by default it **skips every scenario that would run a tool** and says so in the
+report: no real tool code runs. Tell it where the agent looks its tools up, and it stubs them
+for each scenario:
+
+```py
+report = sweep(chat, "Weather in Austin?", tools_from=["my_app.tools:TOOLS"])
+```
+
+`tools_from` takes `"module:attribute"` entries naming a dict of `{name: function}`, a list, or a
+single function. The stubs keep each function's signature, so arguments the model gets wrong still
+raise `TypeError` the way the real function would. If the agent copied the dict somewhere at
+import time, point at that copy instead; see
+[Use AgentProbe with an existing app](existing-app.md#2-replace-names-where-theyre-used).
+
+## Steering routers
+
+Many apps call a model before the agent that uses tools:
+
+- **A router that expects a label** (a plain completion with no tools): pass the label with
+  `text_reply="complaint"`. The sweep answers tool-less requests with it.
+- **Structured output** (`with_structured_output`): the sweep answers with an object generated
+  from the schema, using the first value of each enum. Pick another value with
+  `overrides={"RouterSchema": {"classification": "respond"}}`. `overrides` also sets tool
+  arguments, by tool name.
+- **Agents that must call a tool every turn** (`tool_choice="any"`) finish by calling a tool
+  named like `Done`, `finish_task` or `final_answer` (a name, or a word after `_`, starting with
+  `done`, `finish`, `final`, `complete` or `end`).
+
+## If no tools are found
+
+The sweep sees tools only when they reach the model through `bind_tools()`. Test doubles often
+drop them: a fake chat model whose `bind_tools()` returns itself hides every tool. The report
+says so, names the fake model when it can, and `assert_ok()` fails. Run the agent with its real
+provider model class and a dummy key instead; the sweep intercepts it.
+
+## Using the interceptor in your own tests
+
+`sweep()` is built on `Probe.intercept()`, which you can use with your own scripted model and
+scenarios, still without wiring:
+
+```py
+from agentprobe.testing import probe, script
+
+from my_app import answer
+
+
+def test_a_refund_failure_is_reported():
+    with probe() as p:
+        model = p.model(
+            script.tool_call("refund_order", {"order_id": "42", "reason": "damaged"}),
+            script.reply("I couldn't start the refund yet."),
+        )
+        with p.intercept(model):  # LangChain models and tools, and the OpenAI SDK
+            p.on("refund_order").always_fail(with_="api_error")
+            result = p.run(answer, "Please refund order 42.")
+    result.assert_no_crash()
+```
+
+`tools="probe"` (the default) records tool calls and applies `p.on(...)` scenarios; a tool with
+no scenario runs for real. `tools="stub"` never runs the real tool. Everything is restored when
+the `with` block ends, unless work started from it is still going (see [Work that outlives the
+sweep](#work-that-outlives-the-sweep)). One intercept block can be active at a time per process.
+
+## What isn't covered
+
+The sweep stubs tools at the places it can see before anything runs. It can't see:
+
+- **references taken before the sweep started**, such as `charge = charge_tool.func` stored in a
+  module and called directly. If such a call answers a tool call, the sweep stops after that one
+  call and reports it. Register the function's registry with `tools_from` instead.
+- **plain functions** the agent runs itself, unless named with `tools_from`. Their scenarios are
+  skipped as not tested, and never run.
+
+## Work that outlives the sweep
+
+Python can't stop a thread, and an agent can return while work it started is still going: a run
+past its deadline, or a thread, thread-pool job or asyncio task it left running. Every later model
+or tool call from that work is refused with `InterceptClosedError` instead of reaching a real
+provider or tool. (A run past its deadline also stops the sweep.)
+
+Work is recognised by the context it was started from. A thread started from a scenario carries
+the scenario's context; a thread-pool job carries the context of the code that submitted it, so
+pools that existed before the sweep count too; an asyncio task copies its context when it's
+created. AgentProbe's patches stay installed, passing everyone else's calls to the original
+code, until all of that work has finished; then everything is restored.
+
+Not recognised: work handed to a thread that existed before the sweep through your own queue,
+callbacks scheduled with `loop.call_soon` or `call_later`, and other processes. A long-lived
+worker thread that your app starts during the sweep keeps that scenario's context, so its later
+calls are refused even when they serve a later scenario; start such workers before the sweep. For
+hard isolation, run the sweep in its own process.
+
+## Limits
+
+- LangChain and LangGraph models and tools, and the OpenAI SDK's chat completions. The Anthropic
+  SDK, LiteLLM, the OpenAI Responses API, embeddings and non-chat LLMs aren't intercepted.
+- Infrastructure your app needs at runtime (a database checkpointer, a memory service) still
+  needs a test stand-in; see [Use AgentProbe with an existing app](existing-app.md).
+- Model-provider errors (a 429 from the model) aren't swept: interception skips the provider
+  SDK's own retries, so the results would be misleading.
+- Streaming is served as one chunk per response.

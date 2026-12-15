@@ -136,6 +136,11 @@ def _tool_span(name: str, action: _Action | None) -> Iterator[Any]:
 #: async method may delegate to its own wrapped sync method; that delegation must
 #: not count twice. Keyed by wrapper identity, so a *different* wrapped tool
 #: called from inside a tool is still recorded and still gets its faults.
+#: Set on every tool AgentProbe has wrapped or instrumented (its key), so the
+#: framework-level interceptor never wraps a tool twice.
+_WRAPPED_MARK = "__agentprobe_key__"
+
+
 def _artifact_adapter(tool: Any) -> Callable[[Any], Any] | None:
     """A tool with ``response_format="content_and_artifact"`` must return a
     ``(content, artifact)`` pair. A substituted value that isn't one is delivered as
@@ -1751,6 +1756,9 @@ class Probe:
         self._enforce = enforce
         self._results: list[ProbeResult] = []
         self._models: list[ScriptedModel] = []
+        #: For each run whose agent outlived its deadline: a check for "has it finished?".
+        #: The interceptor keeps refusing that work's model and tool calls until it has.
+        self._stragglers: list[Callable[[], bool]] = []
 
     # ---- lifecycle --------------------------------------------------------------
 
@@ -1950,68 +1958,163 @@ class Probe:
         return wrapper
 
     def _wrap_langchain(self, tool: Any) -> Any:
+        self._register(tool.name, tool)
+        clone = tool.model_copy()
+        self._instrument_langchain(clone)
+        return clone
+
+    def _instrument_langchain(
+        self,
+        target: Any,
+        *,
+        stub: Callable[[], Any] | None = None,
+        resolve: Callable[[str], tuple[str, Probe | None, Callable[[], Any] | None]] | None = None,
+    ) -> Callable[[], None]:
+        """Route *target*'s calls through a probe, in place, and return a function that
+        undoes it. ``stub`` replaces the tool's own code (it never runs).
+
+        ``resolve(name)`` (used by the interceptor) decides each call when it happens:
+        ``("route", probe, stub)`` sends it through *probe* (with *stub*, or the real
+        code when None); ``("original", None, None)`` runs the tool unchanged; it raises
+        to refuse the call."""
         from langchain_core.tools import BaseTool, StructuredTool
 
-        name = tool.name
-        self._register(name, tool)
-        clone = tool.model_copy()
-        key = id(clone)  # identity of this wrapped tool, for delegation detection
-        adapt = _artifact_adapter(clone)
+        name = target.name
+        key = id(target)  # identity of this wrapped tool, for delegation detection
+        adapt = _artifact_adapter(target)
+        saved = {
+            attr: (attr in target.__dict__, target.__dict__.get(attr))
+            for attr in ("_run", "_arun", "func", "coroutine", _WRAPPED_MARK)
+        }
+        object.__setattr__(target, _WRAPPED_MARK, key)
         # The wrappers below copy names but not ``__dict__`` (``updated=()``): a tool's
         # function can be a class (``@tool`` on a pydantic model), and copying its
         # ``__dict__`` would put pydantic's lazy ``__signature__`` descriptor on the
         # wrapper, which breaks LangChain's ``inspect.signature()`` call.
-        inner_run = clone._run
+
+        def decide() -> tuple[Probe | None, Callable[[], Any] | None]:
+            """(probe, stub) for this call; (None, None) to run the original."""
+            if resolve is None:
+                return self, stub
+            action, probe, stub_value = resolve(name)
+            if action != "route" or probe is None:
+                return None, None
+            return probe, stub_value
+
+        def run_sync(
+            real: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+        ) -> Any:
+            if key in _ACTIVE_WRAPPERS.get():
+                return real(*args, **kwargs)  # same tool delegating to itself
+            probe, stub_value = decide()
+            if probe is None:
+                return real(*args, **kwargs)
+            if stub_value is not None:
+
+                def fn(*a: Any, **k: Any) -> Any:
+                    value = stub_value()
+                    return value if adapt is None else adapt(value)
+
+                return probe._call(name, fn, args, kwargs, key=key, adapt=adapt)
+            return probe._call(name, real, args, kwargs, key=key, adapt=adapt)
+
+        async def run_async(
+            real: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+        ) -> Any:
+            if key in _ACTIVE_WRAPPERS.get():
+                return await real(*args, **kwargs)
+            probe, stub_value = decide()
+            if probe is None:
+                return await real(*args, **kwargs)
+            if stub_value is not None:
+
+                async def fn(*a: Any, **k: Any) -> Any:
+                    value = stub_value()
+                    return value if adapt is None else adapt(value)
+
+                return await probe._acall(name, fn, args, kwargs, key=key, adapt=adapt)
+            return await probe._acall(name, real, args, kwargs, key=key, adapt=adapt)
+
+        inner_run = target._run
 
         @functools.wraps(inner_run, updated=())
         def run(*args: Any, **kwargs: Any) -> Any:
-            if key in _ACTIVE_WRAPPERS.get():
-                return inner_run(*args, **kwargs)  # same tool delegating to itself
-            return self._call(name, inner_run, args, kwargs, key=key, adapt=adapt)
+            return run_sync(inner_run, args, kwargs)
 
-        object.__setattr__(clone, "_run", run)
+        object.__setattr__(target, "_run", run)
 
         has_own_async = (
-            getattr(tool, "coroutine", None) is not None
-            if isinstance(tool, StructuredTool)
-            else type(tool)._arun is not BaseTool._arun
+            getattr(target, "coroutine", None) is not None
+            if isinstance(target, StructuredTool)
+            else type(target)._arun is not BaseTool._arun
         )
         if has_own_async:
-            inner_arun = clone._arun
+            inner_arun = target._arun
 
             @functools.wraps(inner_arun, updated=())
             async def arun(*args: Any, **kwargs: Any) -> Any:
-                if key in _ACTIVE_WRAPPERS.get():
-                    return await inner_arun(*args, **kwargs)
-                return await self._acall(name, inner_arun, args, kwargs, key=key, adapt=adapt)
+                return await run_async(inner_arun, args, kwargs)
 
-            object.__setattr__(clone, "_arun", arun)
+            object.__setattr__(target, "_arun", arun)
 
         # Some frameworks call a tool's underlying function directly (``tool.func``
         # or ``tool.coroutine``) instead of ``invoke``/``_run``. Wrap those too, so
-        # such calls are recorded and get their faults. ``_run``/``_arun`` call them
-        # under the same key, which the guard above passes straight through: once.
-        inner_func = getattr(clone, "func", None)
+        # such calls are recorded, get their faults and are stubbed. ``_run``/``_arun``
+        # call them under the same key, which the guard above passes straight through.
+        inner_func = getattr(target, "func", None)
         if callable(inner_func):
 
             @functools.wraps(inner_func, updated=())
             def func(*args: Any, **kwargs: Any) -> Any:
-                if key in _ACTIVE_WRAPPERS.get():
-                    return inner_func(*args, **kwargs)
-                return self._call(name, inner_func, args, kwargs, key=key, adapt=adapt)
+                return run_sync(inner_func, args, kwargs)
 
-            object.__setattr__(clone, "func", func)
-        inner_coroutine = getattr(clone, "coroutine", None)
+            object.__setattr__(target, "func", func)
+        inner_coroutine = getattr(target, "coroutine", None)
         if callable(inner_coroutine):
 
             @functools.wraps(inner_coroutine, updated=())
             async def coroutine(*args: Any, **kwargs: Any) -> Any:
-                if key in _ACTIVE_WRAPPERS.get():
-                    return await inner_coroutine(*args, **kwargs)
-                return await self._acall(name, inner_coroutine, args, kwargs, key=key, adapt=adapt)
+                return await run_async(inner_coroutine, args, kwargs)
 
-            object.__setattr__(clone, "coroutine", coroutine)
-        return clone
+            object.__setattr__(target, "coroutine", coroutine)
+
+        def undo() -> None:
+            for attr, (had, value) in saved.items():
+                if had:
+                    object.__setattr__(target, attr, value)
+                else:
+                    target.__dict__.pop(attr, None)
+
+        return undo
+
+    def intercept(
+        self,
+        model: Any = None,
+        *,
+        tools: str = "probe",
+        stub_result: Any = "AgentProbe stub result",
+    ) -> contextlib.AbstractContextManager[None]:
+        """Experimental (may change in any release): route LangChain chat models, the
+        OpenAI SDK's ``chat.completions.create()``/``parse()``, and LangChain tools
+        through the probe for the duration of a ``with`` block, without passing
+        anything into the app. One block at a time per process.
+
+        ``model`` is a :meth:`model` (or a sweep policy); every chat-model request is
+        served from it. ``tools="probe"`` records each tool call and applies
+        :meth:`on` scenarios (the real tool runs otherwise); ``"stub"`` never runs the
+        real tool and returns ``stub_result``; ``"off"`` leaves tools alone. Tools are
+        LangChain tool instances alive when the block starts or created during it,
+        through every entry point, including ``tool.func()`` called directly. A
+        reference to a tool's function taken before the block isn't covered.
+
+        Work started from the block that outlives it (a run past its :meth:`run`
+        deadline, or a thread, thread-pool job or asyncio task the agent left running)
+        has its later model and tool calls refused with ``InterceptClosedError``; the
+        patches stay installed, passing all other calls to the original code, until all
+        of that work has finished."""
+        from agentprobe._intercept import intercept
+
+        return intercept(self, model, tools=tools, stub_result=stub_result)
 
     # ---- the call path -------------------------------------------------------------
 
@@ -2281,6 +2384,7 @@ class Probe:
                     deadline_exceeded = True
                     still_running = not future.done()
                     if still_running:
+                        self._stragglers.append(future.done)
                         self.close()
                     else:  # finished in the tiny gap after the deadline
                         try:
@@ -2400,10 +2504,12 @@ class Probe:
                 else:
                     still_running = True  # suppressed cancellation and is still going
                     task.add_done_callback(_retrieve_quietly)
+                    self._stragglers.append(task.done)
                 if not is_async and not thread_done.is_set():
                     # Cancelling the task cannot stop a sync agent's thread.
                     still_running = True
                     cancelled = False
+                    self._stragglers.append(thread_done.is_set)
             return self._result(
                 input,
                 output,

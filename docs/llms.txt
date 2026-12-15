@@ -15,6 +15,7 @@ Core API: `from agentprobe.testing import probe`; `with probe() as p:`; `tools =
 - [Inject the exceptions your code handles](https://agentprobe-toolkit.pages.dev/guides/real-exceptions/)
 - [Script the model](https://agentprobe-toolkit.pages.dev/guides/scripted-model/): test what the agent does with bad tool arguments, unknown tools, loops and empty replies (`p.model(script...)`, since 1.6)
 - [Use AgentProbe with an existing app](https://agentprobe-toolkit.pages.dev/guides/existing-app/): an app without test hooks; replace imported names where they are used, and rebuild cached agents
+- [Sweep an agent for failures](https://agentprobe-toolkit.pages.dev/guides/sweep/) (experimental): run a LangChain/LangGraph agent through standard tool and model failures in one call, with no scenarios and no wiring
 - [Run fault tests in CI](https://agentprobe-toolkit.pages.dev/guides/ci/): includes the `probe` pytest fixture and `--agentprobe-report` (since 1.7)
 
 ## Reference
