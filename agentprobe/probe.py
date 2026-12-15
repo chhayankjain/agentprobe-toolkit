@@ -136,6 +136,19 @@ def _tool_span(name: str, action: _Action | None) -> Iterator[Any]:
 #: async method may delegate to its own wrapped sync method; that delegation must
 #: not count twice. Keyed by wrapper identity, so a *different* wrapped tool
 #: called from inside a tool is still recorded and still gets its faults.
+def _artifact_adapter(tool: Any) -> Callable[[Any], Any] | None:
+    """A tool with ``response_format="content_and_artifact"`` must return a
+    ``(content, artifact)`` pair. A substituted value that isn't one is delivered as
+    ``(value, None)``, instead of failing inside LangChain."""
+    if getattr(tool, "response_format", "content") != "content_and_artifact":
+        return None
+
+    def adapt(value: Any) -> Any:
+        return value if isinstance(value, tuple) and len(value) == 2 else (value, None)
+
+    return adapt
+
+
 _ACTIVE_WRAPPERS: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVar(
     "agentprobe_active_wrappers", default=frozenset()
 )
@@ -1943,13 +1956,18 @@ class Probe:
         self._register(name, tool)
         clone = tool.model_copy()
         key = id(clone)  # identity of this wrapped tool, for delegation detection
+        adapt = _artifact_adapter(clone)
+        # The wrappers below copy names but not ``__dict__`` (``updated=()``): a tool's
+        # function can be a class (``@tool`` on a pydantic model), and copying its
+        # ``__dict__`` would put pydantic's lazy ``__signature__`` descriptor on the
+        # wrapper, which breaks LangChain's ``inspect.signature()`` call.
         inner_run = clone._run
 
-        @functools.wraps(inner_run)
+        @functools.wraps(inner_run, updated=())
         def run(*args: Any, **kwargs: Any) -> Any:
             if key in _ACTIVE_WRAPPERS.get():
                 return inner_run(*args, **kwargs)  # same tool delegating to itself
-            return self._call(name, inner_run, args, kwargs, key=key)
+            return self._call(name, inner_run, args, kwargs, key=key, adapt=adapt)
 
         object.__setattr__(clone, "_run", run)
 
@@ -1961,11 +1979,11 @@ class Probe:
         if has_own_async:
             inner_arun = clone._arun
 
-            @functools.wraps(inner_arun)
+            @functools.wraps(inner_arun, updated=())
             async def arun(*args: Any, **kwargs: Any) -> Any:
                 if key in _ACTIVE_WRAPPERS.get():
                     return await inner_arun(*args, **kwargs)
-                return await self._acall(name, inner_arun, args, kwargs, key=key)
+                return await self._acall(name, inner_arun, args, kwargs, key=key, adapt=adapt)
 
             object.__setattr__(clone, "_arun", arun)
 
@@ -1976,21 +1994,21 @@ class Probe:
         inner_func = getattr(clone, "func", None)
         if callable(inner_func):
 
-            @functools.wraps(inner_func)
+            @functools.wraps(inner_func, updated=())
             def func(*args: Any, **kwargs: Any) -> Any:
                 if key in _ACTIVE_WRAPPERS.get():
                     return inner_func(*args, **kwargs)
-                return self._call(name, inner_func, args, kwargs, key=key)
+                return self._call(name, inner_func, args, kwargs, key=key, adapt=adapt)
 
             object.__setattr__(clone, "func", func)
         inner_coroutine = getattr(clone, "coroutine", None)
         if callable(inner_coroutine):
 
-            @functools.wraps(inner_coroutine)
+            @functools.wraps(inner_coroutine, updated=())
             async def coroutine(*args: Any, **kwargs: Any) -> Any:
                 if key in _ACTIVE_WRAPPERS.get():
                     return await inner_coroutine(*args, **kwargs)
-                return await self._acall(name, inner_coroutine, args, kwargs, key=key)
+                return await self._acall(name, inner_coroutine, args, kwargs, key=key, adapt=adapt)
 
             object.__setattr__(clone, "coroutine", coroutine)
         return clone
@@ -2109,6 +2127,7 @@ class Probe:
         kwargs: dict[str, Any],
         *,
         key: int | None,
+        adapt: Callable[[Any], Any] | None = None,
     ) -> Any:
         rec, action = self._begin(name, args, kwargs)
         started = time.perf_counter()
@@ -2120,7 +2139,7 @@ class Probe:
                     assert action.exc is not None
                     raise action.exc
                 if action is not None and action.kind == "return":
-                    result = action.value
+                    result = action.value if adapt is None else adapt(action.value)
                 else:
                     if action is not None and action.kind == "delay":
                         time.sleep(action.seconds)
@@ -2143,6 +2162,7 @@ class Probe:
         kwargs: dict[str, Any],
         *,
         key: int | None,
+        adapt: Callable[[Any], Any] | None = None,
     ) -> Any:
         rec, action = self._begin(name, args, kwargs)
         started = time.perf_counter()
@@ -2154,7 +2174,7 @@ class Probe:
                     assert action.exc is not None
                     raise action.exc
                 if action is not None and action.kind == "return":
-                    result = action.value
+                    result = action.value if adapt is None else adapt(action.value)
                 else:
                     if action is not None and action.kind == "delay":
                         await asyncio.sleep(action.seconds)
