@@ -36,4 +36,6 @@ def test_page_examples_run(page: Path):
 def test_every_guide_has_runnable_examples():
     """A guide whose examples are all ```py would silently go untested."""
     untested = [p.name for p in (DOCS / "guides").glob("*.md") if not BLOCK.search(p.read_text())]
-    assert untested == ["ci.md"]  # YAML only
+    # ci.md is YAML only; existing-app.md patches an app package, so its runnable
+    # version is examples/existing_app, which CI runs.
+    assert sorted(untested) == ["ci.md", "existing-app.md"]

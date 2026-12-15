@@ -15,8 +15,10 @@ Contract (see the docs page "Script the model"):
   retries included.
 * Consuming a response or injected fault consumes its step. After the last
   step any further request is rejected with :class:`ScriptExhausted`.
-* Scripts are sequential: a request that arrives while another is being served
-  is rejected with :class:`ScriptOverlap`, never given a step at random.
+* Scripts are sequential. A request that arrives while another response is
+  still being built is rejected with :class:`ScriptOverlap`. Other concurrent
+  requests are served in arrival order, so which caller gets which step isn't
+  defined; give each concurrent caller its own scripted model.
 * Every rejection fails the probe's gate, even if the agent catches the
   exception. Requests after the probe closed are recorded as late and are never
   evidence.

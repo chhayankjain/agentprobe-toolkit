@@ -16,7 +16,7 @@ Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .ven
 
 ## The one requirement
 
-AgentProbe needs your agent to **receive its tools**, as an argument, a constructor parameter or a graph you build from a list. A test then hands the agent probed copies instead of the originals. If your agent imports its tools at module level, see the [case study](case-studies/agents-from-scratch.md) for the module-swap pattern. [Compatibility](reference/compatibility.md) lists which tool types, frameworks and model clients each path supports.
+AgentProbe needs your agent to **receive its tools**, as an argument, a constructor parameter or a graph you build from a list. A test then hands the agent probed copies instead of the originals. If your agent imports its tools or model at module level, or caches itself, see [Use AgentProbe with an existing app](guides/existing-app.md) and the [case study](case-studies/agents-from-scratch.md). [Compatibility](reference/compatibility.md) lists which tool types, frameworks and model clients each path supports.
 
 ## A first fault test
 

@@ -53,6 +53,22 @@ They are **unassessed**, not passed, when the run ended before the model could h
 
 Calls still in flight count. Calls that start after the probe closed never count.
 
+`assert_call_order` checks the order in which calls **started**, not whether they
+succeeded or finished: `assert_call_order(["verify_payment", "send_receipt"])` passes
+even if `verify_payment` raised, or if the two ran concurrently and the receipt went
+out first. To require that a step finished without raising before another started,
+compare the call records' `completed_seq` and `started_seq`, which order start and
+completion events across all tools:
+
+```python
+verified = [c for c in result.calls if c.tool == "verify_payment" and c.outcome == "returned"]
+sent = [c for c in result.calls if c.tool == "send_receipt"]
+assert not sent or any(v.completed_seq < sent[0].started_seq for v in verified)
+```
+
+`outcome == "returned"` means the call didn't raise, not that it returned what you
+wanted: if `verify_payment` can return a decline, check `v.value` as well.
+
 `assert_called_with` differs from `unittest.mock`: it matches any call, not only the last. When the tool's signature is known, `tool("42")` and `tool(order_id="42")` match each other. Values are compared exactly against a copy taken when the call started; only built-in values (`None`, `bool`, numbers, `str`, bytes, dates and times, `Decimal`, `UUID`, paths, enum members, and lists, tuples, dicts and sets of these) can be compared. Any other argument makes the assertion *unassessed*, never passed. Details in [How probing works](../instrumentation.md#tool-call-assertions-compare-exact-copies).
 
 Every assertion except `assert_called_with` and `assert_scenarios_exercised` takes `required=True` (pass `required=False` to record an assertion without letting it fail the gate). `assert_called_with` is always required, because every keyword you pass is matched against the tool call; `assert_scenarios_exercised` checks the required scenarios, which the gate enforces anyway.
