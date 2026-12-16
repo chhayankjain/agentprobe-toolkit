@@ -1910,10 +1910,13 @@ class Probe:
         ``{name: callable}`` dict. Supports plain sync/async functions and LangChain
         ``BaseTool``s. The originals are never modified.
 
-        Rules and assertions find a tool by its name (the dict key, else the tool's
-        ``name`` or ``__name__``), so each name must belong to one tool per probe.
-        Two different tools with the same name (tools from one factory, lambdas)
-        raise ``ProbeError``: name them with a dict. Wrapping the same tool again
+        Rules and assertions find a tool by its name, so each name must belong to
+        one tool per probe. A function's name is its dict key, else its
+        ``__name__``; a LangChain tool's name is always its own ``name`` (the one
+        the model sees), even in a dict. Two different tools with the same name
+        (tools from one factory, lambdas) raise ``ProbeError``: name functions
+        with a dict, and rename LangChain tools before wrapping
+        (``tool.model_copy(update={"name": ...})``). Wrapping the same tool again
         is fine and shares its rules and call counts. The whole call is checked
         before anything is wrapped, so a rejected call changes nothing."""
         if isinstance(tools, dict):
@@ -1959,10 +1962,21 @@ class Probe:
             if name not in seen:
                 seen[name] = ident
             elif not _same_identity(seen[name], ident):
-                raise ProbeError(
+                problem = (
                     f"two different tools are both named {name!r} in this probe, so "
-                    "their rules, call counts and assertions would be mixed up; give "
-                    "each its own name with a dict, e.g. "
+                    "their rules, call counts and assertions would be mixed up; "
+                )
+                if _is_langchain_tool(tool):
+                    # A dict key doesn't rename a LangChain tool: the model calls it
+                    # by its own name, so the copy itself has to be renamed.
+                    raise ProbeError(
+                        problem + "a LangChain tool keeps its own name (the one the "
+                        "model sees), even under a dict key, so rename a copy before "
+                        "wrapping, e.g. "
+                        f"p.wrap([first, second.model_copy(update={{'name': '{name}_2'}})])"
+                    )
+                raise ProbeError(
+                    problem + "give each its own name with a dict, e.g. "
                     f"p.wrap({{'{name}_a': first, '{name}_b': second}})"
                 )
 
@@ -2739,17 +2753,40 @@ def _is_langchain_tool(tool: Any) -> bool:
     return isinstance(tool, BaseTool)
 
 
+@dataclass(frozen=True, eq=False)
+class _MethodIdentity:
+    """A bound method, which is a new object on every attribute access: the same
+    method when its owner is the same object and its function is the same."""
+
+    owner: Any
+    func: Any  # Python methods: the function object; built-ins: the method name
+
+    def same_as(self, other: _MethodIdentity) -> bool:
+        if self.owner is not other.owner:
+            return False
+        if isinstance(self.func, str) or isinstance(other.func, str):
+            return bool(self.func == other.func)
+        return self.func is other.func
+
+
+_BUILTIN_METHOD_TYPES = (types.BuiltinMethodType, types.MethodWrapperType)
+
+
 def _identity(tool: Any) -> Any:
-    """What makes two wrapped tools "the same tool". A bound method is a new object
-    on every attribute access, so it is identified by its instance and function."""
+    """What makes two wrapped tools "the same tool"."""
     if inspect.ismethod(tool):
-        return (tool.__self__, tool.__func__)
+        return _MethodIdentity(tool.__self__, tool.__func__)
+    if isinstance(tool, _BUILTIN_METHOD_TYPES):
+        # ``items.append`` or ``(1).__add__``: no ``__func__``, so the method is
+        # identified by its name on its owner (for a plain built-in function such
+        # as ``len``, the owner is its module).
+        return _MethodIdentity(getattr(tool, "__self__", None), tool.__name__)
     return tool
 
 
 def _same_identity(a: Any, b: Any) -> bool:
-    if isinstance(a, tuple) and isinstance(b, tuple):
-        return len(a) == len(b) and all(x is y for x, y in zip(a, b))
+    if isinstance(a, _MethodIdentity) and isinstance(b, _MethodIdentity):
+        return a.same_as(b)
     return a is b
 
 
