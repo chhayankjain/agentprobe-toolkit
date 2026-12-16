@@ -295,6 +295,58 @@ class TestModelFaults:
         assert m.calls[0].outcome == "injected"
         assert p.gate().passed
 
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    @pytest.mark.parametrize(
+        ("retry_after", "header"),
+        [(7, "7"), (7.0, "7"), (None, "1"), (0, "0"), (0.5, "0.5"), (2.25, "2.25")],
+    )
+    def test_retry_after_header_is_sent_as_providers_send_it(self, provider, retry_after, header):
+        sdk = pytest.importorskip(provider, minversion="1.0.0" if provider == "openai" else None)
+        step = (
+            script.rate_limited(provider=provider)
+            if retry_after is None
+            else script.rate_limited(provider=provider, retry_after=retry_after)
+        )
+        with probe() as p:
+            m = p.model(step)
+            with pytest.raises(sdk.RateLimitError) as caught:
+                m.langchain().invoke("x")
+        sent = caught.value.response.headers["retry-after"]
+        assert sent == header
+        if "." not in header:
+            # App code often parses it with int(); "7.0" would raise ValueError.
+            assert int(sent) == m.calls[0].retry_after
+
+    def test_openai_rate_limit_parses_like_a_real_429(self):
+        openai = pytest.importorskip("openai", minversion="1.0.0")
+        with probe() as p:
+            m = p.model(script.rate_limited(provider="openai"))
+            with pytest.raises(openai.RateLimitError) as caught:
+                m.langchain().invoke("x")
+        exc = caught.value
+        # A real 429 sets these from the unwrapped error object; apps check `code`
+        # to tell a rate limit from "insufficient_quota", which is also a 429.
+        assert exc.code == "rate_limit_exceeded"
+        assert exc.type == "requests"
+        assert exc.status_code == 429
+        assert exc.request.url.path == "/v1/chat/completions"
+
+    def test_anthropic_rate_limit_parses_like_a_real_429(self):
+        anthropic = pytest.importorskip("anthropic")
+        with probe() as p:
+            m = p.model(script.rate_limited(provider="anthropic"))
+            with pytest.raises(anthropic.RateLimitError) as caught:
+                m.langchain().invoke("x")
+        exc = caught.value
+        assert exc.body == {
+            "type": "error",
+            "error": {"type": "rate_limit_error", "message": "Rate limit injected by AgentProbe"},
+        }
+        if hasattr(exc, "type"):  # parsed from the body by newer SDKs
+            assert exc.type == "rate_limit_error"
+        assert exc.status_code == 429
+        assert exc.request.url.path == "/v1/messages"
+
     @pytest.mark.parametrize(
         "error",
         [ProbeError("install agentprobe-toolkit[openai]"), TypeError("SDK constructor changed")],

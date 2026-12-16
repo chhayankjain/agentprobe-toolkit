@@ -163,6 +163,12 @@ class Served:
     exception: BaseException | None = None
 
 
+def _retry_after_header(seconds: float) -> str:
+    """Retry-After as providers send it: whole seconds as an integer (``"7"``, not
+    ``"7.0"``, which ``int()`` can't parse); a fractional value as given."""
+    return str(int(seconds)) if seconds.is_integer() else repr(seconds)
+
+
 def _model_fault_exception(fault: ModelFault) -> BaseException:
     """Build a fresh provider exception without importing SDKs at module load."""
     try:
@@ -186,7 +192,8 @@ def _model_fault_exception(fault: ModelFault) -> BaseException:
             f"install agentprobe-toolkit[{extra}]"
         ) from exc
 
-    request = httpx.Request("POST", "https://api.agentprobe.invalid/v1/chat/completions")
+    endpoint = "chat/completions" if fault.provider == "openai" else "messages"
+    request = httpx.Request("POST", f"https://api.agentprobe.invalid/v1/{endpoint}")
     if fault.kind == "timeout":
         exception_type = OpenAITimeoutError if fault.provider == "openai" else AnthropicTimeoutError
         return cast(BaseException, exception_type(request))
@@ -194,25 +201,34 @@ def _model_fault_exception(fault: ModelFault) -> BaseException:
     assert fault.retry_after is not None
     response = httpx.Response(
         429,
-        headers={"retry-after": str(fault.retry_after)},
+        headers={"retry-after": _retry_after_header(fault.retry_after)},
         request=request,
     )
-    error_body = {"error": {"message": "Rate limit injected by AgentProbe"}}
+    message = "Rate limit injected by AgentProbe"
+    # Each body is what the SDK passes for a real 429, so the parsed fields match:
+    # OpenAI's client unwraps "error" (exc.code == "rate_limit_exceeded", which apps
+    # check to tell a rate limit from "insufficient_quota", also a 429); Anthropic's
+    # keeps the whole body (exc.type == "rate_limit_error").
     if fault.provider == "openai":
         return cast(
             BaseException,
             OpenAIRateLimitError(
-                "Rate limit injected by AgentProbe",
+                message,
                 response=response,
-                body=error_body,
+                body={
+                    "message": message,
+                    "type": "requests",
+                    "param": None,
+                    "code": "rate_limit_exceeded",
+                },
             ),
         )
     return cast(
         BaseException,
         AnthropicRateLimitError(
-            "Rate limit injected by AgentProbe",
+            message,
             response=response,
-            body=error_body,
+            body={"type": "error", "error": {"type": "rate_limit_error", "message": message}},
         ),
     )
 
