@@ -44,6 +44,7 @@ Usage::
 
 from __future__ import annotations
 
+import importlib
 import threading
 import time
 from typing import Any
@@ -125,7 +126,7 @@ def _build_limiter(requests_per_minute: float | None) -> Any:
 
 def _is_transient_provider_error(exc: BaseException) -> bool:
     try:
-        from openai import error as oe
+        oe: Any = importlib.import_module("openai.error")
     except ImportError:  # pragma: no cover
         return False
     transient = (
@@ -211,7 +212,7 @@ def _patch_openai_compat() -> None:
     if _COMPAT_PATCHED:
         return
 
-    import openai
+    openai: Any = importlib.import_module("openai")
 
     _ORIGINAL_CREATE = openai.ChatCompletion.create
 
@@ -273,9 +274,9 @@ def _patch_openai_compat() -> None:
                 }
         return resp
 
-    # Deliberate monkeypatch of the legacy client. The ignore is needed only where
-    # openai<1.0 is installed (the autogen extra); elsewhere openai is untyped.
-    openai.ChatCompletion.create = _patched_create  # type: ignore[method-assign,unused-ignore]
+    # Deliberate monkeypatch of the legacy client. ``openai`` is ``Any`` (loaded
+    # via importlib above), so no type: ignore is needed in any environment.
+    openai.ChatCompletion.create = _patched_create
     _COMPAT_PATCHED = True
 
 
