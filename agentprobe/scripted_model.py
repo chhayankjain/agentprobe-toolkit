@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import importlib
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
@@ -170,68 +171,75 @@ def _retry_after_header(seconds: float) -> str:
     return str(int(seconds)) if seconds.is_integer() else repr(seconds)
 
 
+def _sdk_http_module(sdk_exceptions: Any) -> Any:
+    """The HTTP library the SDK's own exceptions are built with: ``httpx2`` in the
+    latest openai and anthropic releases, ``httpx`` before. An injected error uses
+    the same request and response classes as a real one."""
+    module = getattr(sdk_exceptions, "httpx2", None) or getattr(sdk_exceptions, "httpx", None)
+    if module is None:
+        import httpx
+
+        module = httpx
+    return module
+
+
 def _model_fault_exception(fault: ModelFault) -> BaseException:
     """Build a fresh provider exception without importing SDKs at module load."""
     try:
-        import httpx
-
-        if fault.provider == "openai":
-            from openai import (
-                APITimeoutError as OpenAITimeoutError,
-                RateLimitError as OpenAIRateLimitError,
-            )
-        else:
-            from anthropic import (
-                APITimeoutError as AnthropicTimeoutError,
-                RateLimitError as AnthropicRateLimitError,
-            )
+        sdk: Any = importlib.import_module(fault.provider)
+        http = _sdk_http_module(importlib.import_module(f"{fault.provider}._exceptions"))
     except ImportError as exc:
         extra = "openai" if fault.provider == "openai" else "anthropic"
         step = "rate_limited" if fault.kind == "rate_limit" else "timed_out"
         raise ProbeError(
-            f"script.{step}(provider={fault.provider!r}) requires the provider SDK and httpx; "
+            f"script.{step}(provider={fault.provider!r}) requires the provider SDK; "
             f"install agentprobe-toolkit[{extra}]"
         ) from exc
 
     endpoint = "chat/completions" if fault.provider == "openai" else "messages"
-    request = httpx.Request("POST", f"https://api.agentprobe.invalid/v1/{endpoint}")
+    request = http.Request("POST", f"https://api.agentprobe.invalid/v1/{endpoint}")
     if fault.kind == "timeout":
-        exception_type = OpenAITimeoutError if fault.provider == "openai" else AnthropicTimeoutError
-        return cast(BaseException, exception_type(request))
+        return cast(BaseException, sdk.APITimeoutError(request))
 
     assert fault.retry_after is not None
-    response = httpx.Response(
+    message = "Rate limit injected by AgentProbe"
+    # The response carries the JSON a real 429 carries, so apps that read
+    # exc.response.json() see the same thing.
+    payload: dict[str, Any] = (
+        {
+            "error": {
+                "message": message,
+                "type": "requests",
+                "param": None,
+                "code": "rate_limit_exceeded",
+            }
+        }
+        if fault.provider == "openai"
+        else {"type": "error", "error": {"type": "rate_limit_error", "message": message}}
+    )
+    response = http.Response(
         429,
         headers={"retry-after": _retry_after_header(fault.retry_after)},
+        json=payload,
         request=request,
     )
-    message = "Rate limit injected by AgentProbe"
-    # Each body is what the SDK passes for a real 429, so the parsed fields match:
-    # OpenAI's client unwraps "error" (exc.code == "rate_limit_exceeded", which apps
-    # check to tell a rate limit from "insufficient_quota", also a 429); Anthropic's
-    # keeps the whole body (exc.type == "rate_limit_error").
-    if fault.provider == "openai":
-        return cast(
-            BaseException,
-            OpenAIRateLimitError(
-                message,
-                response=response,
-                body={
-                    "message": message,
-                    "type": "requests",
-                    "param": None,
-                    "code": "rate_limit_exceeded",
-                },
-            ),
-        )
-    return cast(
-        BaseException,
-        AnthropicRateLimitError(
-            message,
-            response=response,
-            body={"type": "error", "error": {"type": "rate_limit_error", "message": message}},
-        ),
-    )
+    # The SDK's client turns a real error response into the exception, and versions
+    # differ: recent OpenAI clients unwrap "error" (exc.code == "rate_limit_exceeded",
+    # which apps check to tell a rate limit from "insufficient_quota", also a 429)
+    # while openai 1.0.0 doesn't (exc.code is None there); Anthropic keeps the whole
+    # body; each formats str(exc) its own way. So let the installed SDK build it, with
+    # the method it uses for real responses. That method reads only the response, not
+    # the client's settings, so an uninitialized client is enough.
+    client_type = sdk.OpenAI if fault.provider == "openai" else sdk.Anthropic
+    try:
+        from_response = client_type._make_status_error_from_response
+        built = from_response(object.__new__(client_type), response)
+    except Exception:  # noqa: BLE001 - a changed private method; build it directly
+        built = None
+    if isinstance(built, sdk.RateLimitError):
+        return cast(BaseException, built)
+    body = payload["error"] if fault.provider == "openai" else payload
+    return cast(BaseException, sdk.RateLimitError(message, response=response, body=body))
 
 
 # ---------------------------------------------------------------------------

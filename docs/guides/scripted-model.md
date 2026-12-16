@@ -142,7 +142,7 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 | `script.tool_call(name, args=None, *, raw_args=None, id=None)` | One tool call. `raw_args` is a string delivered unchanged, such as malformed JSON. By default every delivery gets a fresh, unique ID. |
 | `script.tool_calls(*calls)` | Several tool calls in one response |
 | `script.reply(text)` | A final text answer. `reply("")` is the empty reply. |
-| `script.rate_limited(provider=..., retry_after=...)` | A provider-shaped HTTP 429 exception. |
+| `script.rate_limited(provider=..., retry_after=...)` | A provider-shaped HTTP 429 exception, built by the installed SDK from a response with the provider's JSON error body and a `retry-after` header. |
 | `script.timed_out(provider=...)` | A provider-shaped timeout exception raised immediately. |
 | `script.repeat(step, times=None)` | The step `times` times, or on every later call. An unbounded `repeat` must come last and needs `max_calls`. |
 

@@ -317,35 +317,109 @@ class TestModelFaults:
             # App code often parses it with int(); "7.0" would raise ValueError.
             assert int(sent) == m.calls[0].retry_after
 
-    def test_openai_rate_limit_parses_like_a_real_429(self):
-        openai = pytest.importorskip("openai", minversion="1.0.0")
-        with probe() as p:
-            m = p.model(script.rate_limited(provider="openai"))
-            with pytest.raises(openai.RateLimitError) as caught:
-                m.langchain().invoke("x")
-        exc = caught.value
-        # A real 429 sets these from the unwrapped error object; apps check `code`
-        # to tell a rate limit from "insufficient_quota", which is also a 429.
-        assert exc.code == "rate_limit_exceeded"
-        assert exc.type == "requests"
-        assert exc.status_code == 429
-        assert exc.request.url.path == "/v1/chat/completions"
+    @staticmethod
+    def _sdk_generated_errors(provider):
+        """A 429 and a timeout raised by the installed SDK's own client over a mock
+        transport: what the app sees from the real provider, minus the network."""
+        import importlib
 
-    def test_anthropic_rate_limit_parses_like_a_real_429(self):
-        anthropic = pytest.importorskip("anthropic")
+        sdk = pytest.importorskip(provider, minversion="1.0.0" if provider == "openai" else None)
+        exc_mod = importlib.import_module(f"{provider}._exceptions")
+        http = getattr(exc_mod, "httpx2", None) or exc_mod.httpx
+        message = "Rate limit injected by AgentProbe"
+        payload = (
+            {
+                "error": {
+                    "message": message,
+                    "type": "requests",
+                    "param": None,
+                    "code": "rate_limit_exceeded",
+                }
+            }
+            if provider == "openai"
+            else {"type": "error", "error": {"type": "rate_limit_error", "message": message}}
+        )
+
+        def handler(request):
+            if request.headers.get("x-mode") == "timeout":
+                raise http.ReadTimeout("timed out", request=request)
+            return http.Response(429, json=payload, headers={"retry-after": "7"})
+
+        client_type = sdk.OpenAI if provider == "openai" else sdk.Anthropic
+        client = client_type(
+            api_key="test",
+            max_retries=0,
+            http_client=http.Client(transport=http.MockTransport(handler)),
+        )
+        errors = []
+        for mode in ("429", "timeout"):
+            with pytest.raises(sdk.APIError) as caught:
+                if provider == "openai":
+                    client.chat.completions.create(
+                        model="m",
+                        messages=[{"role": "user", "content": "x"}],
+                        extra_headers={"x-mode": mode},
+                    )
+                else:
+                    client.messages.create(
+                        model="m",
+                        max_tokens=5,
+                        messages=[{"role": "user", "content": "x"}],
+                        extra_headers={"x-mode": mode},
+                    )
+            errors.append(caught.value)
+        return sdk, errors
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    def test_injected_errors_match_sdk_generated_ones(self, provider):
+        sdk, (real_429, real_timeout) = self._sdk_generated_errors(provider)
         with probe() as p:
-            m = p.model(script.rate_limited(provider="anthropic"))
-            with pytest.raises(anthropic.RateLimitError) as caught:
+            m = p.model(
+                script.rate_limited(provider=provider, retry_after=7),
+                script.timed_out(provider=provider),
+            )
+            llm = m.langchain()
+            with pytest.raises(sdk.RateLimitError) as caught_429:
+                llm.invoke("x")
+            with pytest.raises(sdk.APITimeoutError) as caught_timeout:
+                llm.invoke("x")
+        fake_429, fake_timeout = caught_429.value, caught_timeout.value
+
+        assert type(fake_429) is type(real_429)
+        assert type(fake_timeout) is type(real_timeout)
+        # Same HTTP classes as the SDK's (httpx2 in the latest SDKs, httpx before).
+        assert type(fake_429.response) is type(real_429.response)
+        assert type(fake_429.request) is type(real_429.request)
+        assert type(fake_timeout.request) is type(real_timeout.request)
+        # Apps that read the response body see a real 429's JSON.
+        assert fake_429.response.json() == real_429.response.json()
+        for header in ("retry-after", "content-type"):
+            assert fake_429.response.headers.get(header) == real_429.response.headers.get(header)
+        # The parsed fields match this SDK version's own parsing (apps check `code` to
+        # tell a rate limit from "insufficient_quota", also a 429).
+        for attr in ("status_code", "code", "type", "param", "body", "message"):
+            assert getattr(fake_429, attr, None) == getattr(real_429, attr, None), attr
+        assert str(fake_429) == str(real_429)
+        endpoint = "/v1/chat/completions" if provider == "openai" else "/v1/messages"
+        assert fake_429.request.url.path == endpoint
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    def test_rate_limit_is_built_directly_if_the_sdk_hook_changes(self, provider, monkeypatch):
+        sdk, (real_429, _) = self._sdk_generated_errors(provider)
+        client_type = sdk.OpenAI if provider == "openai" else sdk.Anthropic
+
+        def changed_hook(*args, **kwargs):
+            raise TypeError("signature changed")
+
+        monkeypatch.setattr(client_type, "_make_status_error_from_response", changed_hook)
+        with probe() as p:
+            m = p.model(script.rate_limited(provider=provider, retry_after=7))
+            with pytest.raises(sdk.RateLimitError) as caught:
                 m.langchain().invoke("x")
         exc = caught.value
-        assert exc.body == {
-            "type": "error",
-            "error": {"type": "rate_limit_error", "message": "Rate limit injected by AgentProbe"},
-        }
-        if hasattr(exc, "type"):  # parsed from the body by newer SDKs
-            assert exc.type == "rate_limit_error"
         assert exc.status_code == 429
-        assert exc.request.url.path == "/v1/messages"
+        assert exc.response.json() == real_429.response.json()
+        assert exc.response.headers["retry-after"] == "7"
 
     @pytest.mark.parametrize(
         "error",
