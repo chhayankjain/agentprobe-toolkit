@@ -280,7 +280,9 @@ def test_uncalled_tool_signature_is_frozen_in_result():
         p.wrap({"login": login})
         result = p.run(lambda _: "skipped", "")
         # Later registration must not rewrite an earlier result's report metadata.
-        p.wrap({"login": other})
+        # p.wrap() rejects a second tool named "login" (#177); interception can still
+        # register one, so register it directly.
+        p._register("login", other)
         with pytest.raises(AssertionError) as error:
             result.assert_called_with("login", "opaque-demo-credential")
         assert "opaque-demo-credential" not in str(error.value)

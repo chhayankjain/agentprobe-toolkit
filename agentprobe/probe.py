@@ -1749,6 +1749,9 @@ class Probe:
         self._per_tool: dict[str, int] = {}
         self._signatures: dict[str, inspect.Signature | None] = {}
         self._known_tools: list[str] = []
+        #: For each name given out by ``wrap()``: the tool wrapped under it, so a second,
+        #: distinct tool with the same name is rejected instead of sharing its rules.
+        self._wrapped_by_name: dict[str, Any] = {}
         self._next_index = 0
         self._seq = 0
         self._active = False
@@ -1905,13 +1908,63 @@ class Probe:
     def wrap(self, tools: Any) -> Any:
         """Return probed copies of *tools*. Accepts a single tool, a list/tuple, or a
         ``{name: callable}`` dict. Supports plain sync/async functions and LangChain
-        ``BaseTool``s. The originals are never modified."""
+        ``BaseTool``s. The originals are never modified.
+
+        Rules and assertions find a tool by its name (the dict key, else the tool's
+        ``name`` or ``__name__``), so each name must belong to one tool per probe.
+        Two different tools with the same name (tools from one factory, lambdas)
+        raise ``ProbeError``: name them with a dict. Wrapping the same tool again
+        is fine and shares its rules and call counts. The whole call is checked
+        before anything is wrapped, so a rejected call changes nothing."""
         if isinstance(tools, dict):
-            return {name: self._wrap_one(t, name) for name, t in tools.items()}
+            items = [(t, name) for name, t in tools.items()]
+        elif isinstance(tools, (list, tuple)):
+            items = [(t, None) for t in tools]
+        else:
+            items = [(tools, None)]
+        with self._lock:
+            # Validate everything first, then wrap: no partial registration on error.
+            names = [self._wrap_name(t, name) for t, name in items]
+            self._check_names(names, [t for t, _ in items])
+            for resolved, (tool, _) in zip(names, items):
+                self._wrapped_by_name.setdefault(resolved, _identity(tool))
+            wrapped = [self._wrap_one(t, name) for t, name in items]
+        if isinstance(tools, dict):
+            return dict(zip(tools, wrapped))
         if isinstance(tools, (list, tuple)):
-            wrapped = [self._wrap_one(t) for t in tools]
             return type(tools)(wrapped) if isinstance(tools, tuple) else wrapped
-        return self._wrap_one(tools)
+        return wrapped[0]
+
+    @staticmethod
+    def _wrap_name(tool: Any, name: str | None) -> str:
+        """The name *tool* is wrapped under; raises ``ProbeError`` if it can't be wrapped."""
+        if _is_langchain_tool(tool):
+            return str(tool.name)
+        if callable(tool):
+            tool_name = name or getattr(tool, "__name__", None)
+            if not tool_name:
+                raise ProbeError(
+                    f"cannot determine a name for {tool!r}; pass a dict {{name: tool}}"
+                )
+            return str(tool_name)
+        raise ProbeError(
+            f"don't know how to wrap {type(tool).__name__}; pass a function or a LangChain tool"
+        )
+
+    def _check_names(self, names: list[str], tools: list[Any]) -> None:
+        """Raise if a name would belong to two different tools in this probe."""
+        seen: dict[str, Any] = dict(self._wrapped_by_name)
+        for name, tool in zip(names, tools):
+            ident = _identity(tool)
+            if name not in seen:
+                seen[name] = ident
+            elif not _same_identity(seen[name], ident):
+                raise ProbeError(
+                    f"two different tools are both named {name!r} in this probe, so "
+                    "their rules, call counts and assertions would be mixed up; give "
+                    "each its own name with a dict, e.g. "
+                    f"p.wrap({{'{name}_a': first, '{name}_b': second}})"
+                )
 
     def _register(self, name: str, tool: Any = None) -> None:
         sig = _signature_of(tool) if tool is not None else None
@@ -1923,24 +1976,11 @@ class Probe:
                 self._signatures[name] = None  # two tools share a name: don't guess
 
     def _wrap_one(self, tool: Any, name: str | None = None) -> Any:
-        try:
-            from langchain_core.tools import BaseTool
-        except ImportError:  # pragma: no cover
-            BaseTool = None  # type: ignore[assignment,misc]  # noqa: N806
-
-        if BaseTool is not None and isinstance(tool, BaseTool):
+        tool_name = self._wrap_name(tool, name)  # raises for what can't be wrapped
+        if _is_langchain_tool(tool):
             return self._wrap_langchain(tool)
-        if callable(tool):
-            tool_name = name or getattr(tool, "__name__", None)
-            if not tool_name:
-                raise ProbeError(
-                    f"cannot determine a name for {tool!r}; pass a dict {{name: tool}}"
-                )
-            self._register(tool_name, tool)
-            return self._wrap_callable(tool, tool_name)
-        raise ProbeError(
-            f"don't know how to wrap {type(tool).__name__}; pass a function or a LangChain tool"
-        )
+        self._register(tool_name, tool)
+        return self._wrap_callable(tool, tool_name)
 
     def _wrap_callable(self, fn: Callable[..., Any], name: str) -> Callable[..., Any]:
         if _is_async_callable(fn):
@@ -2689,6 +2729,28 @@ def _answer_text(output: Any) -> str | None:
     if hasattr(output, "content"):
         return message_text(output)
     return str(output)
+
+
+def _is_langchain_tool(tool: Any) -> bool:
+    try:
+        from langchain_core.tools import BaseTool
+    except ImportError:  # pragma: no cover
+        return False
+    return isinstance(tool, BaseTool)
+
+
+def _identity(tool: Any) -> Any:
+    """What makes two wrapped tools "the same tool". A bound method is a new object
+    on every attribute access, so it is identified by its instance and function."""
+    if inspect.ismethod(tool):
+        return (tool.__self__, tool.__func__)
+    return tool
+
+
+def _same_identity(a: Any, b: Any) -> bool:
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return len(a) == len(b) and all(x is y for x, y in zip(a, b))
+    return a is b
 
 
 def _tool_name(tool: Any) -> str:

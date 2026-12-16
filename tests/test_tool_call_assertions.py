@@ -304,7 +304,9 @@ def test_langchain_tool_arguments_match_in_either_form():
 def test_tools_sharing_a_name_fall_back_to_the_arguments_as_passed():
     with probe(enforce=False) as p:
         first = p.wrap({"t": lambda order_id: None})["t"]
-        p.wrap({"t": lambda other, extra: None})
+        # p.wrap() rejects a second tool named "t" (#177); interception can still
+        # register one under the same name, so register it directly.
+        p._register("t", lambda other, extra: None)
         result = p.run(lambda: first(order_id="42"))
     result.assert_called_with("t", order_id="42")
     with pytest.raises(AssertionError):
