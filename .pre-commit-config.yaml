@@ -2,17 +2,24 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
+      # The two fixers would rewrite recorded results, research data and the empty
+      # py.typed marker, which are kept byte for byte. The checks below still run everywhere.
       - id: trailing-whitespace
+        exclude: &byte_for_byte ^(research/|examples/[^/]+/results/|agentprobe/py\.typed$)
       - id: end-of-file-fixer
+        exclude: *byte_for_byte
       - id: check-yaml
       - id: check-json
       - id: check-merge-conflict
       - id: check-added-large-files
         args: ["--maxkb=500"]
 
+  # Same version and directories as CI's lint job (CI installs the latest ruff; bump this with it).
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.7.0
+    rev: v0.17.7
     hooks:
       - id: ruff
         args: [--fix]
+        files: ^(agentprobe|tests|examples)/
       - id: ruff-format
+        files: ^(agentprobe|tests|examples)/

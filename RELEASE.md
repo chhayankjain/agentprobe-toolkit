@@ -34,12 +34,33 @@ never try to re-upload the same version number.
 
 Run the **Release** workflow manually from the Actions tab (`workflow_dispatch`). It first runs the
 full CI workflow on the selected commit (a tag push does the same before publishing), then builds the
-package, checks the metadata and README rendering, smoke-tests the wheel, and uploads to TestPyPI.
+package, checks the metadata and README rendering, smoke-tests the wheel, checks provider faults
+against the real SDKs (below), and uploads to TestPyPI.
 Check <https://test.pypi.org/project/agentprobe-toolkit/> renders correctly, then:
 
 ```bash
 pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ agentprobe-toolkit
 python -c "import agentprobe; print(agentprobe.__version__)"
+```
+
+## Provider-fault check
+
+Injected rate-limit and timeout errors (`script.rate_limited()`, `script.timed_out()`) must match
+what each SDK raises for a real error, and SDK releases change those classes (openai and anthropic
+moved to `httpx2`; openai 1.0.0 doesn't unwrap the error body). The release workflow runs
+`.github/scripts/check_provider_sdks.py` against the built wheel in four environments: openai latest
+and 1.0.0, anthropic latest and 0.34.0 (the floors of the `openai` and `anthropic` extras). It compares
+injected errors with ones the SDK raises itself over a mock transport, and runs the retry patterns
+the docs show. A failed check stops the release, and so does a skipped one: each environment is
+built on purpose, so a check that can't run means the environment isn't the one intended. If you raise an SDK floor in `pyproject.toml`, raise it
+in the workflow step too.
+
+To run one environment by hand (from outside the repository root, so the wheel is imported):
+
+```bash
+python -m build
+python -m venv /tmp/sdk && /tmp/sdk/bin/pip install "$(ls $PWD/dist/*.whl)[langchain]" "openai==1.0.0" "httpx==0.25.2"
+(cd /tmp && /tmp/sdk/bin/python "$OLDPWD/.github/scripts/check_provider_sdks.py" openai)
 ```
 
 ## Steps
@@ -92,7 +113,9 @@ git push origin vX.Y.Z
 
 Pushing the tag triggers the **Release** workflow, which:
 1. builds the sdist and wheel and refuses to continue if the tag does not match `pyproject.toml`;
-2. runs `twine check --strict` and installs the wheel in a clean venv;
+2. runs `twine check --strict`, installs the wheel in clean venvs (no extras and each extra), and
+   runs `.github/scripts/check_provider_sdks.py` against the wheel with openai and anthropic at their
+   latest versions and at their declared minimums;
 3. publishes to PyPI via Trusted Publishing;
 4. creates the GitHub release with auto-generated notes and the built files attached, after attesting their build provenance.
 

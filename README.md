@@ -31,13 +31,13 @@ Tools fail in production: they time out, hit rate limits and return bad data. Ag
 - **Deterministic scenarios.** Fail specified tool calls predictably, without relying on random outages. Live-model responses and external tools can still vary.
 - **Evidence-based.** A test fails unless every fault you declared actually fired. An agent that skips the tool or answers from a cache cannot pass by accident.
 - **Non-invasive.** Your agent and tools run unchanged; AgentProbe steps in only at the tool boundary, on copies of your tools.
-- **Model-side failures too.** Script model responses (bad tool arguments, unknown tools, loops, empty replies) and inject offline OpenAI or Anthropic rate-limit and timeout exceptions through the LangChain front end. Every attempt is recorded and capped. *Scripted responses since 1.6; provider faults are not yet released.*
+- **Model-side failures too.** Script model responses (bad tool arguments, unknown tools, loops, empty replies) and inject offline OpenAI or Anthropic rate-limit and timeout exceptions through the LangChain front end. Every attempt is recorded and capped. *Scripted responses since 1.6; provider faults since 1.8.*
 - **Just pytest.** No model, API key or service is needed for scripted agents, so fault tests run in any CI.
 
 ## Installation
 
 ```bash
-pip install "agentprobe-toolkit>=1.7.1" pytest
+pip install "agentprobe-toolkit>=1.8.0" pytest
 ```
 
 The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+.
@@ -119,6 +119,39 @@ From a clone, `cd examples/your_agent && python demo.py` runs three checks while
 ```
 
 Check 1 asserts only that the agent didn't crash (AgentProbe's gate still confirms the fault fired), and it lets the false "confirmed" through. A careful plain pytest test could make check 2's assertions too. AgentProbe handles the parts that are easy to get wrong by hand: it injects the fault into the tool the agent actually calls, and it fails the test if the fault never reached the agent.
+
+## Find failures you didn't think to test (experimental)
+
+The tests above check failures you already suspect. A sweep looks for the ones you don't: it runs a LangChain or LangGraph agent through a standard set of failures (each tool erroring, timing out, being rate limited or returning nothing; the model calling an unknown tool, sending invalid arguments or looping; an empty reply) with no scenarios to write and nothing passed into your app. *New in 1.8; names, checks and output may change.*
+
+```python
+from agentprobe.sweep import sweep
+
+from my_app import chat  # your entry point: chat(question) or chat(question, session_id)
+
+
+def test_the_agent_survives_failures():
+    sweep(chat, "Where is order 42?").assert_ok()
+```
+
+On the LangGraph bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep), built without tool-error handling or a step limit, the report reads:
+
+```text
+AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund_order
+
+2 problems found:
+
+1. A tool failure ends the request (7 scenarios)
+   Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
+   e.g. lookup_order raises an error: the request ended with ToolCallAPIError: Tool API returned HTTP 503
+   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call).
+
+2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
+   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
+   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
+```
+
+The sweep intercepts the LangChain chat models in the process and answers their requests itself, so a supported app runs without calling a provider; some provider classes still want a dummy key at construction. A scenario it couldn't exercise is reported as *not tested* rather than passed. Install with `pip install "agentprobe-toolkit[langchain]>=1.8.0"`. What it covers and its limits: [Sweep an agent for failures](https://agentprobe-toolkit.pages.dev/guides/sweep/).
 
 ## Features
 

@@ -148,7 +148,7 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 
 ## Inject provider failures offline
 
-*Unreleased: on `main` for 1.8 ([#106](https://github.com/chhayankjain/agentprobe-toolkit/issues/106)).*
+*Since 1.8 ([#106](https://github.com/chhayankjain/agentprobe-toolkit/issues/106)).*
 
 Provider-fault steps are supported by `model.langchain()` and use the selected
 SDK's real exception class. Install the relevant optional extra (`[openai]` or

@@ -91,6 +91,25 @@ jobs:
           /tmp/research/bin/python -c "from agentprobe import ToolFailureInjector, AgentProbeTracer, BenchmarkRunner"
           /tmp/research/bin/python -m agentprobe.demo --runs 2 --p 0
 
+      - name: Check provider faults against the real SDKs (latest and declared minimum)
+        # Injected 429s and timeouts must match what each SDK raises itself. The minimum
+        # versions are the floors of the openai and anthropic extras; httpx 0.25.2 is the oldest
+        # httpx that resolves with [langchain]. The SDK is installed next to [langchain], not
+        # through its extra, whose langchain-openai needs a newer openai than 1.0.0. Run from
+        # /tmp so the wheel is imported, not the source.
+        run: |
+          check() {
+            env="/tmp/sdk-$1"; shift
+            provider="$1"; shift
+            python -m venv "$env"
+            "$env/bin/pip" install --quiet "$(ls "$PWD"/dist/*.whl)[langchain]" "$@"
+            (cd /tmp && "$env/bin/python" "$GITHUB_WORKSPACE/.github/scripts/check_provider_sdks.py" "$provider")
+          }
+          check openai-latest openai --upgrade openai
+          check openai-min openai "openai==1.0.0" "httpx==0.25.2"
+          check anthropic-latest anthropic --upgrade anthropic
+          check anthropic-min anthropic "anthropic==0.34.0" "httpx==0.25.2"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist

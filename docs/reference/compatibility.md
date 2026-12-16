@@ -18,8 +18,8 @@ unexercised fail the gate.
 | Plain functions, sync or async | Yes | |
 | Objects with `async def __call__` | Yes | |
 | Bound methods, such as a tool object's `execute` | Yes | Pass them in a dict, `p.wrap({"query_order": tool.execute})`; the key is the tool's name in rules and assertions |
-| LangChain `BaseTool`, `StructuredTool`, `Tool` | Yes | `_run` and `_arun` are wrapped. Calls to `func` and `coroutine` directly are intercepted too, *on `main`, planned for 1.8* (#153). Each call is recorded once |
-| A list, tuple or `{name: tool}` dict of the above | Yes | Same container type back. Each name must belong to one tool per probe: two different tools with the same name (from one factory, or lambdas) raise `ProbeError`, *on `main`, planned for 1.8* (#177). Name functions with a dict; a LangChain tool keeps its own name even under a dict key, so rename a copy first: `tool.model_copy(update={"name": ...})` |
+| LangChain `BaseTool`, `StructuredTool`, `Tool` | Yes | `_run` and `_arun` are wrapped. Calls to `func` and `coroutine` directly are intercepted too, *since 1.8* (#153). Each call is recorded once |
+| A list, tuple or `{name: tool}` dict of the above | Yes | Same container type back. Each name must belong to one tool per probe: two different tools with the same name (from one factory, or lambdas) raise `ProbeError`, *since 1.8* (#177). Name functions with a dict; a LangChain tool keeps its own name even under a dict key, so rename a copy first: `tool.model_copy(update={"name": ...})` |
 | Tools the agent imports at module level | Not directly | The agent has to receive its tools, or the test swaps them in itself. See the [case study](../case-studies/agents-from-scratch.md) |
 | An already-compiled LangGraph graph | Not yet | Build the graph from the wrapped tools ([#64](https://github.com/chhayankjain/agentprobe-toolkit/issues/64)) |
 | MCP tools | Not yet | An MCP fault proxy is planned for 1.9, on demand ([#80](https://github.com/chhayankjain/agentprobe-toolkit/issues/80)) |
@@ -38,7 +38,7 @@ unexercised fail the gate.
 |---|---|
 | `invoke` / `ainvoke`, tool calling with `bind_tools` | Yes |
 | Bad arguments, unknown tools, loops, empty replies, call budgets | Yes |
-| Provider faults: `script.rate_limited()`, `script.timed_out()` with OpenAI or Anthropic exception classes | Yes, *unreleased: on `main` for 1.8* |
+| Provider faults: `script.rate_limited()`, `script.timed_out()` with OpenAI or Anthropic exception classes | Yes, *since 1.8* |
 | Streaming (`stream`, `astream`, LangGraph `stream_mode="messages"`) | No; raises `UnsupportedModelRequest` |
 | `with_structured_output()`, batch calls with provider faults | No; raises |
 

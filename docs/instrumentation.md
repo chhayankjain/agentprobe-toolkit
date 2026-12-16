@@ -8,14 +8,11 @@ How `agentprobe.testing.probe()` touches your tools, and what it guarantees. Tra
 
 ## How the agent is called
 
-!!! note "Unreleased: not in 1.7.1"
-    Passing an explicit `None` to the agent, and the deprecation warning below, are on `main` for the next release. In 1.7.1, the current release, `p.run(agent, None)` drops `None` and calls `agent()`.
-
 `p.run(agent)` calls `agent()` with no input. `p.run(agent, x, *args, **kwargs)` calls `agent(x, *args, **kwargs)`, or `agent.invoke(...)` for a runnable or compiled graph; `p.arun` does the same with `ainvoke` when there is one.
 
 `None` is an input like any other: `p.run(agent, None)` passes `None`. For example, a LangGraph graph compiled with `interrupt_before=[...]` and a checkpointer stops before that node, and `p.run(graph, None, config=config)` resumes it from the checkpoint. (A dynamic `interrupt()` resumes with `Command(resume=...)` instead.)
 
-In 1.7.1 and earlier, an explicit `None` was dropped. For compatibility, when an agent's signature shows it can't take `None` but can run without it (a zero-argument agent called as `p.run(agent, None)`), `None` is still dropped, with a `DeprecationWarning`; omit the input instead. This fallback is removed in 2.0. AgentProbe decides from the signature only: the agent is never called a second time, and an agent whose signature can't be inspected receives `None`.
+Before 1.8, an explicit `None` was dropped. For compatibility, when an agent's signature shows it can't take `None` but can run without it (a zero-argument agent called as `p.run(agent, None)`), `None` is still dropped, with a `DeprecationWarning`; omit the input instead. This fallback is removed in 2.0. AgentProbe decides from the signature only: the agent is never called a second time, and an agent whose signature can't be inspected receives `None`.
 
 ## Your tools are never modified
 
@@ -182,8 +179,8 @@ Only `exercised` satisfies a required scenario. An agent that skips the tool, or
 
 With OpenTelemetry installed (the `observability` extra, or your own SDK setup), every probed tool call emits a span, named `probe.tool.<tool name>`, through whatever tracer provider your application configured. Without OpenTelemetry, nothing is emitted and nothing is sent anywhere.
 
-!!! note "Unreleased: not in 1.7.1"
-    The attribute table below describes `main`, for the next release. In 1.7.1, the current release, a tool span carries only `tool.name` and `failure.injected`; exception recording works as described below.
+!!! note "Since 1.8"
+    The GenAI and fault attributes below were added in 1.8. Before 1.8, a tool span carried only `tool.name` and `failure.injected`; exception recording works as described below.
 
 | Attribute | Value |
 |---|---|

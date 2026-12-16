@@ -6,7 +6,7 @@ on it: one call per test, no scenarios and no wiring. The model is intercepted, 
 key is used and nothing is sent anywhere; tools are stubbed, so their code never runs.
 
 ```bash
-pip install "agentprobe-toolkit[langchain]" langchain-openai pytest
+pip install "agentprobe-toolkit[langchain]>=1.8.0" langchain-openai pytest
 pytest examples/sweep -v -s
 ```
 
