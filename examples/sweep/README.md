@@ -10,8 +10,12 @@ pip install "agentprobe-toolkit[langchain]>=1.8.0" langchain-openai pytest
 pytest examples/sweep -v -s
 ```
 
-The hardened bot passes. LangGraph's default setup (`ToolNode` re-raises tool errors, the
-default step limit) is caught:
+`test_support_bot.py` has ordinary tests for comparison: a fake chat model that replays canned
+replies, and no AgentProbe. They pass on LangGraph's default setup, because a happy path never
+makes a tool fail or the model loop.
+
+The sweep passes the hardened bot. LangGraph's default setup (`ToolNode` re-raises tool errors,
+the default step limit) is caught:
 
 ```text
 AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund_order
