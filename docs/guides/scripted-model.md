@@ -148,6 +148,8 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 
 ## Inject provider failures offline
 
+*Unreleased: on `main` for 1.8 ([#106](https://github.com/chhayankjain/agentprobe-toolkit/issues/106)).*
+
 Provider-fault steps are supported by `model.langchain()` and use the selected
 SDK's real exception class. Install the relevant optional extra (`[openai]` or
 `[anthropic]`) in addition to `[langchain]`:
@@ -229,4 +231,4 @@ Requests that arrive after the probe has closed (for example from an agent still
 - No streaming. Through LangChain this includes a LangGraph graph run with `stream_mode="messages"`, which streams the model; `invoke`, and the other stream modes, work.
 - Only one API surface for the server.
 - One scripted model serves whoever calls it. If your agent uses the same model object for several roles, such as an agent, a checker and a summarizer, all of their calls consume steps in arrival order.
-- Faults at the model provider, like rate limits and timeouts, aren't covered yet ([#106](https://github.com/chhayankjain/agentprobe-toolkit/issues/106)).
+- Provider faults (rate limits and timeouts) work only through `model.langchain()`, and are raised above the provider SDK: they test your agent's or LangChain's retry policy, not the SDK's own transport retries. Timeouts raise immediately; they don't simulate a stalled request. See [Inject provider failures offline](#inject-provider-failures-offline).
