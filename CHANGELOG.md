@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+- The `[langchain]` extra now declares the oldest versions that actually install together: langchain-core 1.4.0, langchain 1.3.0 and langgraph 1.2.0. The previous floors (langchain-core and langchain 1.0.0) couldn't be resolved: langchain releases before 1.3.0 require langgraph below 1.2, which the extra needs. No working install is affected.
+
+### Added
+- A nightly compatibility run tests AgentProbe against the newest LangChain, LangGraph and provider SDK releases and against the oldest supported versions (`.github/compat/minimum.txt`), and opens an issue when either fails. Documented under "Framework versions" in the compatibility reference.
+
 ### Experimental
 - The sweep's stuck-model and empty-reply scenarios no longer pass when the model was never asked during the turn (for example, an app answering from a cache): they're reported as not tested, so `assert_ok()` fails instead of passing on a scenario that didn't run.
 - Sweep tool-failure scenarios where the app replied without asking the model again after the tool failed are reported as warnings, *recovery unverified*, instead of passes: the app answered the failure itself (for example with a generic error message) and the model never saw it. Only a model request carrying the result of the sweep's own tool call (matched by tool-call ID) counts as the model seeing the failure: a router call, or a tool result the app produced itself, doesn't. They're listed in the report and don't fail `assert_ok()`, since a generic reply can be acceptable. Found on an open-source app whose tool failures all ended in "An unexpected error occurred".

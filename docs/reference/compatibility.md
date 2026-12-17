@@ -11,6 +11,21 @@ are rejected and recorded. Calls outside AgentProbe's wrapped tools or scripted
 endpoint are not automatically intercepted. Required scenarios that remain
 unexercised fail the gate.
 
+## Framework versions
+
+The `[langchain]` extra supports langchain-core 1.4.0, langchain 1.3.0 and langgraph 1.2.0 or
+later. Those are the oldest versions that install together: langchain 1.3.0 is the first release
+that allows langgraph 1.2, which the extra needs. Every night, CI runs the full test suite twice:
+
+- against the **newest** LangChain, LangGraph, OpenAI, Anthropic and pydantic-ai releases, on the
+  oldest and newest supported Python;
+- against the **oldest** supported framework versions, exactly as pinned in
+  `.github/compat/minimum.txt`.
+
+AgentProbe hooks into LangChain's chat-model and tool internals, so this is where a framework
+release that changes them is caught first. Each run's summary lists the versions it tested, and a
+failure opens an issue titled "Nightly compatibility check failed". *Unreleased.*
+
 ## Tools: `p.wrap()`
 
 | Your tools | Supported | Notes |
