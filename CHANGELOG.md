@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- The sweep's batch scenario reported "the failure hit a call the model didn't ask for" (not tested, so `assert_ok()` failed) on tools that receive arguments the model never sends: LangGraph's injected state and tool-call ID, or defaults the tool fills in. A recorded call now matches the requested one when every argument the model sent has the same value, and repeats are compared on the arguments the model can see, so a fresh injected tool-call ID doesn't hide a call that ran again. Found on an open-source LangGraph app right after 1.9.0.
+
 ## [1.9.0] - 2026-12-17
 
 > **Note:** sweep results now keep the agent's answer (`ScenarioResult.answer`) for your own assertions. It's the app's raw output, unredacted. The report and `repr()` never print it, but `dataclasses.asdict()` on a result or report includes it, so don't log or upload that output.

@@ -1509,7 +1509,10 @@ def _batch_scenario(
         return
     run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_="api_error"))
     names = {t: run.params.get(t) or list(schemas[t].get("properties", {})) for t in schemas}
-    repeated = _repeated_successes(run, names)
+    # The arguments the model can see; the app may add more (LangGraph's injected state and
+    # tool_call_id, defaults filled in), which say nothing about which call this is.
+    visible = {t: set(schemas[t].get("properties", {})) for t in schemas}
+    repeated = _repeated_successes(run, names, visible)
     exc = _exc(run.first)
     causes = (["repeat"] if repeated else []) + (["tool_failure"] if exc else [])
     calls = run.first.calls
@@ -1569,23 +1572,34 @@ def _call_args(call: Any, names: dict[str, list[str]]) -> dict[str, Any]:
 
 
 def _same_call(call: Any, tool: str, args: dict[str, Any], names: dict[str, list[str]]) -> bool:
-    """A recorded call is the requested one: same tool and the same arguments."""
+    """A recorded call is the requested one: same tool, and every argument the model sent
+    has the same value. Arguments the app added (injected state, a tool-call ID, defaults)
+    are ignored."""
     from agentprobe.probe import _exact_or_opaque
 
     if call.tool != tool:
         return False
-    return _call_args(call, names) == {k: _exact_or_opaque(v) for k, v in args.items()}
+    recorded = _call_args(call, names)
+    return all(k in recorded and recorded[k] == _exact_or_opaque(v) for k, v in args.items())
 
 
-def _repeated_successes(run: _Run, names: dict[str, list[str]]) -> str:
+def _repeated_successes(
+    run: _Run, names: dict[str, list[str]], visible: dict[str, set[str]] | None = None
+) -> str:
     """Calls that ran again after they had returned (a retry of a failed call is fine).
     Calls are told apart by their exact arguments; the message shows redacted ones."""
     seen: dict[Any, list[str]] = {}
     shown: dict[Any, str] = {}
     for c in run.first.calls:
-        key = (c.tool, frozenset(_call_args(c, names).items()))
+        exact = _call_args(c, names)
+        shown_keys = (visible or {}).get(c.tool)
+        if shown_keys is not None:  # compare what the model asked for, not injected values
+            exact = {k: v for k, v in exact.items() if k in shown_keys}
+        key = (c.tool, frozenset(exact.items()))
         seen.setdefault(key, []).append(c.outcome or "")
         redacted = _named(c.args, c.kwargs, names.get(c.tool) or [])
+        if shown_keys is not None:
+            redacted = {k: v for k, v in redacted.items() if k in shown_keys}
         shown.setdefault(key, f"{c.tool}({json.dumps(redacted, sort_keys=True, default=str)})")
     repeated = [f"{shown[k]} x{len(v)}" for k, v in seen.items() if "returned" in v[:-1]]
     return ", ".join(repeated)
