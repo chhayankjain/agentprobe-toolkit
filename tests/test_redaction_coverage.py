@@ -53,9 +53,10 @@ def test_other_sensitive_keys_with_a_scheme_hide_the_credential(text, secret):
 
 
 def test_a_scheme_value_is_hidden_only_to_the_end_of_its_line_or_quote():
-    assert R.text("secret: Basic abc\nnext=ok").endswith("\nnext=ok")
-    out = R.text("{'secret': 'Basic abc', 'mode': 'fast'}")
-    assert "'mode': 'fast'" in out and "abc" not in out
+    assert R.text("secret: Basic xyz\nnext=ok").endswith("\nnext=ok")
+    # A value with letters outside a-f: the redaction marker's hex hash could contain "abc".
+    out = R.text("{'secret': 'Basic xyz', 'mode': 'fast'}")
+    assert "'mode': 'fast'" in out and "xyz" not in out
 
 
 @pytest.mark.parametrize("text", ["note: Basic plan selected", "max_tokens: Basic 5"])
