@@ -51,6 +51,22 @@ Then it runs each scenario in a fresh probe:
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
 | the model returns an empty reply | the request ends with an exception |
 
+In every scenario, a reply that's empty (no text, no exception) fails too: the user would see
+nothing. That includes a streaming route that builds its reply from tokens and drops a message
+the app adds itself, such as a limit reply. The sweep streams its scripted replies as tokens when
+your app asks the model to stream, so streaming routes behave as they do with a real model.
+*Since 1.9.1.*
+
+The check reads what your entry point returns, so return the text the user sees for this turn.
+If your app produces an `AIMessage`, a dict or a stream of events, return the final reply's text
+from the current turn only (not the last non-empty message in the whole history, which can be
+an earlier turn's answer). The streaming check sends each scripted reply as a single token; it
+doesn't model partial streams or a stream that fails midway.
+
+**Upgrading from 1.9.0:** sweeps that passed may now fail with "The user gets an empty reply".
+That's a real gap (the user saw nothing), not a flake: make the route return a visible reply,
+such as a fallback message, for that case.
+
 **The follow-up check.** If your entry point takes a session argument (`session_id`, `session`,
 `thread_id` or `conversation_id`), every scenario also asks a second question in the same
 session, and checks that it reaches the model and gets its own answer. This catches apps that
@@ -62,7 +78,7 @@ question and dropping the new one.
 `print(report)` groups failed scenarios by cause, with the usual fix for each:
 
 ```text
-2 problems found:
+3 problems found:
 
 1. A tool failure ends the request (7 scenarios)
    Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.

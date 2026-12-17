@@ -203,6 +203,26 @@ def _chunk(message: Any) -> Any:
     return AIMessageChunk(content=message.content, tool_call_chunks=chunks)
 
 
+def _streams(model: Any, run_manager: Any, *, async_api: bool, kwargs: dict[str, Any]) -> bool:
+    """The caller is listening for tokens (LangGraph's "messages" stream mode, a streaming
+    callback): a real model would stream this response."""
+    if run_manager is None:
+        return False
+    try:
+        return bool(model._should_stream(async_api=async_api, run_manager=run_manager, **kwargs))
+    except Exception:  # noqa: BLE001 - an odd model: answer without streaming
+        return False
+
+
+def _token(result: Any) -> tuple[str, Any]:
+    """The scripted response as one streamed token: its text and chunk."""
+    from langchain_core.outputs import ChatGenerationChunk
+
+    chunk = _chunk(result.generations[0].message)
+    text = chunk.content if isinstance(chunk.content, str) else ""
+    return text, ChatGenerationChunk(message=chunk)
+
+
 def _version(package: str) -> str:
     try:
         return importlib.metadata.version(package)
@@ -554,6 +574,9 @@ def _install() -> None:
     ) -> Any:
         handled, result = model_call(self, messages, kwargs)
         if handled:
+            if _streams(self, run_manager, async_api=False, kwargs=kwargs):
+                text, chunk = _token(result)
+                run_manager.on_llm_new_token(text, chunk=chunk)
             return result
         return generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
 
@@ -562,6 +585,9 @@ def _install() -> None:
     ) -> Any:
         handled, result = model_call(self, messages, kwargs)
         if handled:
+            if _streams(self, run_manager, async_api=True, kwargs=kwargs):
+                text, chunk = _token(result)
+                await run_manager.on_llm_new_token(text, chunk=chunk)
             return result
         return await agenerate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
 

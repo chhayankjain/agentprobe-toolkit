@@ -94,9 +94,9 @@ one-line checks for files from PyPI and from GitHub releases.
 A failing sweep tells you what broke and how it's usually fixed, grouped by cause:
 
 ```text
-AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
 
-2 problems found:
+3 problems found:
 
 1. A tool failure ends the request (7 scenarios)
    e.g. lookup_order raises an error: the request ended with ToolCallAPIError: Tool API returned HTTP 503
@@ -105,6 +105,10 @@ AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund
 2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
    e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
    Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
+
+3. The user gets an empty reply (1 scenario)
+   e.g. model returns an empty reply: handled; the user got no visible reply
+   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 ```
 
 `print(report.table())` lists every scenario with its model and tool call counts.

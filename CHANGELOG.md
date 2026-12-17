@@ -3,7 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- The sweep's scripted replies now stream as a token when your app streams the model (LangGraph's `messages` stream mode, a streaming callback), as a real provider's would. Before, they arrived only as a finished message, so a route that builds its reply from streamed tokens (a WebSocket or SSE chat, say) looked empty under the sweep even when it worked.
 - The sweep's batch scenario reported "the failure hit a call the model didn't ask for" (not tested, so `assert_ok()` failed) on tools that receive arguments the model never sends: LangGraph's injected state and tool-call ID, or defaults the tool fills in. A recorded call now matches the requested one when every argument the model sent has the same value, and repeats are compared on the arguments the model can see, so a fresh injected tool-call ID doesn't hide a call that ran again. Found on an open-source LangGraph app right after 1.9.0.
+
+### Changed
+- A sweep scenario that ends with an empty reply (no text and no exception) now fails, with its own cause in the report: "The user gets an empty reply". This includes the model-returns-an-empty-reply scenario, which used to pass when the app forwarded the empty text to the user, and a streaming route that drops a message the app adds itself, such as a limit reply. If even the plain, fault-free run returns an empty reply, the sweep stops there and asks whether the entry point returns the reply. The `examples/sweep` default bot now shows 9 failed scenarios across 3 problems (the hardened bot passes all 16). Experimental API. **Upgrading:** a sweep that passed on 1.9.0 can fail now. That marks a real gap (the user saw nothing for that case), so give the route a visible reply, such as a fallback message; the sweep guide says what your entry point should return. A stuck run that ends without a visible reply now says so ("stopped after N model calls; the user got no visible reply") instead of "stopped with a reply".
 
 ## [1.9.0] - 2026-12-17
 

@@ -91,7 +91,7 @@ def hardened_sdk_agent(question: str, session_id: str) -> str:
         )
         messages.append(reply)
         if not reply.tool_calls:
-            return reply.content or ""
+            return reply.content or "Sorry, I don't have an answer for that."
         for call in reply.tool_calls:
             tool = TOOLS.get(call.function.name)
             try:

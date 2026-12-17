@@ -137,9 +137,9 @@ def test_the_agent_survives_failures():
 On the LangGraph bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep), built without tool-error handling or a step limit, the report reads:
 
 ```text
-AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
 
-2 problems found:
+3 problems found:
 
 1. A tool failure ends the request (7 scenarios)
    Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
@@ -149,6 +149,10 @@ AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund
 2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
    e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
    Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
+
+3. The user gets an empty reply (1 scenario)
+   e.g. model returns an empty reply: handled; the user got no visible reply
+   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 ```
 
 The sweep intercepts the LangChain chat models in the process and answers their requests itself, so a supported app runs without calling a provider; some provider classes still want a dummy key at construction. A scenario it couldn't exercise is reported as *not tested* rather than passed. Install with `pip install "agentprobe-toolkit[langchain]>=1.9.0"`. What it covers and its limits: [Sweep an agent for failures](https://agentprobe-toolkit.pages.dev/guides/sweep/).

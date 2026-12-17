@@ -1,14 +1,15 @@
 # Sweep an agent for failures (experimental)
 
-**Its tests pass. The sweep finds 8 failing scenarios.**
+**Its tests pass. The sweep finds 9 failing scenarios.**
 
 `support_bot.py` is a small LangGraph bot built the usual way: a real `ChatOpenAI` model and
 real tools, created at import time. Its ordinary pytest tests (`test_support_bot.py`) pass on
 LangGraph's default setup: the bot answers from the real order lookup and handles small talk.
-One AgentProbe sweep of the same bot finds 8 failing scenarios across two problems:
+One AgentProbe sweep of the same bot finds 9 failing scenarios across three problems:
 
 - a tool failure ends the request;
-- a model that keeps calling tools runs past 60 model calls.
+- a model that keeps calling tools runs past 60 model calls;
+- an empty model reply reaches the user as an empty message.
 
 No API key and no live requests: the model is intercepted and the tools are stubbed.
 `test_sweep_support_bot.py` is one call per test, with no scenarios to write.
@@ -22,9 +23,9 @@ The sweep passes the hardened bot. LangGraph's default setup (`ToolNode` re-rais
 the default step limit) is caught:
 
 ```text
-AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
 
-2 problems found:
+3 problems found:
 
 1. A tool failure ends the request (7 scenarios)
    Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
@@ -35,7 +36,11 @@ AgentProbe sweep: 16 scenarios (8 passed, 8 failed). Tools: lookup_order, refund
    e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
    Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
 
-Passed: plain reply, normal tool calls (2), empty tool results (2), unknown tool name, invalid arguments, empty model reply.
+3. The user gets an empty reply (1 scenario)
+   e.g. model returns an empty reply: handled; the user got no visible reply
+   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
+
+Passed: plain reply, normal tool calls (2), empty tool results (2), unknown tool name, invalid arguments.
 
 Per-scenario table: print(report.table())
 ```

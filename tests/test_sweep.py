@@ -109,7 +109,7 @@ def hardened_agent(question: str, session_id: str) -> str:
         out = HARDENED.invoke({"messages": [("user", question)]}, config)
     except GraphRecursionError:
         return "Sorry, I couldn't finish that."
-    return out["messages"][-1].content
+    return out["messages"][-1].content or "Sorry, I don't have an answer for that."
 
 
 def test_a_hardened_agent_passes_including_the_follow_up_checks():

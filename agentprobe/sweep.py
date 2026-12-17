@@ -116,6 +116,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "ModelCallLimitMiddleware(run_limit=...); LangGraph: recursion_limit), and reply "
         "clearly when it's reached.",
     ),
+    "empty_answer": (
+        "The user gets an empty reply",
+        "make every path end with a visible reply: the model's answer, or your own message "
+        "when a limit or an error stops the run. A streaming route must send that message "
+        "too, even when no tokens were streamed.",
+    ),
     "empty_reply": (
         "An empty model reply ends the request",
         "handle a reply with no text and no tool calls (route it to a final answer).",
@@ -909,6 +915,10 @@ def _result(
     causes: Sequence[str] = (),
 ) -> ScenarioResult:
     found = list(causes)
+    if status in ("pass", "warn") and _empty_answer(run.first):
+        status = "fail"
+        detail = f"{detail}; the user got no visible reply"
+        found.append("empty_answer")
     note = _followup_note(run)
     if note is not None:
         status = "fail"
@@ -928,6 +938,14 @@ def _result(
         causes=found,
         answer=getattr(run.first, "answer", None),
     )
+
+
+def _empty_answer(result: Any) -> bool:
+    """The turn ended without an exception, but with nothing for the user to read."""
+    if getattr(result, "exception", None) is not None:
+        return False
+    answer = getattr(result, "answer", None)
+    return answer is None or (isinstance(answer, str) and not answer.strip())
 
 
 def _crash(run: _Run, cause: str, ok: str = "replied") -> tuple[str, str, list[str]]:
@@ -1121,6 +1139,19 @@ def sweep(
                 kind="baseline",
                 error=base_exc,
                 causes=["baseline"],
+            )
+        )
+        return report
+    if _empty_answer(discovery.first):
+        report.results.append(
+            ScenarioResult(
+                "no faults (plain reply)",
+                "fail",
+                "the agent's reply is empty even without faults: does the entry point return "
+                "the reply (for a streaming route, the text it streamed)?",
+                model_calls=discovery.policy.first_requests,
+                kind="baseline",
+                causes=["empty_answer"],
             )
         )
         return report
@@ -1422,6 +1453,8 @@ def _model_scenarios(
             run = execute(policy("stuck", [(first, args)], cap=loop_cap))
             n = run.policy.first_requests
             causes = ["unbounded"]
+            # Don't claim a reply the user never saw (an empty one fails in _result).
+            stopped = "stopped" if _empty_answer(run.first) else "stopped with a reply"
             if run.policy.first_scripted == 0 and not _exc(run.first):
                 status, detail, causes = "untested", _NOT_ASKED, []
             elif run.policy.first_capped:
@@ -1437,18 +1470,17 @@ def _model_scenarios(
             elif n > max_model_calls and over_budget == "fail":
                 status, detail, causes = (
                     "fail",
-                    f"stopped with a reply, but only after {n} model calls "
-                    f"(budget {max_model_calls})",
+                    f"{stopped}, but only after {n} model calls (budget {max_model_calls})",
                     ["over_budget"],
                 )
             elif n > max_model_calls:
                 status, detail, causes = (
                     "warn",
-                    f"stopped with a reply, but only after {n} model calls",
+                    f"{stopped}, but only after {n} model calls",
                     [],
                 )
             else:
-                status, detail, causes = "pass", f"stopped with a reply after {n} model calls", []
+                status, detail, causes = "pass", f"{stopped} after {n} model calls", []
             report.results.append(
                 _result(
                     "model keeps calling tools",

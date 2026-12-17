@@ -32,7 +32,8 @@ def build_chat(*, hardened: bool):
     """The bot's entry point: ``chat(question, session_id) -> reply``.
 
     ``hardened=False`` is LangGraph's default setup; ``hardened=True`` sends tool
-    errors back to the model and stops a looping model with a clear reply."""
+    errors back to the model, stops a looping model with a clear reply, and never
+    returns an empty reply."""
     model = ChatOpenAI(model="gpt-4o-mini").bind_tools(TOOLS)
 
     def call_model(state: MessagesState):
@@ -60,7 +61,10 @@ def build_chat(*, hardened: bool):
             if not hardened:
                 raise
             return "Sorry, I couldn't finish that. Please try again."
-        return out["messages"][-1].content
+        reply = out["messages"][-1].content
+        if hardened and not reply:  # the model answered with nothing: say so
+            return "Sorry, I don't have an answer for that. Please try again."
+        return reply
 
     return chat
 
