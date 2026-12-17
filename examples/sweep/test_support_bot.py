@@ -13,7 +13,8 @@ pytest.importorskip("langchain_openai")
 
 import support_bot  # noqa: E402
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel  # noqa: E402
-from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
+from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
 
 
 class FakeChatModel(GenericFakeChatModel):
@@ -23,20 +24,40 @@ class FakeChatModel(GenericFakeChatModel):
         return self
 
 
+class OrderDeskModel(GenericFakeChatModel):
+    """Asks lookup_order about order 42, then answers from whatever the tool returned."""
+
+    messages: object = iter(())
+    tool_results: list = []
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        last = messages[-1]
+        if isinstance(last, ToolMessage):
+            self.tool_results.append((last.name, last.content))
+            reply = AIMessage(f"Order 42 is {last.content}.")
+        else:
+            call = {"name": "lookup_order", "args": {"order_id": "42"}, "id": "1"}
+            reply = AIMessage("", tool_calls=[call])
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
 def use_replies(monkeypatch, *replies):
     model = FakeChatModel(messages=iter(replies))
     monkeypatch.setattr(support_bot, "ChatOpenAI", lambda **kwargs: model)
 
 
-def test_answers_an_order_question_with_the_lookup_tool(monkeypatch):
-    use_replies(
-        monkeypatch,
-        AIMessage("", tool_calls=[{"name": "lookup_order", "args": {"order_id": "42"}, "id": "1"}]),
-        AIMessage("Order 42 has shipped."),
-    )
+@pytest.mark.parametrize("status", ["shipped", "cancelled"])
+def test_answers_an_order_question_from_the_lookup_result(monkeypatch, status):
+    monkeypatch.setitem(support_bot.ORDERS, "42", status)
+    model = OrderDeskModel(tool_results=[])
+    monkeypatch.setattr(support_bot, "ChatOpenAI", lambda **kwargs: model)
     chat = support_bot.build_chat(hardened=False)
 
-    assert chat("Where is order 42?", "session-1") == "Order 42 has shipped."
+    assert chat("Where is order 42?", "session-1") == f"Order 42 is {status}."
+    assert model.tool_results == [("lookup_order", status)]  # the real lookup ran
 
 
 def test_replies_without_tools_to_small_talk(monkeypatch):
