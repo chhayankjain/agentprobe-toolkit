@@ -47,7 +47,7 @@ To see deprecation warnings in your own test suite, run pytest with `-W error::D
 
 ## Python versions
 
-AgentProbe supports Python 3.11 to 3.14. CI tests all four on Linux, and Python 3.12 on macOS. Windows isn't tested yet. Support for a Python version is dropped only in a minor release after that version reaches its end of life, and the changelog says so in advance.
+AgentProbe supports Python 3.11 to 3.15. CI tests all five on Linux, and Python 3.12 on macOS. Windows isn't tested yet. Support for a Python version is dropped only in a minor release after that version reaches its end of life, and the changelog says so in advance.
 
 ## Type hints
 

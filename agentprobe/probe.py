@@ -535,6 +535,10 @@ class CallRecord:
     #: The tool's signature, when known, so positional and keyword forms of the
     #: same argument match. Never serialized.
     signature: inspect.Signature | None = field(default=None, repr=False, compare=False)
+    #: The tool-call ID LangChain passed to the tool run (``BaseTool.run(tool_call_id=)``),
+    #: when the call answered one: which of the model's tool calls this execution was.
+    #: Internal, never serialized.
+    _tool_call_id: str | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -649,7 +653,13 @@ _ITERATOR_UNSUPPORTED = (
 )
 
 _UNSERIALIZED_CALL_FIELDS = frozenset(
-    {"raw_args", "raw_kwargs", "exact_args", "exact_kwargs", "signature"}
+    {"raw_args", "raw_kwargs", "exact_args", "exact_kwargs", "signature", "_tool_call_id"}
+)
+
+#: The tool-call ID of the LangChain tool run in progress in this context, set by the
+#: intercept's ``BaseTool.run``/``arun`` hooks and stored on the call record.
+_TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "agentprobe_tool_call_id", default=None
 )
 
 
@@ -2203,6 +2213,7 @@ class Probe:
                     signature=sig,
                     started_seq=self._seq,
                     after_probe_end=True,
+                    _tool_call_id=_TOOL_CALL_ID.get(),
                 )
                 self._late_calls.append(rec)
                 return rec, None
@@ -2235,6 +2246,7 @@ class Probe:
                 fault=self._redactor.text(rule_hit.description) if rule_hit else None,
                 rule_id=rule_hit.rule_id if rule_hit else None,
                 started_seq=self._seq,
+                _tool_call_id=_TOOL_CALL_ID.get(),
             )
             self._calls.append(rec)
             return rec, action

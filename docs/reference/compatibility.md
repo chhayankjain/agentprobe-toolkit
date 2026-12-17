@@ -20,7 +20,7 @@ langgraph 1.2. Every night, CI runs the test suite and the examples (all but the
 `slow` or `integration`) in three configurations:
 
 - the **newest** LangChain, LangGraph, OpenAI, Anthropic and pydantic-ai releases, on Python 3.11
-  and on Python 3.14 (the OpenAI, Anthropic and pydantic-ai client tests must run, not skip);
+  and on Python 3.15 (the OpenAI, Anthropic and pydantic-ai client tests must run, not skip);
 - the **oldest** supported framework versions, exactly as pinned in
   `.github/compat/minimum.txt`, on Python 3.11 (without the provider SDKs, whose tests skip).
 

@@ -67,6 +67,12 @@ doesn't model partial streams or a stream that fails midway.
 That's a real gap (the user saw nothing), not a flake: make the route return a visible reply,
 such as a fallback message, for that case.
 
+In the two-call scenario, the sweep tells the calls apart by the model's tool-call ID, which
+LangChain passes to every tool run, so injected arguments and values your app sets itself don't
+matter. Calls without one (plain functions, or a tool your app calls directly) are matched by the
+arguments the model can see; if the sweep can't tell which call ran, the scenario is *not tested*
+rather than passed. *Since 1.9.1.*
+
 **The follow-up check.** If your entry point takes a session argument (`session_id`, `session`,
 `thread_id` or `conversation_id`), every scenario also asks a second question in the same
 session, and checks that it reaches the model and gets its own answer. This catches apps that

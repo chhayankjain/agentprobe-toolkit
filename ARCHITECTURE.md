@@ -231,7 +231,7 @@ Spans form a tree per trial: `benchmark.run.{id}` → `{framework}.agent.invoke`
 flowchart LR
     subgraph PR["on pull_request / push to main  (ci.yml)"]
         direction TB
-        T["test · Python 3.11 / 3.12 / 3.13 / 3.14<br/>pytest -m 'not slow and not integration'"]
+        T["test · Python 3.11 / 3.12 / 3.13 / 3.14 / 3.15<br/>pytest -m 'not slow and not integration'"]
         L["lint · ruff check + ruff format --check"]
         TY["typecheck · mypy (advisory)"]
         B["build · python -m build · twine check --strict<br/>install wheel in clean venv · import agentprobe"]

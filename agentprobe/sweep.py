@@ -41,8 +41,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentprobe._text import message_text
+from agentprobe._redaction import Redactor
+from agentprobe._text import exc_text, message_text
 from agentprobe.errors import AgentProbeError, ProbeError
+
+#: Redacts app text the sweep repeats (exception messages, replies), as reports do.
+_REDACTOR = Redactor()
 
 REPLY = "AgentProbe sweep: final reply."
 FOLLOWUP_QUESTION = "AgentProbe sweep follow-up: what is 2 + 2?"
@@ -164,6 +168,16 @@ class ScenarioResult:
     #: result or report includes it, so don't log or upload that.
     answer: Any = field(default=None, repr=False)
 
+    def __post_init__(self) -> None:
+        # Details, errors and follow-up notes repeat app text (exception messages, the
+        # agent's replies), and reach logs through the report and assert_ok(). They're
+        # redacted like reports are, here, so every path that makes a result is covered.
+        self.detail = _REDACTOR.text(self.detail)
+        if self.error is not None:
+            self.error = _REDACTOR.text(self.error)
+        if self.followup is not None:
+            self.followup = _REDACTOR.text(self.followup)
+
 
 @dataclass
 class SweepReport:
@@ -259,7 +273,7 @@ class SweepReport:
             lines.append(f"Passed: {passed}.")
         for note in self.notes:
             lines.append("")
-            lines.append(f"Note: {note}")
+            lines.append(f"Note: {_REDACTOR.text(note)}")
         lines.append("")
         lines.append("Per-scenario table: print(report.table())")
         return "\n".join(lines)
@@ -579,6 +593,9 @@ class _Policy:
         #: model was asked again after that call ran), matched by tool-call ID. A result the
         #: app produced on its own, such as an earlier lookup, doesn't count.
         self.issued: set[str] = set()
+        #: Tool-call ID -> position in ``calls`` (the scenario's requested calls), so an
+        #: execution that answers one of them is identified exactly.
+        self.issued_ops: dict[str, int] = {}
         self.after_tool = 0
         self.first_turn_after_tool: int | None = None
 
@@ -593,9 +610,12 @@ class _Policy:
                 return _ai(calls=[(done, self._args(done, schemas[done]))])
         return _ai(REPLY)
 
-    def _issue(self, message: Any) -> Any:
+    def _issue(self, message: Any, *, requested: bool = False) -> Any:
         """Remember the IDs of the tool calls this reply asks for."""
-        self.issued.update(c["id"] for c in getattr(message, "tool_calls", None) or [])
+        for i, call in enumerate(getattr(message, "tool_calls", None) or []):
+            self.issued.add(call["id"])
+            if requested:  # the scenario's own calls, in order (not a finishing call)
+                self.issued_ops[call["id"]] = i
         return message
 
     def new_turn(self) -> None:
@@ -678,13 +698,13 @@ class _Policy:
 
         if self.kind == "stuck":
             self.scripted += 1
-            return self._issue(_ai(calls=self.calls))
+            return self._issue(_ai(calls=self.calls), requested=True)
         if self.kind == "empty":
             self.scripted += 1
             return _ai("")
         if self.kind == "reply" or answered or not self.calls:
             return self._issue(self._finish(kwargs, schemas))
-        return self._issue(_ai(calls=self.calls))
+        return self._issue(_ai(calls=self.calls), requested=True)
 
 
 # ---- running scenarios ---------------------------------------------------------------
@@ -874,7 +894,11 @@ def _exc(result: Any) -> str | None:
     e = getattr(result, "exception", None)
     if e is None:
         return None
-    text = str(e).strip().splitlines()[0] if str(e).strip() else ""
+    # Read once and safely (an exception whose __str__ raises must not replace the
+    # failure), then redacted before it's shortened, so a secret is never cut where the
+    # redactor can't recognize it.
+    raw = exc_text(e).strip()
+    text = _REDACTOR.text(raw).splitlines()[0] if raw else ""
     return f"{type(e).__name__}: {text[:160]}" if text else type(e).__name__
 
 
@@ -883,7 +907,7 @@ def _followup_note(run: _Run) -> str | None:
     if run.followup is None:
         return None
     exc = _exc(run.followup)
-    answer = str(getattr(run.followup, "answer", None))[:80]
+    answer = _REDACTOR.text(str(getattr(run.followup, "answer", None)))[:80]
     if not run.policy.followup_seen:
         note = "the next question in the same session never reached the model"
         rerun = len(run.followup.calls)
@@ -1113,7 +1137,7 @@ def sweep(
         raise ProbeError(
             "the agent never called a chat model the sweep intercepts (LangChain, or the "
             "OpenAI SDK), so there was nothing to script. Check that the agent ran (result: "
-            f"{_exc(discovery.first) or repr(discovery.first.answer)})"
+            f"{_REDACTOR.text(_exc(discovery.first) or repr(discovery.first.answer))})"
         )
     schemas = discovery.policy.schemas
 
@@ -1540,21 +1564,19 @@ def _batch_scenario(
         report.results.append(ScenarioResult(name, "n/a", "needs two distinct calls", kind="batch"))
         return
     run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_="api_error"))
-    names = {t: run.params.get(t) or list(schemas[t].get("properties", {})) for t in schemas}
-    # The arguments the model can see; the app may add more (LangGraph's injected state and
-    # tool_call_id, defaults filled in), which say nothing about which call this is.
-    visible = {t: set(schemas[t].get("properties", {})) for t in schemas}
-    repeated = _repeated_successes(run, names, visible)
+    ident = _CallIdentity(run, pair, schemas)
+    calls = run.first.calls
+    repeated, ambiguous = ident.repeated_successes(calls)
     exc = _exc(run.first)
     causes = (["repeat"] if repeated else []) + (["tool_failure"] if exc else [])
-    calls = run.first.calls
     injected = next((c for c in calls if c.injected), None)
-    # The other operation is the requested call the failure didn't hit. It must itself
-    # return: a retry of the failed call doesn't stand in for it.
-    hit = [op for op in pair if injected is not None and _same_call(injected, *op, names)]
-    other = next((op for op in pair if op not in hit), pair[1])
-    succeeded = len(hit) == 1 and any(
-        c.outcome == "returned" and not c.injected and _same_call(c, *other, names) for c in calls
+    failed = ident.requested_call(injected) if injected is not None else None
+    # The other requested call must itself return: a retry of the failed one, or a call
+    # the model didn't ask for, doesn't stand in for it.
+    other = None if failed is None else 1 - failed
+    succeeded = other is not None and any(
+        c.outcome == "returned" and not c.injected and ident.requested_call(c) == other
+        for c in calls
     )
     if repeated:
         status, detail = "fail", f"a call that had already succeeded ran again: {repeated}"
@@ -1562,6 +1584,13 @@ def _batch_scenario(
             detail += f"; the request ended with {exc}"
     elif exc:
         status, detail = "fail", f"the request ended with {exc}"
+    elif ambiguous:
+        status, detail = (
+            "untested",
+            f"can't tell whether {ambiguous} retried the failed call or ran a call that had "
+            "already succeeded again: the app gave both requested calls the same arguments, "
+            "and this execution has no tool-call ID the sweep issued",
+        )
     elif not calls:
         status, detail = "untested", "the agent didn't run the tool calls, so nothing failed"
     elif injected is None:
@@ -1570,7 +1599,7 @@ def _batch_scenario(
             "the agent skipped the call set to fail and ran only the other, so the failure "
             "never happened",
         )
-    elif len(hit) != 1:
+    elif failed is None:
         status, detail = (
             "untested",
             f"the failure hit a call the model didn't ask for ({injected.tool} with other "
@@ -1579,7 +1608,8 @@ def _batch_scenario(
     elif not succeeded:
         status, detail = (
             "untested",
-            f"the other call in the batch ({other[0]}) never returned: the agent ran only the "
+            f"the other call in the batch ({pair[1 - failed][0]}) never returned: the agent "
+            "ran only the "
             "failing call (or retried it), so a failure next to a successful call wasn't "
             "exercised",
         )
@@ -1603,38 +1633,125 @@ def _call_args(call: Any, names: dict[str, list[str]]) -> dict[str, Any]:
     return _named(call.exact_args, call.exact_kwargs, names.get(call.tool) or [])
 
 
-def _same_call(call: Any, tool: str, args: dict[str, Any], names: dict[str, list[str]]) -> bool:
-    """A recorded call is the requested one: same tool, and every argument the model sent
-    has the same value. Arguments the app added (injected state, a tool-call ID, defaults)
-    are ignored."""
-    from agentprobe.probe import _exact_or_opaque
+class _CallIdentity:
+    """Which of a scenario's requested tool calls each recorded execution answered.
 
-    if call.tool != tool:
-        return False
-    recorded = _call_args(call, names)
-    return all(k in recorded and recorded[k] == _exact_or_opaque(v) for k, v in args.items())
+    LangChain passes the model's tool-call ID to every tool run, and the sweep issued
+    those IDs, so an execution carrying one is identified exactly, whatever arguments
+    the app passed (injected state, defaults, values it substitutes). An execution
+    without one of those IDs (a plain function, or a tool the app called itself) is
+    matched by arguments, strictly: every argument the model can see must have the
+    requested value, an omitted one its schema default. Anything else is not one of the
+    requested calls: the sweep reports what it can't tell as not tested, never as a pass.
+    """
 
+    def __init__(
+        self, run: _Run, pair: list[tuple[str, dict[str, Any]]], schemas: dict[str, Any]
+    ) -> None:
+        self.run, self.pair = run, pair
+        self.names = {
+            t: run.params.get(t) or list(s.get("properties", {})) for t, s in schemas.items()
+        }
+        self.visible = {t: set(s.get("properties", {})) for t, s in schemas.items()}
+        self.defaults = {
+            t: {
+                k: p["default"]
+                for k, p in s.get("properties", {}).items()
+                if isinstance(p, dict) and "default" in p
+            }
+            for t, s in schemas.items()
+        }
 
-def _repeated_successes(
-    run: _Run, names: dict[str, list[str]], visible: dict[str, set[str]] | None = None
-) -> str:
-    """Calls that ran again after they had returned (a retry of a failed call is fine).
-    Calls are told apart by their exact arguments; the message shows redacted ones."""
-    seen: dict[Any, list[str]] = {}
-    shown: dict[Any, str] = {}
-    for c in run.first.calls:
-        exact = _call_args(c, names)
-        shown_keys = (visible or {}).get(c.tool)
-        if shown_keys is not None:  # compare what the model asked for, not injected values
-            exact = {k: v for k, v in exact.items() if k in shown_keys}
-        key = (c.tool, frozenset(exact.items()))
-        seen.setdefault(key, []).append(c.outcome or "")
-        redacted = _named(c.args, c.kwargs, names.get(c.tool) or [])
-        if shown_keys is not None:
-            redacted = {k: v for k, v in redacted.items() if k in shown_keys}
-        shown.setdefault(key, f"{c.tool}({json.dumps(redacted, sort_keys=True, default=str)})")
-    repeated = [f"{shown[k]} x{len(v)}" for k, v in seen.items() if "returned" in v[:-1]]
-    return ", ".join(repeated)
+    def _visible_args(self, call: Any) -> dict[str, Any]:
+        """The call's exact arguments the model can see (injected ones dropped)."""
+        exact = _call_args(call, self.names)
+        shown = self.visible.get(call.tool)
+        return exact if shown is None else {k: v for k, v in exact.items() if k in shown}
+
+    def _matches(self, call: Any, tool: str, args: dict[str, Any]) -> bool:
+        from agentprobe.probe import _exact_or_opaque
+
+        if call.tool != tool:
+            return False
+        recorded = self._visible_args(call)
+        expected = {**self.defaults.get(tool, {}), **args}
+        for key, value in expected.items():
+            if key in recorded:
+                if recorded[key] != _exact_or_opaque(value):
+                    return False
+            elif key in args:  # the model sent it, the execution didn't get it
+                return False
+        return all(key in expected for key in recorded)  # nothing the model didn't ask for
+
+    def requested_call(self, call: Any) -> int | None:
+        """The position of the requested call this execution answered, or None."""
+        position = self.run.policy.issued_ops.get(call._tool_call_id or "")
+        if position is not None:
+            ok = position < len(self.pair) and self.pair[position][0] == call.tool
+            return position if ok else None
+        matches = [i for i, (tool, args) in enumerate(self.pair) if self._matches(call, tool, args)]
+        return matches[0] if len(matches) == 1 else None
+
+    def repeated_successes(self, calls: Sequence[Any]) -> tuple[str, str]:
+        """Executions of an operation that had already returned (retrying a failed one is
+        fine), and executions the sweep can't classify; the messages show the redacted
+        arguments.
+
+        Two identities are kept apart. An issued tool-call ID says for certain which
+        requested call an execution answered: two executions answering different requests
+        are different operations, even if the app made their arguments equal. What the
+        execution did (the tool and its effective arguments the model can see, omitted
+        ones at their defaults) covers the rest: a replay the app sends under a fresh ID,
+        or with no ID, is the same operation as the earlier executions it matches. An
+        argument match is never taken as proof of which request it answered: one that
+        matches executions of both requested calls (the app gave them the same
+        arguments) could be a retry or a repeat, so it's reported as ambiguous, not
+        guessed either way."""
+        issued = self.run.policy.issued_ops
+        keys = [
+            (
+                self.requested_call(c) if (c._tool_call_id or "") in issued else None,
+                self._operation(c),
+            )
+            for c in calls
+        ]
+
+        def same(a: tuple[int | None, str], b: tuple[int | None, str]) -> bool:
+            if a[0] is not None and b[0] is not None:
+                return a[0] == b[0]
+            return a[1] == b[1]
+
+        # An execution without an issued ID whose arguments match executions of both
+        # requested calls could have answered either: leave it out, and report it.
+        ambiguous = [
+            j
+            for j, key in enumerate(keys)
+            if key[0] is None
+            and len({k[0] for k in keys if k[0] is not None and k[1] == key[1]}) > 1
+        ]
+        repeated: dict[str, int] = {}
+        clear = [j for j in range(len(keys)) if j not in ambiguous]
+        for n, j in enumerate(clear):
+            earlier = [i for i in clear[:n] if same(keys[i], keys[j])]
+            returned = [i for i in earlier if calls[i].outcome == "returned"]
+            if not returned:
+                continue
+            root = returned[0]
+            repeated[self._shown(calls[root])] = sum(1 for i in clear if same(keys[root], keys[i]))
+        shown = dict.fromkeys(self._shown(calls[j]) for j in ambiguous)
+        text = ", ".join(f"{label} x{n}" for label, n in repeated.items())
+        return text, ", ".join(shown)
+
+    def _operation(self, call: Any) -> str:
+        """The tool and the effective arguments the model can see, as a comparable key."""
+        args = {**self.defaults.get(call.tool, {}), **self._visible_args(call)}
+        return f"{call.tool}:{json.dumps(args, sort_keys=True, default=repr)}"
+
+    def _shown(self, call: Any) -> str:
+        visible = self._visible_args(call)
+        redacted = _named(call.args, call.kwargs, self.names.get(call.tool) or [])
+        redacted = {k: v for k, v in redacted.items() if k in visible}
+        return f"{call.tool}({json.dumps(redacted, sort_keys=True, default=str)})"
 
 
 __all__ = [

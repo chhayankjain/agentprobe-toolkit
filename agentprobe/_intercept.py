@@ -529,6 +529,7 @@ def _install() -> None:
     from langchain_core.tools import BaseTool
 
     from agentprobe._scripted_langchain import ScriptedChatModel
+    from agentprobe.probe import _TOOL_CALL_ID
 
     # Check every hook before patching any: a half-installed intercept would let some
     # model requests or tool calls through.
@@ -614,11 +615,20 @@ def _install() -> None:
 
     def run(self: Any, *args: Any, **kwargs: Any) -> Any:
         _instrument(self)  # a tool the scan missed: instrument before it runs
-        return tool_run(self, *args, **kwargs)
+        # Which of the model's tool calls this run answers, for the call record.
+        token = _TOOL_CALL_ID.set(kwargs.get("tool_call_id"))
+        try:
+            return tool_run(self, *args, **kwargs)
+        finally:
+            _TOOL_CALL_ID.reset(token)
 
     async def arun(self: Any, *args: Any, **kwargs: Any) -> Any:
         _instrument(self)
-        return await tool_arun(self, *args, **kwargs)
+        token = _TOOL_CALL_ID.set(kwargs.get("tool_call_id"))
+        try:
+            return await tool_arun(self, *args, **kwargs)
+        finally:
+            _TOOL_CALL_ID.reset(token)
 
     def tool_init(self: Any, *args: Any, **kwargs: Any) -> None:
         tool_init_original(self, *args, **kwargs)

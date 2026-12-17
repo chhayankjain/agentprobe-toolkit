@@ -1,6 +1,7 @@
-"""Batch matching uses the arguments the model sent: a tool that also gets LangGraph's
-injected state and tool-call ID, and fills in defaults, is still matched to the call the
-model asked for (found on an open-source app after 1.9.0)."""
+"""A tool that also gets LangGraph's injected state and tool-call ID, and fills in
+defaults, is still matched to the call the model asked for, and a repeat is still found
+when the app runs it again with a new tool-call ID (found on an open-source app after
+1.9.0)."""
 
 from __future__ import annotations
 
