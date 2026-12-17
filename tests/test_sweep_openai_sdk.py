@@ -217,3 +217,155 @@ def test_the_sdk_call_that_cleans_up_still_reaches_the_sdk(monkeypatch, path):
             )
             asyncio.run(fresh.chat.completions.create(model="m", messages=messages))
     assert not _intercept.installed()
+
+
+def test_a_targeted_sweep_needs_stubs_only_for_the_scenarios_it_runs():
+    REAL_RUNS.clear()
+    # The empty reply needs no tool to run, so unstubbed tools don't block it.
+    report = sweep(hardened_sdk_agent, "Weather in Austin?", include=["empty_reply"])
+    assert report.ok and report.complete, str(report)
+    assert not any("all tool scenarios" in r.name for r in report.results)
+    # Tool faults run on every tool, so a tool without a stub is still a gap.
+    report = sweep(hardened_sdk_agent, "Weather in Austin?", include=["tool_fault"])
+    assert {r.name: r.status for r in report.results}["get_weather: all tool scenarios"] == (
+        "untested"
+    )
+    with pytest.raises(AssertionError):
+        report.assert_ok()
+    assert REAL_RUNS == []
+
+
+def _batch_sdk_agent(run_calls):
+    """Answers every tool call; how the tools are called is up to *run_calls*."""
+
+    def agent(question: str) -> str:
+        messages: list = [{"role": "user", "content": question}]
+        for _ in range(5):
+            reply = (
+                client.chat.completions.create(
+                    model="gpt-4o-mini", messages=messages, tools=SCHEMAS
+                )
+                .choices[0]
+                .message
+            )
+            messages.append(reply)
+            if not reply.tool_calls:
+                return reply.content or ""
+            run_calls(reply.tool_calls)
+            for call in reply.tool_calls:
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": "done"})
+        return "Stopped."
+
+    return agent
+
+
+def _positional_retry(calls):
+    """Each call positionally; a failed one is retried once, then the next call runs."""
+    for call in calls:
+        fn, args = TOOLS[call.function.name], json.loads(call.function.arguments).values()
+        try:
+            fn(*args)
+        except Exception:  # retry once
+            fn(*args)
+
+
+def _keyword_then_positional_repeat(calls):
+    """Each call by keyword (a failure retried once); the last one then runs again
+    positionally: the same operation, called twice after it returned."""
+    for call in calls:
+        fn, args = TOOLS[call.function.name], json.loads(call.function.arguments)
+        try:
+            fn(**args)
+        except Exception:  # retry once
+            fn(**args)
+    fn(*args.values())
+
+
+def test_a_positional_retry_next_to_a_different_call_passes():
+    report = sweep(
+        _batch_sdk_agent(_positional_retry), "Weather?", tools_from=TOOLS_FROM, include=["batch"]
+    )
+    result = {r.name: r for r in report.results}["two tool calls, one fails"]
+    assert result.status == "pass", result
+
+
+def test_the_same_call_by_keyword_then_positionally_is_a_repeat():
+    report = sweep(
+        _batch_sdk_agent(_keyword_then_positional_repeat),
+        "Weather?",
+        tools_from=TOOLS_FROM,
+        include=["batch"],
+    )
+    result = {r.name: r for r in report.results}["two tool calls, one fails"]
+    assert result.status == "fail" and "ran again" in result.detail, result
+
+
+def notify(order: str, email: str) -> str:
+    REAL_RUNS.append(order)
+    return "sent"
+
+
+NOTIFY_TOOLS = {"notify": notify}
+NOTIFY_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "notify",
+            "description": "Email the customer about an order.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "order": {"type": "string"},
+                    "email": {"type": "string", "format": "email"},
+                },
+                "required": ["order", "email"],
+            },
+        },
+    }
+]
+
+
+def _notify_agent(repeat: bool):
+    """Retries a failed notify once; with *repeat*, sends the last one again."""
+
+    def agent(question: str) -> str:
+        messages: list = [{"role": "user", "content": question}]
+        for _ in range(5):
+            reply = (
+                client.chat.completions.create(
+                    model="gpt-4o-mini", messages=messages, tools=NOTIFY_SCHEMAS
+                )
+                .choices[0]
+                .message
+            )
+            messages.append(reply)
+            if not reply.tool_calls:
+                return reply.content or ""
+            for call in reply.tool_calls:
+                args = json.loads(call.function.arguments)
+                try:
+                    out = NOTIFY_TOOLS["notify"](**args)
+                except Exception:  # retry once
+                    out = NOTIFY_TOOLS["notify"](**args)
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
+            if repeat:
+                NOTIFY_TOOLS["notify"](**args)
+        return "Stopped."
+
+    return agent
+
+
+@pytest.mark.parametrize(("repeat", "status"), [(False, "pass"), (True, "fail")])
+def test_batch_matching_sees_through_redaction_without_revealing_it(repeat, status):
+    REAL_RUNS.clear()
+    report = sweep(
+        _notify_agent(repeat),
+        "Tell the customer",
+        tools_from=[f"{__name__}:NOTIFY_TOOLS"],
+        include=["batch"],
+    )
+    result = {r.name: r for r in report.results}["two tool calls, one fails"]
+    assert result.status == status, result
+    shown = str(report) + report.table() + result.detail
+    assert "test@example.com" not in shown  # the email the sweep sent stays redacted
+    assert REAL_RUNS == []

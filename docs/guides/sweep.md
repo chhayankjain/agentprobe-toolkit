@@ -84,8 +84,28 @@ sweep(chat, "Reply to this email").assert_ok(waive=["Done"])  # Done ends the tu
 ```
 
 `waive` takes tool names, scenario names or scenario kinds; `allow_no_tools=True` accepts an agent
-without tools. Scenarios that don't apply at all (no tool takes arguments, say) are *not
-applicable* and never block.
+without tools. In a full sweep, scenarios that don't apply to your agent (no tool takes
+arguments, say) are *not applicable* and don't block. In a targeted sweep (below), a scenario you
+asked for that doesn't apply is a coverage gap and fails `assert_ok()` unless waived.
+
+## Keep a finding as a regression test
+
+*Unreleased.* Once a sweep has found a problem and you've fixed it, keep that scenario running in CI with
+`include`. Only the scenario kinds you name run, and failures still fail:
+
+```py
+def test_a_looping_model_is_stopped():
+    sweep(chat, "Where is order 42?", include=["stuck"]).assert_ok()
+```
+
+The kinds are `normal_call`, `tool_fault`, `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
+`stuck` and `empty_reply` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply baseline always
+runs. A targeted sweep is strict about what you asked for: a requested kind that can't be
+exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
+Tools need stubs only for the kinds you request: `empty_reply` or `unknown_tool` alone runs no
+tool, so tools without a stub don't block it, while `normal_call`, `tool_fault` and `tool_empty`
+still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
+the agent runs.
 
 **The sweep stops** instead of carrying on when continuing could be unsafe or meaningless:
 
