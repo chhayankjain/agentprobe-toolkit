@@ -48,6 +48,8 @@ markdown_extensions:
   - md_in_html
   - pymdownx.details
   - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
   - pymdownx.highlight
   - tables
   - toc:
@@ -67,6 +69,7 @@ nav:
       - Use AgentProbe with an existing app: guides/existing-app.md
       - Sweep an agent for failures (experimental): guides/sweep.md
       - Run fault tests in CI: guides/ci.md
+      - Add AgentProbe to an existing project: guides/adopt.md
   - Reference:
       - Scenarios: reference/scenarios.md
       - Assertions and results: reference/assertions.md

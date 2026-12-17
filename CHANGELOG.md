@@ -8,6 +8,9 @@
 ### Added
 - A nightly compatibility run tests AgentProbe (tests and examples, except `slow` and `integration`) against the newest LangChain, LangGraph and provider SDK releases on Python 3.11 and 3.14, and against the oldest supported framework versions (`.github/compat/minimum.txt`) on Python 3.11, and opens an issue when a scheduled run fails. Documented under "Framework versions" in the compatibility reference.
 
+### Documentation
+- New guide, "Add AgentProbe to an existing project": what the sweep installs (one package for a project already on LangChain), what it touches (no provider calls, no real tools, nothing left patched), how it's kept compatible with new LangChain releases, how to verify the package, how to read a failure, and a GitHub Actions job for the sweep tests.
+
 ### Experimental
 - `sweep(..., over_budget="fail")` makes going over `max_model_calls` in the stuck-model scenario a failure instead of a warning, so a test can hold an app to its own model-call limit. Scenario results keep the agent's `answer` (never printed in the report), and `report.result("stuck")` returns one scenario's result by name or by kind, so one sweep test can check the limit and what the user was told: `assert "limit" in report.result("stuck").answer.lower()`. Checked on an open-source app: one targeted sweep test fails on the original code (still calling tools after 60 model calls) and passes on the fix at exactly 25 calls with a limit reply.
 - The sweep's stuck-model and empty-reply scenarios no longer pass when the model was never asked during the turn (for example, an app answering from a cache): they're reported as not tested, so `assert_ok()` fails instead of passing on a scenario that didn't run.

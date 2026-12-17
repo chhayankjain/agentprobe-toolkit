@@ -6,6 +6,8 @@ description: Run LLM agent fault tests in GitHub Actions or any CI. AgentProbe t
 
 Fault tests are ordinary pytest tests, so any CI runs them. With plain-Python or scripted agents they need no model and no API key.
 
+Adding the failure sweep to a project you maintain? [Add AgentProbe to an existing project](adopt.md) covers what it installs, what it touches and a ready-to-copy job.
+
 ## GitHub Actions
 
 Copy this to `.github/workflows/agent-fault-tests.yml`:
