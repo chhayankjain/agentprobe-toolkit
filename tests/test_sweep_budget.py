@@ -90,3 +90,17 @@ def test_a_bad_over_budget_raises_before_the_agent_runs():
     with pytest.raises(ProbeError, match='over_budget is "warn" or "fail"'):
         sweep(agent, "hi", over_budget="error")
     assert calls == []
+
+
+def test_a_follow_up_turn_does_not_replace_the_scenario_answer():
+    """With a session, the sweep asks a follow-up question after each scenario; the
+    stored answer stays the scenario's own."""
+    agent = limited_agent(25)
+
+    def chat(question: str, session_id: str) -> str:
+        return agent(question)
+
+    report = sweep(chat, "Where is order 42?", include=["stuck"])
+    stuck = report.result("stuck")
+    assert stuck.followup is None  # the follow-up was asked and answered
+    assert stuck.answer == LIMIT_REPLY

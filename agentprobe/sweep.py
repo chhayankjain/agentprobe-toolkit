@@ -152,8 +152,10 @@ class ScenarioResult:
     error: str | None = None  # the exception that ended the request, if one did
     followup: str | None = None  # what went wrong with the next question, if anything
     causes: list[str] = field(default_factory=list)  # keys of CAUSES
-    #: What the agent returned for the scenario's own question, for your own assertions
-    #: (``report.result("stuck").answer``). Never printed in the report.
+    #: What the agent returned for the scenario's own question (not the follow-up's), for
+    #: your own assertions (``report.result("stuck").answer``). It's the app's raw output,
+    #: unredacted: never printed in the report or repr, but ``dataclasses.asdict()`` on a
+    #: result or report includes it, so don't log or upload that.
     answer: Any = field(default=None, repr=False)
 
 

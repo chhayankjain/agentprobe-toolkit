@@ -121,7 +121,9 @@ def test_a_looping_model_is_stopped_at_the_limit():
     assert "limit" in stuck.answer.lower()
 ```
 
-Answers are kept for your assertions only; the report never prints them.
+Answers are kept for your assertions only. They're the app's raw output, unredacted: the report
+and `repr()` never print them, but `dataclasses.asdict()` on a result or report includes them, so
+don't log or upload that output.
 
 **The sweep stops** instead of carrying on when continuing could be unsafe or meaningless:
 
