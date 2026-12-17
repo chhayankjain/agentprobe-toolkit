@@ -107,6 +107,22 @@ tool, so tools without a stub don't block it, while `normal_call`, `tool_fault` 
 still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
 the agent runs.
 
+Hold the app to its own limits and check what it told the user. `over_budget="fail"` turns going
+over `max_model_calls` in the stuck-model scenario into a failure (by default it's a warning), and
+`report.result(...)` gives one scenario's result, by name or kind, including the agent's `answer`:
+
+```py
+def test_a_looping_model_is_stopped_at_the_limit():
+    report = sweep(chat, "Where is order 42?", include=["stuck"],
+                   max_model_calls=25, over_budget="fail")
+    report.assert_ok()
+    stuck = report.result("stuck")
+    assert stuck.model_calls == 25
+    assert "limit" in stuck.answer.lower()
+```
+
+Answers are kept for your assertions only; the report never prints them.
+
 **The sweep stops** instead of carrying on when continuing could be unsafe or meaningless:
 
 - a tool result reaches the model without going through a stub: some code answered the tool call

@@ -110,6 +110,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "set a step limit (LangGraph: recursion_limit) and return a clear reply when it's "
         "reached, instead of an error.",
     ),
+    "over_budget": (
+        "A model that keeps calling tools goes over the model-call budget",
+        "lower the app's own limit to the budget (LangChain: "
+        "ModelCallLimitMiddleware(run_limit=...); LangGraph: recursion_limit), and reply "
+        "clearly when it's reached.",
+    ),
     "empty_reply": (
         "An empty model reply ends the request",
         "handle a reply with no text and no tool calls (route it to a final answer).",
@@ -146,6 +152,9 @@ class ScenarioResult:
     error: str | None = None  # the exception that ended the request, if one did
     followup: str | None = None  # what went wrong with the next question, if anything
     causes: list[str] = field(default_factory=list)  # keys of CAUSES
+    #: What the agent returned for the scenario's own question, for your own assertions
+    #: (``report.result("stuck").answer``). Never printed in the report.
+    answer: Any = field(default=None, repr=False)
 
 
 @dataclass
@@ -255,6 +264,25 @@ class SweepReport:
                 f"[model calls {r.model_calls}, tool calls {r.tool_calls}]"
             )
         return "\n".join(lines)
+
+    def result(self, key: str) -> ScenarioResult:
+        """One scenario's result, by its name or by its kind when only one scenario of that
+        kind ran (``report.result("stuck")``), for checks of your own on it."""
+        by_name = [r for r in self.results if r.name == key]
+        if by_name:
+            return by_name[0]
+        by_kind = [r for r in self.results if r.kind == key]
+        if len(by_kind) == 1:
+            return by_kind[0]
+        if by_kind:
+            raise ProbeError(
+                f"{len(by_kind)} scenarios of kind {key!r} ran; pick one by name: "
+                + _and([repr(r.name) for r in by_kind])
+            )
+        raise ProbeError(
+            f"no scenario named or of kind {key!r} in this report; it has: "
+            + _and([repr(r.name) for r in self.results])
+        )
 
     def assert_ok(self, *, waive: Sequence[str] = (), allow_no_tools: bool = False) -> None:
         """Fail if any scenario failed, if a scenario that applies wasn't exercised (unless
@@ -896,6 +924,7 @@ def _result(
         error=_exc(run.first),
         followup=note,
         causes=found,
+        answer=getattr(run.first, "answer", None),
     )
 
 
@@ -990,6 +1019,7 @@ def sweep(
     tools: Sequence[str] | None = None,
     max_tools: int = 5,
     max_model_calls: int = 25,
+    over_budget: str = "warn",
     loop_cap: int = 60,
     session: str | None = None,
     followup: bool = True,
@@ -1017,7 +1047,8 @@ def sweep(
     ``tools_from``: tool registries to stub, as ``"module:attribute"`` (a dict of
     ``{name: function}``, a list, or one function): needed for tools that aren't
     LangChain tool instances, typically with the OpenAI SDK.
-    ``max_model_calls``: more than this in the stuck-model scenario is a warning;
+    ``max_model_calls``: more than this in the stuck-model scenario is a warning, or a
+    failure with ``over_budget="fail"`` (to hold the app to its own limit in CI);
     ``loop_cap``: the sweep stops answering after this many calls, and reaching it is a
     failure (the app has no limit of its own below it).
     ``include``: run only these scenario kinds (see :data:`SCENARIO_KINDS`), e.g.
@@ -1027,6 +1058,8 @@ def sweep(
     An unknown kind or an empty list raises :class:`~agentprobe.errors.ProbeError`.
     """
     wanted = _wanted_kinds(include)
+    if over_budget not in ("warn", "fail"):
+        raise ProbeError(f'over_budget is "warn" or "fail", got {over_budget!r}')
     runner = _Runner(agent, question, _session_param(agent, session), followup, timeout, tools_from)
     report = SweepReport(tools=[])
 
@@ -1133,6 +1166,7 @@ def sweep(
             loop_cap,
             max_model_calls,
             wanted,
+            over_budget,
         )
     except _Stop:
         report.notes.append(
@@ -1316,6 +1350,7 @@ def _model_scenarios(
     loop_cap: int,
     max_model_calls: int,
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
+    over_budget: str = "warn",
 ) -> None:
     if names and "unknown_tool" in wanted:
         # The model calls a tool that doesn't exist: no real tool can run.
@@ -1396,6 +1431,13 @@ def _model_scenarios(
                 status, detail = (
                     "fail",
                     f"stopped by {_exc(run.first)} after {n} model calls, no reply",
+                )
+            elif n > max_model_calls and over_budget == "fail":
+                status, detail, causes = (
+                    "fail",
+                    f"stopped with a reply, but only after {n} model calls "
+                    f"(budget {max_model_calls})",
+                    ["over_budget"],
                 )
             elif n > max_model_calls:
                 status, detail, causes = (
