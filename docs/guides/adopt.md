@@ -41,20 +41,20 @@ Add it to your dev or test dependencies only; your application never imports it:
 === "Poetry"
 
     ```bash
-    poetry add --group dev "agentprobe-toolkit[langchain]>=1.8.0"
+    poetry add --group dev "agentprobe-toolkit[langchain]>=1.9.0"
     ```
 
 === "uv"
 
     ```bash
-    uv add --dev "agentprobe-toolkit[langchain]>=1.8.0"
+    uv add --dev "agentprobe-toolkit[langchain]>=1.9.0"
     ```
 
 === "pip"
 
     ```text
     # requirements-dev.txt
-    agentprobe-toolkit[langchain]>=1.8.0
+    agentprobe-toolkit[langchain]>=1.9.0
     ```
 
 ## What the tests touch
@@ -69,7 +69,7 @@ Add it to your dev or test dependencies only; your application never imports it:
   calls are refused.
 - **Compatibility checks.** Before activating interception, AgentProbe checks the framework hooks
   it needs and reports a missing one with an actionable error, without patching anything.
-  *(Unreleased.)*
+  *(Since 1.9.)*
 
 See [Sweep an agent for failures](sweep.md#what-isnt-covered) for the supported integrations and
 where interception stops.
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install -e . "agentprobe-toolkit[langchain]>=1.8.0" pytest
+      - run: pip install -e . "agentprobe-toolkit[langchain]>=1.9.0" pytest
       - run: pytest tests/agent_failures -v
         env:
           OPENAI_API_KEY: sk-dummy # never used: the model is intercepted

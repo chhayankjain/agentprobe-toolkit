@@ -26,7 +26,7 @@ langgraph 1.2. Every night, CI runs the test suite and the examples (all but the
 
 AgentProbe hooks into LangChain's chat-model and tool internals, so this is where a framework
 release that changes them is caught first. Each run's summary lists the versions it tested, and a
-failure opens an issue titled "Nightly compatibility check failed". *Unreleased.*
+failure opens an issue titled "Nightly compatibility check failed". *Since 1.9.*
 
 ## Tools: `p.wrap()`
 

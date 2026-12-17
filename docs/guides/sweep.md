@@ -90,7 +90,7 @@ asked for that doesn't apply is a coverage gap and fails `assert_ok()` unless wa
 
 ## Keep a finding as a regression test
 
-*Unreleased.* Once a sweep has found a problem and you've fixed it, keep that scenario running in CI with
+*Since 1.9.* Once a sweep has found a problem and you've fixed it, keep that scenario running in CI with
 `include`. Only the scenario kinds you name run, and failures still fail:
 
 ```py

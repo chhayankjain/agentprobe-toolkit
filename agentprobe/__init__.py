@@ -21,7 +21,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 #: Names loaded on first use, so ``import agentprobe`` stays dependency-free and
 #: cheap (the pytest plugin imports this package in every pytest session).

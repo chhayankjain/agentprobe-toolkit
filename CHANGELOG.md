@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-17
+
 ### Changed
 - The `[langchain]` extra now declares the oldest versions that actually install together, and they're tested nightly: langchain-core 1.4.0, langchain 1.2.11 and langgraph 1.2.0. The previous floors (langchain-core and langchain 1.0.0) couldn't be resolved with langgraph 1.2, which the extra needs: langgraph 1.2.0 requires langchain-core 1.4.0, and no langchain release before 1.2.11 allows langgraph 1.2 or later (checked against every release on PyPI). No install that worked before is affected.
 

@@ -53,17 +53,18 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.7.0 (2026-11-30) | pytest plugin (`probe` fixture, marker, JSON report); reports redact secrets by default; each result holds only its own run's calls; bounded reports; API stability policy; governance and support docs; one base exception class; release provenance; CI on macOS with a coverage floor | #69, #102, #86, #87 |
 | 1.7.1 (2026-12-01) | Security fix: report redaction could leave a credential visible after a scheme word (`secret: Basic …`) for sensitive keys other than `Authorization` | |
 | 1.8.0 (2026-12-16) | Offline OpenAI and Anthropic rate-limit and timeout faults at the model call, checked against the real SDKs; experimental `sweep()` and `Probe.intercept()` to find failures without writing scenarios; wrapped LangChain tools intercept direct `func`/`coroutine` calls; two tools under one name are rejected; GenAI tool attributes on spans; fixes for ways a test could pass without testing anything | #106, #171, #182, #153, #177, #160, #174 |
+| 1.9.0 (2026-12-17) | Keep sweep findings as regression tests: targeted sweeps (`include=`), model-call budgets that fail (`over_budget="fail"`) and the agent's answer for your own checks (`report.result()`); no sweep pass for a scenario that never ran (cached or routed replies, unverified recovery, batch evidence tied to the requested calls); `intercept()` checks every framework hook before patching; a nightly compatibility run against the newest and oldest supported LangChain, LangGraph and provider SDK releases; the `[langchain]` extra declares floors that install; an adoption guide for maintainers | #192, #193, #194, #195, #196 |
 
 ## Now: real agents, real friction
 
-Now: AgentProbe on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental in 1.8), the gate's proof that a scenario ran, and call budgets are where AgentProbe adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
+Now: AgentProbe on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental since 1.8; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
 
 ## Planned: silent failures and the MCP fault proxy
 
 Plan, with diagrams and design constraints: [design/1.8-1.9-silent-failures-and-mcp-proxy.md](design/1.8-1.9-silent-failures-and-mcp-proxy.md).
 
 1. **Silent failures**, planned for 1.8 and not in it: data faults on the real tool output (#75, #76), observable recovery checks (#77) and `assert_answer_empty()` (#154). 1.8 shipped provider faults and the sweep instead; these moved to the backlog below, to be ordered by what design partners and sweep users run into.
-2. **1.9.0:** an MCP fault proxy and `agentprobe check` (#80, #74), started once there is a real request for it.
+2. **A later release:** an MCP fault proxy and `agentprobe check` (#80, #74), started once there is a real request for it. 1.9 went to keeping sweep findings as regression tests instead.
 
 ## Next: chosen by design partners
 
