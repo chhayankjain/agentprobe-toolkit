@@ -47,6 +47,7 @@ import contextlib
 import contextvars
 import gc
 import importlib
+import importlib.metadata
 import json
 import threading
 import time
@@ -202,13 +203,69 @@ def _chunk(message: Any) -> Any:
     return AIMessageChunk(content=message.content, tool_call_chunks=chunks)
 
 
+def _version(package: str) -> str:
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:  # pragma: no cover - vendored copies
+        return "unknown"
+
+
+def _missing_hooks(package: str, hooks: list[tuple[Any, tuple[str, ...]]]) -> ProbeError | None:
+    """An error naming what's gone, if any hook AgentProbe patches is missing: patching
+    half of them would let some requests or tool calls through unintercepted."""
+    missing = [
+        f"{cls.__name__}.{attr}"
+        for cls, attrs in hooks
+        for attr in attrs
+        if not callable(getattr(cls, attr, None))
+    ]
+    if not missing:
+        return None
+    return ProbeError(
+        f"intercept() can't run with {package} {_version(package)}: "
+        f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing or not "
+        "callable. AgentProbe "
+        f"hooks these {package} internals, and this release changed them, so nothing was "
+        f"patched and no request was sent. Use a {package} version AgentProbe is tested "
+        "against (see the compatibility reference), or upgrade agentprobe-toolkit."
+    )
+
+
 def _openai_classes() -> tuple[Any, Any] | None:
-    """``Completions`` and ``AsyncCompletions`` from openai>=1, or None."""
+    """``Completions`` and ``AsyncCompletions`` from openai>=1, or None when openai>=1 isn't
+    installed. Raises ProbeError if it is installed but those classes changed: its requests
+    would otherwise reach the network unintercepted."""
+    try:
+        import openai
+    except ImportError:
+        return None
+    version = _version("openai")
+    if version == "unknown":
+        version = str(getattr(openai, "__version__", ""))
+    major = version.split(".")[0]
+    if not major.isdigit():
+        raise ProbeError(
+            f"intercept() can't tell which openai SDK is installed (version {version!r}), so "
+            "it can't tell whether its requests would be intercepted. Nothing was patched and "
+            "no request was sent. Install openai from PyPI, or uninstall it if the agent "
+            "doesn't use it."
+        )
+    if int(major) < 1:
+        return None  # the legacy 0.x client: not intercepted (the AutoGen extra uses it)
     try:
         module = importlib.import_module("openai.resources.chat.completions")
-        return module.Completions, module.AsyncCompletions
+        classes = (module.Completions, module.AsyncCompletions)
     except (ImportError, AttributeError):
-        return None
+        raise ProbeError(
+            f"intercept() can't run with openai {_version('openai')}: "
+            "openai.resources.chat.completions.Completions moved, so OpenAI SDK requests "
+            "couldn't be intercepted. Nothing was patched and no request was sent. Use an "
+            "openai version AgentProbe is tested against, or upgrade agentprobe-toolkit."
+        ) from None
+    error = _missing_hooks("openai", [(cls, ("create",)) for cls in classes])
+    if error is not None:
+        raise error
+    return classes
 
 
 def _given(value: Any) -> bool:
@@ -453,6 +510,22 @@ def _install() -> None:
 
     from agentprobe._scripted_langchain import ScriptedChatModel
 
+    # Check every hook before patching any: a half-installed intercept would let some
+    # model requests or tool calls through.
+    error = _missing_hooks(
+        "langchain-core",
+        [
+            (
+                BaseChatModel,
+                ("_generate_with_cache", "_agenerate_with_cache", "stream", "astream"),
+            ),
+            (BaseTool, ("run", "arun")),
+        ],
+    )
+    if error is not None:
+        raise error
+    sdk = _openai_classes()
+
     # What each wrapper delegates to, captured now, in the wrappers' closures: cleanup can
     # run in the middle of a call (the call that finds the last piece of work finished),
     # and that call must still reach the original.
@@ -585,11 +658,12 @@ def _install() -> None:
         (concurrent.futures.ThreadPoolExecutor, "submit"): submit,
     }
 
-    sdk = _openai_classes()
     if sdk is not None:
         sync_cls, async_cls = sdk
         sdk_create, sdk_acreate = sync_cls.create, async_cls.create
-        sdk_parse, sdk_aparse = sync_cls.parse, async_cls.parse
+        # parse() arrived later in openai 1.x; patched where it exists.
+        sdk_parse: Any = getattr(sync_cls, "parse", None)
+        sdk_aparse: Any = getattr(async_cls, "parse", None)
 
         def sdk_call(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
             action, scope = _decide()
@@ -619,14 +693,13 @@ def _install() -> None:
                 return result
             return await sdk_aparse(self, *args, **kwargs)
 
-        patched.update(
-            {
-                (sync_cls, "create"): oa_create,
-                (async_cls, "create"): oa_acreate,
-                (sync_cls, "parse"): oa_parse,
-                (async_cls, "parse"): oa_aparse,
-            }
-        )
+        patched.update({(sync_cls, "create"): oa_create, (async_cls, "create"): oa_acreate})
+        # Each parse() is patched on its own: one present without the other must not be
+        # left unintercepted.
+        if callable(sdk_parse):
+            patched[(sync_cls, "parse")] = oa_parse
+        if callable(sdk_aparse):
+            patched[(async_cls, "parse")] = oa_aparse
 
     for (cls, attr), fn in patched.items():
         # (had it in its own __dict__, the raw entry to put back)
