@@ -13,14 +13,16 @@ unexercised fail the gate.
 
 ## Framework versions
 
-The `[langchain]` extra supports langchain-core 1.4.0, langchain 1.3.0 and langgraph 1.2.0 or
-later. Those are the oldest versions that install together: langchain 1.3.0 is the first release
-that allows langgraph 1.2, which the extra needs. Every night, CI runs the full test suite twice:
+The `[langchain]` extra supports langchain-core 1.4.0, langchain 1.2.11 and langgraph 1.2.0 or
+later. Those are the oldest versions that install together: langgraph 1.2.0, which the extra
+needs, requires langchain-core 1.4.0, and langchain 1.2.11 is the first release that allows
+langgraph 1.2. Every night, CI runs the test suite and the examples (all but the tests marked
+`slow` or `integration`) in three configurations:
 
-- against the **newest** LangChain, LangGraph, OpenAI, Anthropic and pydantic-ai releases, on the
-  oldest and newest supported Python;
-- against the **oldest** supported framework versions, exactly as pinned in
-  `.github/compat/minimum.txt`.
+- the **newest** LangChain, LangGraph, OpenAI, Anthropic and pydantic-ai releases, on Python 3.11
+  and on Python 3.14 (the OpenAI, Anthropic and pydantic-ai client tests must run, not skip);
+- the **oldest** supported framework versions, exactly as pinned in
+  `.github/compat/minimum.txt`, on Python 3.11 (without the provider SDKs, whose tests skip).
 
 AgentProbe hooks into LangChain's chat-model and tool internals, so this is where a framework
 release that changes them is caught first. Each run's summary lists the versions it tested, and a

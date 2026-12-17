@@ -10,6 +10,12 @@ on:
   schedule:
     - cron: "0 7 * * *" # daily, 07:00 UTC
   workflow_dispatch:
+  # A change to this workflow or to the declared versions is checked before it merges.
+  pull_request:
+    paths:
+      - .github/workflows/compat.yml
+      - .github/compat/**
+      - pyproject.toml
 
 permissions:
   contents: read

@@ -3,10 +3,10 @@
 ## [Unreleased]
 
 ### Changed
-- The `[langchain]` extra now declares the oldest versions that actually install together: langchain-core 1.4.0, langchain 1.3.0 and langgraph 1.2.0. The previous floors (langchain-core and langchain 1.0.0) couldn't be resolved: langchain releases before 1.3.0 require langgraph below 1.2, which the extra needs. No working install is affected.
+- The `[langchain]` extra now declares the oldest versions that actually install together, and they're tested nightly: langchain-core 1.4.0, langchain 1.2.11 and langgraph 1.2.0. The previous floors (langchain-core and langchain 1.0.0) couldn't be resolved with langgraph 1.2, which the extra needs: langgraph 1.2.0 requires langchain-core 1.4.0, and no langchain release before 1.2.11 allows langgraph 1.2 or later (checked against every release on PyPI). No install that worked before is affected.
 
 ### Added
-- A nightly compatibility run tests AgentProbe against the newest LangChain, LangGraph and provider SDK releases and against the oldest supported versions (`.github/compat/minimum.txt`), and opens an issue when either fails. Documented under "Framework versions" in the compatibility reference.
+- A nightly compatibility run tests AgentProbe (tests and examples, except `slow` and `integration`) against the newest LangChain, LangGraph and provider SDK releases on Python 3.11 and 3.14, and against the oldest supported framework versions (`.github/compat/minimum.txt`) on Python 3.11, and opens an issue when a scheduled run fails. Documented under "Framework versions" in the compatibility reference.
 
 ### Experimental
 - The sweep's stuck-model and empty-reply scenarios no longer pass when the model was never asked during the turn (for example, an app answering from a cache): they're reported as not tested, so `assert_ok()` fails instead of passing on a scenario that didn't run.
