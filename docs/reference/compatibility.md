@@ -39,7 +39,7 @@ failure opens an issue titled "Nightly compatibility check failed". *Since 1.9.*
 | A list, tuple or `{name: tool}` dict of the above | Yes | Same container type back. Each name must belong to one tool per probe: two different tools with the same name (from one factory, or lambdas) raise `ProbeError`, *since 1.8* (#177). Name functions with a dict; a LangChain tool keeps its own name even under a dict key, so rename a copy first: `tool.model_copy(update={"name": ...})` |
 | Tools the agent imports at module level | Not directly | The agent has to receive its tools, or the test swaps them in itself. See the [case study](../case-studies/agents-from-scratch.md) |
 | An already-compiled LangGraph graph | Not yet | Build the graph from the wrapped tools ([#64](https://github.com/chhayankjain/agentprobe-toolkit/issues/64)) |
-| MCP tools | Not yet | An MCP fault proxy is planned for 1.9, on demand ([#80](https://github.com/chhayankjain/agentprobe-toolkit/issues/80)) |
+| MCP tools | Not yet | An MCP fault proxy is planned for a later release, on demand ([#80](https://github.com/chhayankjain/agentprobe-toolkit/issues/80)) |
 | HTTP calls inside a tool | Indirectly | AgentProbe fails or replaces the whole tool call, not individual requests |
 
 ## Running the agent: `p.run()` / `p.arun()`

@@ -4,14 +4,20 @@
 
 ## [1.9.0] - 2026-12-17
 
+> **Note:** sweep results now keep the agent's answer (`ScenarioResult.answer`) for your own assertions. It's the app's raw output, unredacted. The report and `repr()` never print it, but `dataclasses.asdict()` on a result or report includes it, so don't log or upload that output.
+
 ### Changed
 - The `[langchain]` extra now declares the oldest versions that actually install together, and they're tested nightly: langchain-core 1.4.0, langchain 1.2.11 and langgraph 1.2.0. The previous floors (langchain-core and langchain 1.0.0) couldn't be resolved with langgraph 1.2, which the extra needs: langgraph 1.2.0 requires langchain-core 1.4.0, and no langchain release before 1.2.11 allows langgraph 1.2 or later (checked against every release on PyPI). No install that worked before is affected.
 
 ### Added
 - A nightly compatibility run tests AgentProbe (tests and examples, except `slow` and `integration`) against the newest LangChain, LangGraph and provider SDK releases on Python 3.11 and 3.14, and against the oldest supported framework versions (`.github/compat/minimum.txt`) on Python 3.11, and opens an issue when a scheduled run fails. Documented under "Framework versions" in the compatibility reference.
+- A validator for the research experiments' output files: one JSON schema for trial records, batch metadata and summaries, and `research/experiments/output_schema.py` to check a batch directory (#178, thanks @IzonIcy).
+
+### Fixed
+- Strict mypy is clean in the AutoGen adapter with openai 1.x or later installed: the legacy openai names are loaded through `importlib` (#191, thanks @Kadafimuamar).
 
 ### Documentation
-- New guide, "Add AgentProbe to an existing project": what the sweep installs (one package for a project already on LangChain), what it touches (no provider calls, no real tools, nothing left patched), how it's kept compatible with new LangChain releases, how to verify the package, how to read a failure, and a GitHub Actions job for the sweep tests.
+- New guide, "Add AgentProbe to an existing project": what the sweep installs (one package for a project already on LangChain), what it touches (supported model calls intercepted, the tools the sweep can see stubbed, hooks restored when the intercepted work finishes), how it's kept compatible with new LangChain releases, how to verify the package, how to read a failure, and a GitHub Actions job for the sweep tests.
 
 ### Experimental
 - `intercept()` (and so the sweep) checks every LangChain and OpenAI SDK internal it hooks before patching any, and raises `ProbeError` naming what's missing and the installed version if a release changed them: nothing is patched and no request is sent. Before, a missing LangChain hook raised a bare `AttributeError`, and if the OpenAI SDK's completions module moved, SDK requests weren't intercepted at all. OpenAI SDKs without `parse()` (older 1.x) now work: `create()` is intercepted, and the sync and async `parse()` are each patched where they exist. An installed openai SDK whose version can't be identified is refused rather than silently left unintercepted, and a hook that exists but isn't callable counts as missing.
@@ -323,7 +329,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.8.0...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.0...main
+[1.9.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.6.1...v1.7.0
