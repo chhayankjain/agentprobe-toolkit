@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-18
+
+> **Note:** upgrade if you run `sweep()` in CI. Sweep output (the report, `table()`, each result's `detail`, `error` and `followup`, and the `AssertionError` from `assert_ok()`) could print secrets from your app's exception messages and replies; it's now redacted like reports. Also new: a scenario that ends with an empty reply fails, so a sweep that passed on 1.9.0 can fail now, and the sweep streams its scripted replies as tokens, so streaming routes are tested as they run.
+
 ### Added
 - Python 3.15 support: tested in CI on every pull request and in the nightly run against the newest framework releases, and listed in the package's classifiers.
 
@@ -341,7 +345,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.0...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.1...main
+[1.9.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.7.0...v1.7.1

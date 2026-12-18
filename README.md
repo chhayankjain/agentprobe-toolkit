@@ -37,7 +37,7 @@ Tools fail in production: they time out, hit rate limits and return bad data. Ag
 ## Installation
 
 ```bash
-pip install "agentprobe-toolkit>=1.9.0" pytest
+pip install "agentprobe-toolkit>=1.9.1" pytest
 ```
 
 The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+.
@@ -155,7 +155,7 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
    Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 ```
 
-The sweep intercepts the LangChain chat models in the process and answers their requests itself, so a supported app runs without calling a provider; some provider classes still want a dummy key at construction. A scenario it couldn't exercise is reported as *not tested* rather than passed. Install with `pip install "agentprobe-toolkit[langchain]>=1.9.0"`. What it covers and its limits: [Sweep an agent for failures](https://agentprobe-toolkit.pages.dev/guides/sweep/).
+The sweep intercepts the LangChain chat models in the process and answers their requests itself, so a supported app runs without calling a provider; some provider classes still want a dummy key at construction. A scenario it couldn't exercise is reported as *not tested* rather than passed. Install with `pip install "agentprobe-toolkit[langchain]>=1.9.1"`. What it covers and its limits: [Sweep an agent for failures](https://agentprobe-toolkit.pages.dev/guides/sweep/).
 
 **Keep what it finds fixed** *(new in 1.9)*: once you've fixed a finding, run just that scenario on every pull request, hold the app to its own model-call limit and check what the user was told:
 
