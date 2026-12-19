@@ -38,7 +38,7 @@ We also watch issues and PRs from people outside the maintainers as an **engagem
 
 Scenario and evidence contract → minimal pytest workflow → design-partner usage → fix observed friction → richer reporting and silent-failure scenarios → one additional integration.
 
-External usage decides what comes next. Releases go out when a meaningful set of changes is ready, not on a timer; security fixes go out as soon as they're ready.
+External usage decides what comes next. Releases go out when a meaningful set of changes is ready, not on a timer, and at most one planned minor release a month ([release cadence](RELEASE.md#cadence)). Patch releases fix confirmed bugs only; security fixes go out as soon as they're ready.
 
 ## Shipped
 
@@ -59,6 +59,18 @@ Details are in the [changelog](CHANGELOG.md).
 ## Now: real agents, real friction
 
 Now: AgentProbe on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental since 1.8; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
+
+## Planned: 1.10, delivery checks (January or later)
+
+Plan: [design/1.10-delivery-checks-and-mutations.md](design/1.10-delivery-checks-and-mutations.md). Checking what actually reached the model, call by call, is the focus.
+
+| | Issue |
+|---|---|
+| Scripted tool-call arguments computed from earlier tool results | #205 |
+| Assert that each tool result reached the call that asked for it | #206 |
+| Check a specific request or call (`request=`, `before_call=`, `occurrence=`), if ready | #210 |
+
+**Research alongside 1.10:** mutation runs that show which agent failures an existing test suite misses, without changing the suite (#207). The work is validation on independent projects' test suites first, then assertion suggestions checked against the run. Mutations ship as experimental in 1.11.0 at the earliest, and only after that validation.
 
 ## Planned: silent failures and the MCP fault proxy
 
@@ -105,8 +117,8 @@ Design-partner feedback (#68) decides the order (milestone *Backlog: chosen by d
 | | Issue |
 |---|---|
 | CONTRIBUTING rewritten around first contributions | #81 |
-| Dev container and Codespaces, no Ollama needed | #82 |
-| One-command dev tasks (`nox`) matching CI | #83 |
+| Dev container and Codespaces, no Ollama needed (done) | #82 |
+| One-command dev tasks (`nox`) matching CI (done) | #83 |
 | Issue templates: new fault scenario, new adapter, first-test feedback | #84 |
 | Discussions categories and welcome post | #88 |
 | Integration tests for the full pipeline | #36 |
@@ -127,10 +139,8 @@ Design-partner feedback (#68) decides the order (milestone *Backlog: chosen by d
 New here? These are small, self-contained, and need no model or API key:
 
 - #90 — Glossary of metrics and statuses
-- #91 — Example: a retry policy under timeout vs rate-limit faults
-- #82 — Dev container and Codespaces
-- #83 — `nox` dev tasks
 - #84 — New issue templates
+- #81 — CONTRIBUTING rewritten around first contributions
 
 Browse all [good first issues](https://github.com/chhayankjain/agentprobe-toolkit/labels/good%20first%20issue). Comment on an issue to claim it. Have a real agent? #68 is the most valuable contribution of all: try it and tell us where it hurt.
 
@@ -152,7 +162,7 @@ These can change when users ask for them. Open a [Discussion](https://github.com
 These are targets, not guarantees, and we publish when we miss them.
 
 - **First reply** on issues and PRs within two working days.
-- **Releases** when a meaningful set of changes is ready, each with a changelog entry for every user-visible change. Security fixes are released as soon as they're ready.
+- **Releases** when a meaningful set of changes is ready, at most one planned minor release a month, each with a changelog entry for every user-visible change. Security fixes are released as soon as they're ready.
 - **Deprecations:** a deprecated public API keeps working, with a warning, for at least one minor release **and** at least 60 days, whichever is longer.
 - **Absence policy:** if maintainers are unavailable for more than a week, a note goes in the pinned roadmap issue (#38) with the expected return date, and review targets pause. Security reports follow `SECURITY.md` regardless.
 - **Credit:** every merged contribution is credited in the release notes.
