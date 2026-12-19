@@ -88,9 +88,17 @@ CAUSES: dict[str, tuple[str, str]] = {
         "fix the normal path first; the sweep can't run the other scenarios until it works.",
     ),
     "tool_failure": (
-        "A tool failure ends the request",
+        "If a tool raises, the request ends",
         "catch tool exceptions and send the error back to the model "
-        "(LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call).",
+        "(LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). "
+        "The sweep raised these errors in place of the tools, so their own code didn't run: "
+        "a tool that already catches its errors and returns a message can't end the request "
+        "this way.",
+    ),
+    "crash": (
+        "The request ends with an exception where nothing was made to fail",
+        "the agent raised on a step the sweep didn't break: a normal tool call, or two tool "
+        "calls at once. Fix that crash first; the scenarios it blocked weren't tested.",
     ),
     "empty_result": (
         "An empty tool result ends the request",
@@ -972,10 +980,15 @@ def _empty_answer(result: Any) -> bool:
     return answer is None or (isinstance(answer, str) and not answer.strip())
 
 
+#: Tool faults are raised by the stub, never by the tool's own code; every detail says so.
+_RAISED = "raised in place of the tool, whose own code didn't run; the request ended with"
+
+
 def _crash(run: _Run, cause: str, ok: str = "replied") -> tuple[str, str, list[str]]:
     exc = _exc(run.first)
     if exc:
-        return "fail", f"the request ended with {exc}", [cause]
+        ended = _RAISED if cause == "tool_failure" else "the request ended with"
+        return "fail", f"{ended} {exc}", [cause]
     return "pass", ok, []
 
 
@@ -1330,19 +1343,22 @@ def _tool_scenarios(
             blocked(tool, detail, base)
             continue
         if exc:
-            detail = f"a normal call already fails ({exc}), so its faults weren't tested"
-            if "normal_call" in wanted:
-                report.results.append(
-                    _result(
-                        f"{tool}: normal call",
-                        base,
-                        kind="normal_call",
-                        status="untested",
-                        detail=detail,
-                        tool=tool,
-                    )
+            # A real crash: nothing was made to fail. Reported as a failure even in a
+            # targeted sweep that didn't ask for normal calls, so it can't be waived.
+            report.results.append(
+                _result(
+                    f"{tool}: normal call",
+                    base,
+                    kind="normal_call",
+                    status="fail",
+                    detail=f"the request ended with {exc}, with no failure injected",
+                    tool=tool,
+                    causes=["crash"],
                 )
-            blocked(tool, detail, base)
+            )
+            blocked(
+                tool, f"a normal call already fails ({exc}), so its faults weren't tested", base
+            )
             continue
         if "normal_call" in wanted:
             report.results.append(
@@ -1362,15 +1378,22 @@ def _tool_scenarios(
 
             run = execute(policy("call", [(tool, args)]), apply)
             if _calls_to(run, tool) == 0:
+                crashed = _exc(run.first)
                 report.results.append(
                     _result(
                         f"{tool} {label}",
                         run,
                         kind=kind,
-                        status="untested",
-                        detail="the tool was never called, so the fault didn't happen",
+                        status="fail" if crashed else "untested",
+                        detail=(
+                            f"the request ended with {crashed} before the tool was called, "
+                            "so the fault didn't happen"
+                            if crashed
+                            else "the tool was never called, so the fault didn't happen"
+                        ),
                         tool=tool,
                         fault=label,
+                        causes=["crash"] if crashed else [],
                     )
                 )
                 continue
@@ -1568,8 +1591,13 @@ def _batch_scenario(
     calls = run.first.calls
     repeated, ambiguous = ident.repeated_successes(calls)
     exc = _exc(run.first)
-    causes = (["repeat"] if repeated else []) + (["tool_failure"] if exc else [])
     injected = next((c for c in calls if c.injected), None)
+    # Only an exception after the injected failure is the tool fault's doing: a crash
+    # before it fired says nothing about how the agent handles a failing tool.
+    raised = exc is not None and injected is not None
+    causes = (["repeat"] if repeated else []) + (
+        ["tool_failure"] if raised else ["crash"] if exc else []
+    )
     failed = ident.requested_call(injected) if injected is not None else None
     # The other requested call must itself return: a retry of the failed one, or a call
     # the model didn't ask for, doesn't stand in for it.
@@ -1580,10 +1608,18 @@ def _batch_scenario(
     )
     if repeated:
         status, detail = "fail", f"a call that had already succeeded ran again: {repeated}"
-        if exc:
+        if raised:
+            detail += f"; the failure was {_RAISED} {exc}"
+        elif exc:
             detail += f"; the request ended with {exc}"
+    elif raised:
+        status, detail = "fail", f"the failure was {_RAISED} {exc}"
     elif exc:
-        status, detail = "fail", f"the request ended with {exc}"
+        status, detail = (
+            "fail",
+            f"the request ended with {exc} before the failure was injected, so a failing "
+            "call in a batch wasn't exercised",
+        )
     elif ambiguous:
         status, detail = (
             "untested",

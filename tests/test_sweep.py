@@ -231,12 +231,26 @@ def test_example_args_follow_the_schema():
 def test_the_report_groups_failures_by_cause_and_keeps_a_full_table():
     report = sweep(naive_agent, "Where is order 42?", loop_cap=15)
     text = str(report)
-    assert text.count("A tool failure ends the request") == 1
+    assert text.count("If a tool raises, the request ends") == 1
     assert "Errors, timeouts and rate limits on both tools" in text
     assert "Usual fix: catch tool exceptions" in text
     assert set(report.causes()) >= {"tool_failure", "unknown_tool", "invalid_args", "unbounded"}
     table = report.table()
     assert "order_status raises an error" in table and "refund times out" in table
+
+
+def test_a_tool_fault_says_it_was_raised_in_place_of_the_tool():
+    # The tool's own error handling never runs, so no detail may read as if the tool failed
+    # by itself (#213).
+    report = sweep(naive_agent, "Where is order 42?", loop_cap=15)
+    failures = report.causes()["tool_failure"]
+    assert failures
+    for r in failures:
+        assert "raised in place of the tool, whose own code didn't run" in r.detail, r.detail
+    assert "a tool that already catches its errors" in str(report)
+    # Other causes keep the plain wording: nothing was raised in place of a tool there.
+    for r in report.causes().get("unknown_tool", []):
+        assert "in place of the tool" not in r.detail
 
 
 def naive_session_agent(question: str, session_id: str) -> str:

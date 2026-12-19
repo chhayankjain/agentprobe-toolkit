@@ -98,9 +98,9 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
 
 3 problems found:
 
-1. A tool failure ends the request (7 scenarios)
-   e.g. lookup_order raises an error: the request ended with ToolCallAPIError: Tool API returned HTTP 503
-   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call).
+1. If a tool raises, the request ends (7 scenarios)
+   e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
+   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
 
 2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
    e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls

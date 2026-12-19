@@ -51,6 +51,12 @@ Then it runs each scenario in a fresh probe:
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
 | the model returns an empty reply | the request ends with an exception |
 
+The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
+code never runs. So a failure there means the agent can't survive a tool that raises. If a tool
+already catches its own errors (`except httpx.HTTPStatusError: return "(search failed: 503)"`),
+it can't end the request this way, and the report doesn't know that. Check the tool's code before
+treating the finding as a bug in your app.
+
 In every scenario, a reply that's empty (no text, no exception) fails too: the user would see
 nothing. That includes a streaming route that builds its reply from tokens and drops a message
 the app adds itself, such as a limit reply. The sweep streams its scripted replies as tokens when
@@ -86,9 +92,9 @@ question and dropping the new one.
 ```text
 3 problems found:
 
-1. A tool failure ends the request (7 scenarios)
+1. If a tool raises, the request ends (7 scenarios)
    Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
-   e.g. lookup_order raises an error: the request ended with ToolCallAPIError: Tool API returned HTTP 503
+   e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
    Usual fix: catch tool exceptions and send the error back to the model (...)
 ```
 
@@ -96,18 +102,20 @@ question and dropping the new one.
 by cause.
 
 **A sweep that didn't test something doesn't pass.** A scenario that applies to your agent but
-couldn't be exercised is reported as *not tested*: a tool no stub covers, a tool whose normal
-call already fails, a tool call the agent ignored, a finishing tool (like `Done`) that ends the
-turn instead of running. `report.assert_ok()` fails on any failure and on any of these gaps, and
-when no tool was found. Waive a gap explicitly when it's expected:
+couldn't be exercised is reported as *not tested*: a tool no stub covers, the fault scenarios of
+a tool whose normal call already fails, a tool call the agent ignored, a finishing tool (like
+`Done`) that ends the turn instead of running. `report.assert_ok()` fails on any failure and on any
+of these gaps, and when no tool was found. Waive a gap explicitly when it's expected:
 
 ```py
 sweep(chat, "Reply to this email").assert_ok(waive=["Done"])  # Done ends the turn by design
 ```
 
 `waive` takes tool names, scenario names or scenario kinds; `allow_no_tools=True` accepts an agent
-without tools. In a full sweep, scenarios that don't apply to your agent (no tool takes
-arguments, say) are *not applicable* and don't block. In a targeted sweep (below), a scenario you
+without tools. `waive` never hides a failure: an exception where the sweep made nothing fail (a
+normal tool call, or two tool calls at once) is a failure with the cause `crash`, not a gap. In a
+full sweep, scenarios that don't apply to your agent (no tool takes arguments, say) are *not
+applicable* and don't block. In a targeted sweep (below), a scenario you
 asked for that doesn't apply is a coverage gap and fails `assert_ok()` unless waived.
 
 ## Keep a finding as a regression test

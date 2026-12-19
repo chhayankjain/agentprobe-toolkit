@@ -288,6 +288,68 @@ def test_a_batch_that_runs_only_one_of_its_calls_is_not_a_pass(pick, expected):
         report.assert_ok()
 
 
+def _crash_on_batches(calls):
+    if len(calls) > 1:
+        raise RuntimeError("batches not supported")
+    return calls
+
+
+def test_a_crash_before_the_failure_is_injected_is_not_blamed_on_the_tool():
+    # The agent ends the request before running either call, so the injected failure
+    # never happened: no tool_failure cause, and no "raised in place of the tool" (#213).
+    # It is still a real crash, so it fails and can't be waived.
+    report = sweep(_pair_agent(_crash_on_batches), "What's the date and time?", include=["batch"])
+    result = by_name(report.results)["two tool calls, one fails"]
+    assert result.status == "fail", result
+    assert result.causes == ["crash"]
+    assert "before the failure was injected" in result.detail
+    assert "RuntimeError" in result.detail
+    assert "in place of the tool" not in result.detail
+    assert "tool_failure" not in report.causes()
+    with pytest.raises(AssertionError):
+        report.assert_ok(waive=["two tool calls, one fails", "batch", "server_time", "server_date"])
+
+
+def _crash_on_tools(calls):
+    raise RuntimeError("tool dispatch broke")
+
+
+def test_a_fault_run_that_crashes_before_the_tool_is_called_fails():
+    # Normal calls work; after that the agent crashes before dispatching any tool, so the
+    # injected fault never happens. That's a crash, not a gap (#213).
+    ran = []
+
+    def pick(calls):
+        if ran:
+            raise RuntimeError("dispatcher broke")
+        ran.append(True)
+        return calls
+
+    report = sweep(_pair_agent(pick), "What's the date and time?", include=["tool_fault"])
+    crashed = [r for r in report.results if r.kind == "tool_fault" and r.status == "fail"]
+    assert crashed and all(r.causes == ["crash"] for r in crashed), report.results
+    assert "before the tool was called" in crashed[0].detail
+    assert "tool_failure" not in report.causes()
+
+
+def test_a_normal_call_that_crashes_fails_and_cannot_be_waived():
+    # Nothing was made to fail, so this is the app's own crash: a failure with cause
+    # "crash", not a coverage gap that waive= could hide (#213).
+    report = sweep(
+        _pair_agent(_crash_on_tools), "What's the date and time?", include=["tool_fault"]
+    )
+    normal = [r for r in report.results if r.kind == "normal_call"]
+    assert normal and all(r.status == "fail" and r.causes == ["crash"] for r in normal), normal
+    assert "with no failure injected" in normal[0].detail
+    assert "crash" in report.causes() and "tool_failure" not in report.causes()
+    # The fault scenarios it blocked are reported as not tested, not as tool failures.
+    faults = [r for r in report.results if r.kind == "tool_fault"]
+    assert faults and all(r.status == "untested" for r in faults)
+    tools = sorted({r.tool for r in normal})
+    with pytest.raises(AssertionError):
+        report.assert_ok(waive=[*tools, "normal_call", "tool_fault"])
+
+
 def test_a_batch_that_runs_both_calls_passes():
     report = sweep(_pair_agent(lambda calls: calls), "What's the date and time?", include=["batch"])
     assert by_name(report.results)["two tool calls, one fails"].status == "pass"

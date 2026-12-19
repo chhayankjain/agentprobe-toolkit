@@ -8,6 +8,9 @@
 ### Changed
 - `nox` runs the checks CI runs: `nox -s tests`, `lint`, `typecheck`, `docs` and `sdist_tests` in `noxfile.py` mirror the jobs in `.github/workflows/ci.yml`, and CI calls the same sessions. `nox` is in the `dev` extra; CONTRIBUTING lists the sessions (#83).
 
+### Fixed
+- Sweep: a tool fault no longer reads as a confirmed bug in the app. The sweep raises tool errors, timeouts and rate limits in place of the tool, so the tool's own code never runs. A tool that already catches its errors and returns a message can't end the request that way. The finding is now titled "If a tool raises, the request ends". Each detail says the error was raised in place of the tool, and the fix text and sweep guide say a tool's own error handling isn't seen. `report.causes()` still uses the key `tool_failure`. A crash where the sweep made nothing fail is no longer blamed on a tool, and can no longer be waived. This covers a normal tool call that raises, a fault scenario that crashes before the tool is called, and a two-call batch that crashes before its failure is injected. Each is now a failure with the new cause `crash` ("The request ends with an exception where nothing was made to fail"). Before, a crashing normal call was a waivable *not tested* gap, and the batch case was reported as a tool failure. The scenarios such a crash blocks are still reported as not tested (#213).
+
 ## [1.9.1] - 2026-12-18
 
 > **Note:** upgrade if you run `sweep()` in CI. Sweep output (the report, `table()`, each result's `detail`, `error` and `followup`, and the `AssertionError` from `assert_ok()`) could print secrets from your app's exception messages and replies; it's now redacted like reports. Also new: a scenario that ends with an empty reply fails, so a sweep that passed on 1.9.0 can fail now, and the sweep streams its scripted replies as tokens, so streaming routes are tested as they run.
