@@ -1,5 +1,5 @@
 site_name: agentprobe-toolkit
-site_description: Test how your LLM agent handles tool failures, in pytest. Deterministic fault injection for tool-using agents.
+site_description: Find agent failures you didn't think to test. Run your AI agent against tool failures, rate limits, malformed arguments and runaway model loops, offline in pytest.
 site_url: https://agentprobe-toolkit.pages.dev/
 repo_url: https://github.com/chhayankjain/agentprobe-toolkit
 repo_name: agentprobe-toolkit
@@ -59,6 +59,7 @@ nav:
   - Home: index.md
   - Getting started: getting-started.md
   - Guides:
+      - Sweep an agent for failures (experimental): guides/sweep.md
       - Why not just mock?: guides/why-not-mock.md
       - Test that your agent retries: guides/retries.md
       - Simulate timeouts and rate limits: guides/timeouts-and-rate-limits.md
@@ -67,7 +68,6 @@ nav:
       - Inject the exceptions your code handles: guides/real-exceptions.md
       - Script the model: guides/scripted-model.md
       - Use AgentProbe with an existing app: guides/existing-app.md
-      - Sweep an agent for failures (experimental): guides/sweep.md
       - Run fault tests in CI: guides/ci.md
       - Add AgentProbe to an existing project: guides/adopt.md
   - Reference:
