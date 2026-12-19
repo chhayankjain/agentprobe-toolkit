@@ -624,10 +624,10 @@ class _Policy:
         self.first_turn_after_tool: int | None = None
         #: error_retry / error_persist: how many times the model asks for the call, the
         #: IDs it used in order, and what the request after each one carried under that ID
-        #: (None: nothing with that ID).
+        #: (every tool message with that ID; empty: none).
         self.max_attempts = {"error_retry": 2, "error_persist": 3}.get(kind, 0)
         self.attempts: list[str] = []
-        self.deliveries: dict[str, str | None] = {}
+        self.deliveries: dict[str, list[str]] = {}
 
     def _args(self, name: str, schema: dict[str, Any]) -> dict[str, Any]:
         return {**example_args(schema), **self.overrides.get(name, {})}
@@ -656,16 +656,12 @@ class _Policy:
         if self.attempts:
             last = self.attempts[-1]
             if last not in self.deliveries:
-                self.deliveries[last] = next(
-                    (
-                        message_text(m)
-                        for m in messages
-                        if getattr(m, "type", "") == "tool"
-                        and getattr(m, "tool_call_id", None) == last
-                    ),
-                    None,
-                )
-            if self.deliveries[last] is None or len(self.attempts) >= self.max_attempts:
+                self.deliveries[last] = [
+                    message_text(m)
+                    for m in messages
+                    if getattr(m, "type", "") == "tool" and getattr(m, "tool_call_id", None) == last
+                ]
+            if len(self.deliveries[last]) != 1 or len(self.attempts) >= self.max_attempts:
                 return self._issue(self._finish(kwargs, schemas))
         message = _ai(calls=self.calls)
         self.attempts.append(message.tool_calls[0]["id"])
@@ -1615,11 +1611,23 @@ def _judge_error_reply(
     ids = [c._tool_call_id for c in executed]
     ran = [a for a in pol.attempts if a in set(ids)] if all(ids) else pol.attempts[: len(executed)]
     missing = []
+    duplicated = []
     for i, attempt in enumerate(ran):
         expected = STUB_RESULT if retry and i > 0 else error_text
-        delivered = pol.deliveries.get(attempt)
-        if delivered is None or expected not in delivered:
+        delivered = pol.deliveries.get(attempt, [])
+        if len(delivered) > 1:
+            # Conflicting results under one ID: the model can't tell which is this call's.
+            duplicated.append(i)
+        elif not delivered or expected not in delivered[0]:
             missing.append(i)
+    if duplicated:
+        calls = _and([str(i + 1) for i in duplicated])
+        return result(
+            "fail",
+            f"the next request carried more than one result under the tool-call ID of call "
+            f"{calls}, so the model can't tell which one is that call's",
+            ["not_delivered"],
+        )
     if missing:
         if retry and missing == [1]:
             what = "the retry's result"

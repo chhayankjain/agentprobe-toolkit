@@ -116,6 +116,28 @@ def test_a_retry_result_under_the_wrong_call_id_fails():
     assert "the retry's result didn't reach the model" in retry.detail
 
 
+def test_conflicting_results_under_one_call_id_fail():
+    # The error goes back twice under the same ID with different text. Including the
+    # declared text isn't enough: the model can't tell which result belongs to the call.
+    def agent(question: str) -> str:
+        messages = [HumanMessage(question)]
+        for _ in range(8):
+            reply = _MODEL.invoke(messages)
+            messages.append(reply)
+            if not reply.tool_calls:
+                return reply.content
+            for call in reply.tool_calls:
+                result = search.invoke(call["args"])
+                messages.append(ToolMessage(result, tool_call_id=call["id"]))
+                messages.append(ToolMessage("results: none", tool_call_id=call["id"]))
+        return "Stopped."
+
+    report = _run(agent, include=["tool_error_reply"])
+    results = _by_kind(report, "tool_error_reply")
+    assert all(r.status == "fail" and r.causes == ["not_delivered"] for r in results), results
+    assert "more than one result under the tool-call ID of call 1" in results[0].detail
+
+
 def test_an_agent_that_raises_on_an_error_message_fails():
     def boom():
         raise RuntimeError("search returned an error")
