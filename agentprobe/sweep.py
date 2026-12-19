@@ -37,7 +37,7 @@ import json
 import re
 import uuid
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,6 +52,10 @@ REPLY = "AgentProbe sweep: final reply."
 FOLLOWUP_QUESTION = "AgentProbe sweep follow-up: what is 2 + 2?"
 FOLLOWUP_REPLY = "AgentProbe sweep: 2 + 2 = 4."
 STUB_RESULT = "AgentProbe stub result: no data."
+
+#: Every scenario that uses an error text from ``tools_catch_errors`` says so in its name:
+#: the text is the user's declaration, and the tool's own code never runs.
+SIMULATED = "simulated error response, declared"
 MISSING_TOOL = "agentprobe_missing_tool"
 SESSION_PARAMS = ("session_id", "session", "thread_id", "conversation_id")
 _FORMATS = {
@@ -99,6 +103,17 @@ CAUSES: dict[str, tuple[str, str]] = {
         "The request ends with an exception where nothing was made to fail",
         "the agent raised on a step the sweep didn't break: a normal tool call, or two tool "
         "calls at once. Fix that crash first; the scenarios it blocked weren't tested.",
+    ),
+    "error_reply": (
+        "A tool's error message ends the request",
+        "a tool that returns an error message expects it to go back to the model; don't "
+        "raise on it. The message was the one declared in tools_catch_errors, returned by "
+        "the sweep in place of the tool (simulated, not verified).",
+    ),
+    "not_delivered": (
+        "A tool result doesn't reach the model",
+        "send each tool result back to the model under its own tool-call ID, in the next "
+        "request; a retry needs its own result too.",
     ),
     "empty_result": (
         "An empty tool result ends the request",
@@ -399,6 +414,7 @@ _PASS_LABELS = {
     "batch": "two-call batch",
     "stuck": "stuck model stopped",
     "empty_reply": "empty model reply",
+    "tool_error_reply": "error messages (simulated, declared)",
 }
 
 
@@ -606,6 +622,12 @@ class _Policy:
         self.issued_ops: dict[str, int] = {}
         self.after_tool = 0
         self.first_turn_after_tool: int | None = None
+        #: error_retry / error_persist: how many times the model asks for the call, the
+        #: IDs it used in order, and what the request after each one carried under that ID
+        #: (None: nothing with that ID).
+        self.max_attempts = {"error_retry": 2, "error_persist": 3}.get(kind, 0)
+        self.attempts: list[str] = []
+        self.deliveries: dict[str, str | None] = {}
 
     def _args(self, name: str, schema: dict[str, Any]) -> dict[str, Any]:
         return {**example_args(schema), **self.overrides.get(name, {})}
@@ -625,6 +647,30 @@ class _Policy:
             if requested:  # the scenario's own calls, in order (not a finishing call)
                 self.issued_ops[call["id"]] = i
         return message
+
+    def _retry(
+        self, messages: list[Any], kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]
+    ) -> Any:
+        """Ask for the same call again after each result, up to ``max_attempts`` calls, and
+        record what this request carried under the previous call's ID."""
+        if self.attempts:
+            last = self.attempts[-1]
+            if last not in self.deliveries:
+                self.deliveries[last] = next(
+                    (
+                        message_text(m)
+                        for m in messages
+                        if getattr(m, "type", "") == "tool"
+                        and getattr(m, "tool_call_id", None) == last
+                    ),
+                    None,
+                )
+            if self.deliveries[last] is None or len(self.attempts) >= self.max_attempts:
+                return self._issue(self._finish(kwargs, schemas))
+        message = _ai(calls=self.calls)
+        self.attempts.append(message.tool_calls[0]["id"])
+        self.scripted += 1
+        return self._issue(message, requested=True)
 
     def new_turn(self) -> None:
         """The cap counts per turn: a follow-up question starts a fresh count."""
@@ -707,6 +753,8 @@ class _Policy:
         if self.kind == "stuck":
             self.scripted += 1
             return self._issue(_ai(calls=self.calls), requested=True)
+        if self.max_attempts:
+            return self._retry(messages, kwargs, schemas)
         if self.kind == "empty":
             self.scripted += 1
             return _ai("")
@@ -1042,11 +1090,12 @@ SCENARIO_KINDS: tuple[str, ...] = (
     "batch",
     "stuck",
     "empty_reply",
+    "tool_error_reply",
 )
 
 
 #: Kinds run on every tool, so each tool needs a stub.
-_PER_TOOL_KINDS = frozenset({"normal_call", "tool_fault", "tool_empty"})
+_PER_TOOL_KINDS = frozenset({"normal_call", "tool_fault", "tool_empty", "tool_error_reply"})
 
 
 def _wanted_kinds(include: Sequence[str] | None) -> frozenset[str]:
@@ -1085,6 +1134,7 @@ def sweep(
     text_reply: str | None = None,
     tools_from: Sequence[str] = (),
     include: Sequence[str] | None = None,
+    tools_catch_errors: Mapping[str, str] | None = None,
 ) -> SweepReport:
     """Run *agent* (``agent(question)``, sync or async) through the standard failures.
 
@@ -1113,8 +1163,17 @@ def sweep(
     A requested kind that can't be exercised (or doesn't apply to this agent) is reported
     as not tested, so ``assert_ok()`` fails instead of passing on a scenario that never ran.
     An unknown kind or an empty list raises :class:`~agentprobe.errors.ProbeError`.
+    ``tools_catch_errors``: tools that return an error message instead of raising, each
+    with the message it returns, e.g. ``{"search": "(search failed: 503)"}``. This is your
+    declaration; the sweep can't verify it. For those tools the raise scenarios don't
+    apply. Instead, the tool returns that message in place of its own code, once (the
+    model retries, and the retry succeeds) and then on every call. Each result must reach
+    the model under its tool-call ID in the next request. These scenarios are named
+    "simulated error response, declared", and passing them doesn't show that the tool
+    handles its own errors.
     """
     wanted = _wanted_kinds(include)
+    declared = _declared_errors(tools_catch_errors)
     if over_budget not in ("warn", "fail"):
         raise ProbeError(f'over_budget is "warn" or "fail", got {over_budget!r}')
     runner = _Runner(agent, question, _session_param(agent, session), followup, timeout, tools_from)
@@ -1159,6 +1218,19 @@ def sweep(
 
     names = [n for n in schemas if tools is None or n in tools][:max_tools]
     report.tools = names
+    unknown = [n for n in declared if n not in names]
+    if unknown:
+        raise ProbeError(
+            f"tools_catch_errors names {_and(sorted(unknown))}, which the sweep doesn't test; "
+            f"its tools are: {_and(names) or 'none'}"
+        )
+    if declared:
+        report.notes.append(
+            f"tools_catch_errors: {_and(sorted(declared))} declared to return an error message "
+            "instead of raising. Not verified: scenarios marked "
+            f'"{SIMULATED}" return that message in place of the tool, and these tools\' '
+            "raise scenarios don't apply."
+        )
     if not schemas:
         report.notes.append(_no_tools_note(discovery.policy))
     elif not names:
@@ -1224,7 +1296,7 @@ def sweep(
         )
 
     try:
-        _tool_scenarios(report, execute, policy, covered, args_for, wanted)
+        _tool_scenarios(report, execute, policy, covered, args_for, wanted, declared)
         _model_scenarios(
             report,
             execute,
@@ -1237,6 +1309,7 @@ def sweep(
             max_model_calls,
             wanted,
             over_budget,
+            declared,
         )
     except _Stop:
         report.notes.append(
@@ -1246,6 +1319,22 @@ def sweep(
     if include is not None:
         _require_requested(report, wanted)
     return report
+
+
+def _declared_errors(value: Mapping[str, str] | None) -> dict[str, str]:
+    if value is None:
+        return {}
+    example = 'e.g. tools_catch_errors={"search": "(search failed: 503)"}'
+    if not isinstance(value, Mapping):
+        raise ProbeError(
+            f"tools_catch_errors maps each tool name to the error message it returns, {example}"
+        )
+    for name, message in value.items():
+        if not isinstance(name, str) or not isinstance(message, str) or not message.strip():
+            raise ProbeError(
+                f"tools_catch_errors needs a non-empty error message for each tool, {example}"
+            )
+    return dict(value)
 
 
 def _require_requested(report: SweepReport, wanted: frozenset[str]) -> None:
@@ -1279,8 +1368,10 @@ def _tool_scenarios(
     covered: list[str],
     args_for: Callable[[str], dict[str, Any]],
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
+    declared: Mapping[str, str] | None = None,
 ) -> None:
-    if not wanted & {"normal_call", "tool_fault", "tool_empty"}:
+    declared = declared or {}
+    if not wanted & _PER_TOOL_KINDS:
         return
     faults: list[tuple[str, str, Callable[[Any, str], Any]]] = [
         ("raises an error", "tool_fault", lambda p, t: p.on(t).always_fail(with_="api_error")),
@@ -1292,9 +1383,24 @@ def _tool_scenarios(
 
     def blocked(tool: str, detail: str, run: _Run | None = None) -> None:
         """The normal call can't be used, so this tool's requested scenarios don't run."""
+        if tool in declared and "tool_error_reply" in wanted:
+            for name in _error_reply_names(tool):
+                report.results.append(
+                    ScenarioResult(
+                        name,
+                        "untested",
+                        detail,
+                        model_calls=run.policy.first_requests if run else 0,
+                        kind="tool_error_reply",
+                        tool=tool,
+                        fault="error message",
+                    )
+                )
         if "normal_call" in wanted:
             return
         for label, kind, _rule in faults:
+            if tool in declared and kind == "tool_fault":
+                continue
             report.results.append(
                 ScenarioResult(
                     f"{tool} {label}",
@@ -1372,6 +1478,19 @@ def _tool_scenarios(
                 )
             )
         for label, kind, rule in faults:
+            if tool in declared and kind == "tool_fault":
+                report.results.append(
+                    ScenarioResult(
+                        f"{tool} {label}",
+                        "n/a",
+                        "declared in tools_catch_errors: it returns an error message instead "
+                        f"of raising; see its {SIMULATED} scenarios",
+                        kind=kind,
+                        tool=tool,
+                        fault=label,
+                    )
+                )
+                continue
 
             def apply(p: Any, t: str = tool, r: Callable[[Any, str], Any] = rule) -> None:
                 r(p, t)
@@ -1417,6 +1536,115 @@ def _tool_scenarios(
                     causes=causes,
                 )
             )
+        if tool in declared and "tool_error_reply" in wanted:
+            _error_reply_scenarios(report, execute, policy, tool, args, declared[tool])
+
+
+def _error_reply_names(tool: str) -> tuple[str, str]:
+    return (
+        f"{tool} returns its error message, then a retry succeeds ({SIMULATED})",
+        f"{tool} keeps returning its error message ({SIMULATED})",
+    )
+
+
+def _error_reply_scenarios(
+    report: SweepReport,
+    execute: Callable[..., _Run],
+    policy: Callable[..., _Policy],
+    tool: str,
+    args: dict[str, Any],
+    error_text: str,
+) -> None:
+    """The tool returns the user's declared error message in place of its own code: once
+    (the model retries and the retry succeeds), then on every call (the model retries
+    twice, then must be answered). Both check, by tool-call ID, that every result reached
+    the model in the request after its call."""
+    retry_name, persist_name = _error_reply_names(tool)
+    run = execute(
+        policy("error_retry", [(tool, args)]),
+        lambda p: p.on(tool).returns(error_text, times=1),
+    )
+    report.results.append(_judge_error_reply(run, retry_name, tool, error_text, retry=True))
+    run = execute(
+        policy("error_persist", [(tool, args)]),
+        lambda p: p.on(tool).returns(error_text, times=None),
+    )
+    report.results.append(_judge_error_reply(run, persist_name, tool, error_text, retry=False))
+
+
+def _judge_error_reply(
+    run: _Run, name: str, tool: str, error_text: str, *, retry: bool
+) -> ScenarioResult:
+    pol = run.policy
+    executed = [c for c in run.first.calls if c.tool == tool]
+    exc = _exc(run.first)
+
+    def result(status: str, detail: str, causes: Sequence[str] = ()) -> ScenarioResult:
+        return _result(
+            name,
+            run,
+            kind="tool_error_reply",
+            status=status,
+            detail=detail,
+            tool=tool,
+            fault="error message",
+            causes=causes,
+        )
+
+    if not executed:
+        if exc:
+            return result(
+                "fail",
+                f"the request ended with {exc} before the tool was called, so the error "
+                "message was never returned",
+                ["crash"],
+            )
+        return result("untested", "the tool was never called, so no error message was returned")
+    if exc:
+        return result(
+            "fail",
+            f"the tool's error message ({SIMULATED}) ended the request with {exc}",
+            ["error_reply"],
+        )
+    if pol.first_capped:
+        return result(
+            "fail", f"not stopped: still calling tools after {pol.cap} model calls", ["unbounded"]
+        )
+    # Which of the model's calls the agent ran: by tool-call ID when the executions carry
+    # one (LangChain tools), else in order (calls run one at a time here).
+    ids = [c._tool_call_id for c in executed]
+    ran = [a for a in pol.attempts if a in set(ids)] if all(ids) else pol.attempts[: len(executed)]
+    missing = []
+    for i, attempt in enumerate(ran):
+        expected = STUB_RESULT if retry and i > 0 else error_text
+        delivered = pol.deliveries.get(attempt)
+        if delivered is None or expected not in delivered:
+            missing.append(i)
+    if missing:
+        if retry and missing == [1]:
+            what = "the retry's result"
+        elif retry or len(ran) == 1:
+            what = "the error message"
+        else:
+            what = f"the error message from call {_and([str(i + 1) for i in missing])}"
+        return result(
+            "fail",
+            f"{what} didn't reach the model under its tool-call ID in the next request",
+            ["not_delivered"],
+        )
+    if retry and len(ran) < 2:
+        return result(
+            "untested",
+            "the error message reached the model, but the agent didn't run the model's retry, "
+            "so a retry wasn't exercised",
+        )
+    if retry:
+        return result(
+            "pass",
+            "the error message reached the model, the retry ran, and its result reached the model",
+        )
+    reached = "the error message" if len(ran) == 1 else f"all {len(ran)} error messages"
+    return result("pass", f"{reached} reached the model, and the agent stopped with a reply")
 
 
 def _model_scenarios(
@@ -1431,6 +1659,7 @@ def _model_scenarios(
     max_model_calls: int,
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
     over_budget: str = "warn",
+    declared: Mapping[str, str] | None = None,
 ) -> None:
     if names and "unknown_tool" in wanted:
         # The model calls a tool that doesn't exist: no real tool can run.
@@ -1494,7 +1723,7 @@ def _model_scenarios(
         first = covered[0]
         args = args_for(first)
         if "batch" in wanted:
-            _batch_scenario(report, execute, policy, covered, schemas, args_for)
+            _batch_scenario(report, execute, policy, covered, schemas, args_for, declared or {})
         if "stuck" in wanted:
             # The model keeps calling tools.
             run = execute(policy("stuck", [(first, args)], cap=loop_cap))
@@ -1572,11 +1801,15 @@ def _batch_scenario(
     covered: list[str],
     schemas: dict[str, dict[str, Any]],
     args_for: Callable[[str], dict[str, Any]],
+    declared: Mapping[str, str] | None = None,
 ) -> None:
     """Two tool calls at once, the first one fails. A pass needs evidence of both halves:
-    the injected failure fired, and another call in the batch returned."""
-    name = "two tool calls, one fails"
+    the injected failure fired, and another call in the batch returned. A first tool
+    declared in tools_catch_errors returns its error message instead of raising."""
+    declared = declared or {}
     first = covered[0]
+    simulated = first in declared
+    name = f"two tool calls, one fails ({SIMULATED})" if simulated else "two tool calls, one fails"
     args = args_for(first)
     variant = _variant(schemas[first], args)
     if variant is not None:
@@ -1586,7 +1819,10 @@ def _batch_scenario(
     else:
         report.results.append(ScenarioResult(name, "n/a", "needs two distinct calls", kind="batch"))
         return
-    run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_="api_error"))
+    if simulated:
+        run = execute(policy("call", pair), lambda p: p.on(first).returns(declared[first], times=1))
+    else:
+        run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_="api_error"))
     ident = _CallIdentity(run, pair, schemas)
     calls = run.first.calls
     repeated, ambiguous = ident.repeated_successes(calls)
@@ -1595,8 +1831,12 @@ def _batch_scenario(
     # Only an exception after the injected failure is the tool fault's doing: a crash
     # before it fired says nothing about how the agent handles a failing tool.
     raised = exc is not None and injected is not None
-    causes = (["repeat"] if repeated else []) + (
-        ["tool_failure"] if raised else ["crash"] if exc else []
+    blame = "error_reply" if simulated else "tool_failure"
+    causes = (["repeat"] if repeated else []) + ([blame] if raised else ["crash"] if exc else [])
+    how = (
+        f"the tool's error message ({SIMULATED}) ended the request with"
+        if simulated
+        else f"the failure was {_RAISED}"
     )
     failed = ident.requested_call(injected) if injected is not None else None
     # The other requested call must itself return: a retry of the failed one, or a call
@@ -1609,11 +1849,11 @@ def _batch_scenario(
     if repeated:
         status, detail = "fail", f"a call that had already succeeded ran again: {repeated}"
         if raised:
-            detail += f"; the failure was {_RAISED} {exc}"
+            detail += f"; {how} {exc}"
         elif exc:
             detail += f"; the request ended with {exc}"
     elif raised:
-        status, detail = "fail", f"the failure was {_RAISED} {exc}"
+        status, detail = "fail", f"{how} {exc}"
     elif exc:
         status, detail = (
             "fail",
@@ -1793,6 +2033,7 @@ class _CallIdentity:
 __all__ = [
     "CAUSES",
     "SCENARIO_KINDS",
+    "SIMULATED",
     "ScenarioResult",
     "SweepCapReached",
     "SweepReport",

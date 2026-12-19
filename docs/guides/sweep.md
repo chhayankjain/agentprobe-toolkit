@@ -129,12 +129,12 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck` and `empty_reply` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply baseline always
+`stuck`, `empty_reply` and `tool_error_reply` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply baseline always
 runs. A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
 Tools need stubs only for the kinds you request: `empty_reply` or `unknown_tool` alone runs no
 tool, so tools without a stub don't block it, while `normal_call`, `tool_fault` and `tool_empty`
-still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
+and `tool_error_reply` still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
 the agent runs.
 
 Hold the app to its own limits and check what it told the user. `over_budget="fail"` turns going
@@ -165,6 +165,47 @@ don't log or upload that output.
 A pass means the agent handled the failure without crashing, looping, re-running a call or
 losing the conversation. The model's replies are fixed text, so a sweep says nothing about
 whether a real model would answer well.
+
+## Tools that return their own errors
+
+Many tools catch their own failures and return a message instead of raising:
+
+```py
+async def web_search(query: str) -> str:
+    try:
+        ...
+    except httpx.HTTPStatusError as e:
+        return f"(search failed: {e.response.status_code})"
+```
+
+The sweep's raise scenarios don't apply to such a tool, because it can't end the request by
+raising. What matters is what the agent does with the message. Declare each tool with the
+message it really returns:
+
+```py
+report = sweep(chat, "What's new?", tools_catch_errors={"web_search": "(search failed: 503)"})
+```
+
+For each declared tool, the raise scenarios are *not applicable*, and two scenarios run instead.
+In both, the sweep returns your message in place of the tool:
+
+| Scenario | Passes when |
+|---|---|
+| the tool returns its error message, then a retry succeeds | the message reaches the model, the model's retry runs, and the retry's result reaches the model |
+| the tool keeps returning its error message | every message reaches the model (the model retries twice), and the agent stops with a reply |
+
+"Reaches the model" means the next model request carries the result under the tool-call ID the
+model used. A message the agent swallows, answers itself, or files under another call's ID fails
+with *A tool result doesn't reach the model*. An agent that raises on the message fails with *A
+tool's error message ends the request*. An agent that doesn't run the model's retry has *not
+tested* the retry. If the first tool is declared, the two-call batch returns its message instead
+of raising.
+
+These results are named **simulated error response, declared**, and the report lists the
+declared tools. They rest on your declaration: the tool's own code never runs, so a pass says
+the agent handles that message, not that the tool really catches its errors. Use the message
+your tool actually returns. A name the sweep doesn't test, or an empty message, raises
+`ProbeError`.
 
 ## Agents that call the OpenAI SDK directly
 
