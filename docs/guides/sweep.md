@@ -198,8 +198,33 @@ In both, the sweep returns your message in place of the tool:
 model used. A message the agent swallows, answers itself, or files under another call's ID fails
 with *A tool result doesn't reach the model*. An agent that raises on the message fails with *A
 tool's error message ends the request*. An agent that doesn't run the model's retry has *not
-tested* the retry. If the first tool is declared, the two-call batch returns its message instead
-of raising.
+tested* the retry. If the first tool is declared to catch errors, the two-call batch returns its
+message instead of raising.
+
+### Tools that catch some failures and not others
+
+A tool often handles one failure and lets another escape: it returns a message when the service
+answers with an error status, but a connection error or timeout still raises. Declare only the
+faults it catches, each with its message (`"error"`, `"timeout"`, `"rate_limit"`):
+
+```py
+report = sweep(
+    chat,
+    "Where is Berlin?",
+    tools_catch_errors={"geocode": {"error": "Error querying the geocoding API."}},
+)
+```
+
+The declared faults get the error-message scenarios above. The faults you don't name still
+raise in place of the tool, so a timeout that would escape your tool is still tested. Faults that
+share a message share one pair of scenarios; each different message gets its own pair.
+
+In a targeted sweep, a requested raise scenario for a declared fault is *not applicable* when
+the message declared for that same fault reached your agent in its place
+(`include=["tool_fault", "tool_error_reply"]`). If that message was never returned (its
+scenarios didn't run, or the request ended before the tool was called), nothing tested that
+fault, and it's reported as *not tested*. With different messages for errors and timeouts,
+each is tracked on its own.
 
 These results are named **simulated error response, declared**, and the report lists the
 declared tools. They rest on your declaration: the tool's own code never runs, so a pass says
