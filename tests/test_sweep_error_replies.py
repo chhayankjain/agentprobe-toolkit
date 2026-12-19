@@ -159,10 +159,128 @@ def test_an_agent_that_never_runs_the_retry_has_not_exercised_it():
     assert persistent.status == "pass", persistent
 
 
+def _catching(*faults):
+    """An agent whose search catches only *faults* and returns ERROR; others escape."""
+    caught = {"error": "ToolCallAPIError", "timeout": "ToolCallTimeout", "rate_limit": "RateLimit"}
+    names = tuple(caught[f] for f in faults)
+
+    @tool("search")
+    def search_partial(query: str) -> str:
+        """Search the web."""
+        return search.invoke({"query": query})
+
+    model = ProviderModel().bind_tools([search_partial])
+
+    def agent(question: str) -> str:
+        messages = [HumanMessage(question)]
+        for _ in range(8):
+            reply = model.invoke(messages)
+            messages.append(reply)
+            if not reply.tool_calls:
+                return reply.content
+            for call in reply.tool_calls:
+                try:
+                    result = search_partial.invoke(call["args"])
+                except Exception as exc:
+                    if not type(exc).__name__.startswith(names):
+                        raise
+                    result = ERROR
+                messages.append(ToolMessage(result, tool_call_id=call["id"]))
+        return "Stopped."
+
+    return agent
+
+
+def test_a_tool_that_catches_only_errors_still_gets_its_timeout_and_rate_limit_tested():
+    report = sweep(
+        _catching("error"),
+        "Search for news",
+        tools_catch_errors={"search": {"error": ERROR}},
+        include=["tool_fault", "tool_error_reply"],
+    )
+    faults = {r.fault: r for r in _by_kind(report, "tool_fault")}
+    assert faults["raises an error"].status == "n/a", faults
+    # Timeouts and rate limits aren't declared: they still raise, and escape this agent.
+    for fault in ("times out", "is rate limited"):
+        assert faults[fault].status == "fail" and faults[fault].causes == ["tool_failure"]
+    replies = _by_kind(report, "tool_error_reply")
+    assert [r.status for r in replies] == ["pass", "pass"], replies
+    assert all("error message for errors" in r.name for r in replies)
+    assert any("search for errors only" in n for n in report.notes)
+    assert not report.gaps  # the declared fault was tested by its error-message scenarios
+
+
+def test_faults_with_one_message_share_scenarios_and_distinct_messages_get_their_own():
+    shared = _run_partial({"error": ERROR, "timeout": ERROR})
+    assert [r.name.split(" (")[0] for r in _by_kind(shared, "tool_error_reply")] == [
+        "search returns its error message for errors and timeouts, then a retry succeeds",
+        "search keeps returning its error message for errors and timeouts",
+    ]
+    distinct = _run_partial({"error": ERROR, "rate_limit": "(search busy, try later)"})
+    assert len(_by_kind(distinct, "tool_error_reply")) == 4
+
+
+def _run_partial(per_fault):
+    return sweep(
+        _agent(),
+        "Search for news",
+        tools_catch_errors={"search": per_fault},
+        include=["tool_error_reply"],
+    )
+
+
+def test_a_requested_raise_scenario_for_a_declared_fault_is_not_a_gap_when_its_replacement_ran():
+    report = _run(_agent(), include=["tool_fault", "tool_error_reply"])
+    faults = _by_kind(report, "tool_fault")
+    assert faults and all(r.status == "n/a" for r in faults), faults
+    assert not report.gaps
+    report.assert_ok()
+
+
+def test_a_requested_raise_scenario_for_a_declared_fault_is_a_gap_when_nothing_replaced_it():
+    # Only the raise scenarios were requested, and the declaration makes them not apply:
+    # nothing tested the tool's errors, so a targeted sweep mustn't pass.
+    report = _run(_agent(), include=["tool_fault"])
+    faults = _by_kind(report, "tool_fault")
+    assert faults and all(r.status == "untested" for r in faults), faults
+    assert 'add "tool_error_reply" to include' in faults[0].detail
+    with pytest.raises(AssertionError):
+        report.assert_ok()
+
+
+def test_the_batch_raises_when_errors_themselves_are_not_declared():
+    report = sweep(
+        _agent(),
+        "Search for news",
+        tools_catch_errors={"search": {"timeout": ERROR}},
+        include=["batch"],
+    )
+    (batch,) = _by_kind(report, "batch")
+    assert SIMULATED not in batch.name
+
+
 @pytest.mark.parametrize(
     "value",
-    [{"search": ""}, {"search": "   "}, {"search": 3}, "search", ["search"]],
-    ids=["empty", "blank", "not-text", "a-string", "a-list"],
+    [
+        {"search": ""},
+        {"search": "   "},
+        {"search": 3},
+        "search",
+        ["search"],
+        {"search": {}},
+        {"search": {"crash": ERROR}},
+        {"search": {"error": ""}},
+    ],
+    ids=[
+        "empty",
+        "blank",
+        "not-text",
+        "a-string",
+        "a-list",
+        "no-faults",
+        "unknown-fault",
+        "empty-per-fault",
+    ],
 )
 def test_a_malformed_declaration_is_rejected_before_anything_runs(value):
     ran = []

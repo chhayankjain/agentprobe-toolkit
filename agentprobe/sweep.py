@@ -1134,7 +1134,7 @@ def sweep(
     text_reply: str | None = None,
     tools_from: Sequence[str] = (),
     include: Sequence[str] | None = None,
-    tools_catch_errors: Mapping[str, str] | None = None,
+    tools_catch_errors: Mapping[str, str | Mapping[str, str]] | None = None,
 ) -> SweepReport:
     """Run *agent* (``agent(question)``, sync or async) through the standard failures.
 
@@ -1162,13 +1162,18 @@ def sweep(
     ``include=["stuck"]`` to keep one finding as a regression test. Failures still fail.
     A requested kind that can't be exercised (or doesn't apply to this agent) is reported
     as not tested, so ``assert_ok()`` fails instead of passing on a scenario that never ran.
+    The exception is a raise scenario for a fault declared in ``tools_catch_errors``: it
+    stays not applicable when that tool's declared error-message scenarios ran instead.
     An unknown kind or an empty list raises :class:`~agentprobe.errors.ProbeError`.
     ``tools_catch_errors``: tools that return an error message instead of raising, each
     with the message it returns, e.g. ``{"search": "(search failed: 503)"}``. This is your
-    declaration; the sweep can't verify it. For those tools the raise scenarios don't
-    apply. Instead, the tool returns that message in place of its own code, once (the
-    model retries, and the retry succeeds) and then on every call. Each result must reach
-    the model under its tool-call ID in the next request. These scenarios are named
+    declaration; the sweep can't verify it. A tool that catches only some faults maps
+    each fault it catches to its message, e.g. ``{"geocode": {"error": "Geocoding failed."}}``
+    (faults: ``"error"``, ``"timeout"``, ``"rate_limit"``); the faults it doesn't name still
+    raise. For declared faults the raise scenarios don't apply. Instead, the tool returns
+    each declared message in place of its own code, once (the model retries, and the
+    retry succeeds) and then on every call. Each result must reach the model under its
+    tool-call ID in the next request. These scenarios are named
     "simulated error response, declared", and passing them doesn't show that the tool
     handles its own errors.
     """
@@ -1225,11 +1230,18 @@ def sweep(
             f"its tools are: {_and(names) or 'none'}"
         )
     if declared:
+        partial = [
+            f"{t} for {_and([_FAULT_WORDS[_FAULTS[f]] for f in faults])} only"
+            for t, faults in sorted(declared.items())
+            if len(faults) < len(_FAULTS)
+        ]
         report.notes.append(
             f"tools_catch_errors: {_and(sorted(declared))} declared to return an error message "
-            "instead of raising. Not verified: scenarios marked "
-            f'"{SIMULATED}" return that message in place of the tool, and these tools\' '
-            "raise scenarios don't apply."
+            "instead of raising"
+            + (f" ({'; '.join(partial)})" if partial else "")
+            + ". Not verified: scenarios marked "
+            f'"{SIMULATED}" return that message in place of the tool, and the raise '
+            "scenarios for declared faults don't apply."
         )
     if not schemas:
         report.notes.append(_no_tools_note(discovery.policy))
@@ -1317,32 +1329,80 @@ def sweep(
             "problem above)."
         )
     if include is not None:
-        _require_requested(report, wanted)
+        _require_requested(report, wanted, declared)
     return report
 
 
-def _declared_errors(value: Mapping[str, str] | None) -> dict[str, str]:
+#: Tool faults a declaration can name, and how each reads in a scenario name.
+_FAULTS = {"error": "raises an error", "timeout": "times out", "rate_limit": "is rate limited"}
+
+#: What a tool returns instead of raising, per fault: {tool: {"error": message, ...}}.
+Declared = dict[str, dict[str, str]]
+
+
+def _declared_errors(value: Mapping[str, str | Mapping[str, str]] | None) -> Declared:
+    """Normalise tools_catch_errors: a message covers every fault; a mapping names the
+    faults the tool catches, and the ones it doesn't name still raise."""
     if value is None:
         return {}
-    example = 'e.g. tools_catch_errors={"search": "(search failed: 503)"}'
+    example = (
+        'e.g. tools_catch_errors={"search": "(search failed: 503)"}, or per fault '
+        '{"search": {"error": "(search failed: 503)"}}'
+    )
     if not isinstance(value, Mapping):
         raise ProbeError(
             f"tools_catch_errors maps each tool name to the error message it returns, {example}"
         )
-    for name, message in value.items():
-        if not isinstance(name, str) or not isinstance(message, str) or not message.strip():
+    out: Declared = {}
+    for name, given in value.items():
+        if not isinstance(name, str):
+            raise ProbeError(f"tools_catch_errors keys are tool names, {example}")
+        per = dict.fromkeys(_FAULTS, given) if isinstance(given, str) else given
+        if not isinstance(per, Mapping) or not per:
+            raise ProbeError(f"tools_catch_errors needs an error message for {name!r}, {example}")
+        unknown = [k for k in per if k not in _FAULTS]
+        if unknown:
             raise ProbeError(
-                f"tools_catch_errors needs a non-empty error message for each tool, {example}"
+                f"tools_catch_errors[{name!r}] names {_and([repr(k) for k in unknown])}; "
+                f"the faults are {_and([repr(k) for k in _FAULTS])}"
             )
-    return dict(value)
+        for message in per.values():
+            if not isinstance(message, str) or not message.strip():
+                raise ProbeError(
+                    f"tools_catch_errors needs a non-empty error message for {name!r}, {example}"
+                )
+        out[name] = {k: per[k] for k in _FAULTS if k in per}
+    return out
 
 
-def _require_requested(report: SweepReport, wanted: frozenset[str]) -> None:
-    """A targeted sweep must not pass on a requested scenario that never ran."""
+def _message_groups(faults: Mapping[str, str]) -> list[tuple[list[str], str]]:
+    """The declared messages, each with the faults that return it, in fault order."""
+    groups: dict[str, list[str]] = {}
+    for fault, message in faults.items():
+        groups.setdefault(message, []).append(fault)
+    return [(keys, message) for message, keys in groups.items()]
+
+
+def _require_requested(report: SweepReport, wanted: frozenset[str], declared: Declared) -> None:
+    """A targeted sweep must not pass on a requested scenario that never ran.
+
+    A raise scenario for a fault the tool is declared to catch stays n/a when that tool's
+    declared error-message scenarios ran instead: the request was met another way. If they
+    didn't run, nothing tested that fault, so it's a gap."""
+    replaced = {
+        r.tool
+        for r in report.results
+        if r.kind == "tool_error_reply" and r.status not in ("n/a", "untested")
+    }
     for r in report.results:
-        if r.kind in wanted and r.status == "n/a":
-            r.status = "untested"
-            r.detail = f"requested, but it doesn't apply here: {r.detail}"
+        if r.kind not in wanted or r.status != "n/a":
+            continue
+        if r.kind == "tool_fault" and r.tool in declared and r.tool in replaced:
+            continue
+        r.status = "untested"
+        r.detail = f"requested, but it doesn't apply here: {r.detail}"
+        if r.kind == "tool_fault" and r.tool in declared and "tool_error_reply" not in wanted:
+            r.detail += '; add "tool_error_reply" to include to test the declared message'
     ran = {r.kind for r in report.results}
     for kind in SCENARIO_KINDS:
         if kind in wanted and kind not in ran:
@@ -1368,23 +1428,48 @@ def _tool_scenarios(
     covered: list[str],
     args_for: Callable[[str], dict[str, Any]],
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
-    declared: Mapping[str, str] | None = None,
+    declared: Declared | None = None,
 ) -> None:
     declared = declared or {}
     if not wanted & _PER_TOOL_KINDS:
         return
-    faults: list[tuple[str, str, Callable[[Any, str], Any]]] = [
-        ("raises an error", "tool_fault", lambda p, t: p.on(t).always_fail(with_="api_error")),
-        ("times out", "tool_fault", lambda p, t: p.on(t).always_fail(with_="timeout")),
-        ("is rate limited", "tool_fault", lambda p, t: p.on(t).always_fail(with_="rate_limit")),
-        ("returns nothing", "tool_empty", lambda p, t: p.on(t).returns("", times=None)),
+    # (label, kind, fault key a declaration can name, rule)
+    faults: list[tuple[str, str, str | None, Callable[[Any, str], Any]]] = [
+        (
+            _FAULTS["error"],
+            "tool_fault",
+            "error",
+            lambda p, t: p.on(t).always_fail(with_="api_error"),
+        ),
+        (
+            _FAULTS["timeout"],
+            "tool_fault",
+            "timeout",
+            lambda p, t: p.on(t).always_fail(with_="timeout"),
+        ),
+        (
+            _FAULTS["rate_limit"],
+            "tool_fault",
+            "rate_limit",
+            lambda p, t: p.on(t).always_fail(with_="rate_limit"),
+        ),
+        ("returns nothing", "tool_empty", None, lambda p, t: p.on(t).returns("", times=None)),
     ]
     faults = [f for f in faults if f[1] in wanted]
+
+    def caught(tool: str, key: str | None) -> bool:
+        """The tool is declared to return a message for this fault instead of raising."""
+        return key is not None and key in declared.get(tool, {})
 
     def blocked(tool: str, detail: str, run: _Run | None = None) -> None:
         """The normal call can't be used, so this tool's requested scenarios don't run."""
         if tool in declared and "tool_error_reply" in wanted:
-            for name in _error_reply_names(tool):
+            names = [
+                n
+                for keys, _ in _message_groups(declared[tool])
+                for n in _error_reply_names(tool, keys)
+            ]
+            for name in names:
                 report.results.append(
                     ScenarioResult(
                         name,
@@ -1398,8 +1483,8 @@ def _tool_scenarios(
                 )
         if "normal_call" in wanted:
             return
-        for label, kind, _rule in faults:
-            if tool in declared and kind == "tool_fault":
+        for label, kind, key, _rule in faults:
+            if caught(tool, key):
                 continue
             report.results.append(
                 ScenarioResult(
@@ -1477,8 +1562,8 @@ def _tool_scenarios(
                     tool=tool,
                 )
             )
-        for label, kind, rule in faults:
-            if tool in declared and kind == "tool_fault":
+        for label, kind, key, rule in faults:
+            if caught(tool, key):
                 report.results.append(
                     ScenarioResult(
                         f"{tool} {label}",
@@ -1537,13 +1622,20 @@ def _tool_scenarios(
                 )
             )
         if tool in declared and "tool_error_reply" in wanted:
-            _error_reply_scenarios(report, execute, policy, tool, args, declared[tool])
+            for keys, message in _message_groups(declared[tool]):
+                _error_reply_scenarios(report, execute, policy, tool, args, message, keys)
 
 
-def _error_reply_names(tool: str) -> tuple[str, str]:
+def _error_reply_names(tool: str, faults: list[str] | None = None) -> tuple[str, str]:
+    """Scenario names; a declaration that covers only some faults says which."""
+    which = (
+        ""
+        if faults is None or len(faults) == len(_FAULTS)
+        else f" for {_and([_FAULT_WORDS[_FAULTS[f]] for f in faults])}"
+    )
     return (
-        f"{tool} returns its error message, then a retry succeeds ({SIMULATED})",
-        f"{tool} keeps returning its error message ({SIMULATED})",
+        f"{tool} returns its error message{which}, then a retry succeeds ({SIMULATED})",
+        f"{tool} keeps returning its error message{which} ({SIMULATED})",
     )
 
 
@@ -1554,12 +1646,13 @@ def _error_reply_scenarios(
     tool: str,
     args: dict[str, Any],
     error_text: str,
+    faults: list[str] | None = None,
 ) -> None:
     """The tool returns the user's declared error message in place of its own code: once
     (the model retries and the retry succeeds), then on every call (the model retries
     twice, then must be answered). Both check, by tool-call ID, that every result reached
     the model in the request after its call."""
-    retry_name, persist_name = _error_reply_names(tool)
+    retry_name, persist_name = _error_reply_names(tool, faults)
     run = execute(
         policy("error_retry", [(tool, args)]),
         lambda p: p.on(tool).returns(error_text, times=1),
@@ -1671,7 +1764,7 @@ def _model_scenarios(
     max_model_calls: int,
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
     over_budget: str = "warn",
-    declared: Mapping[str, str] | None = None,
+    declared: Declared | None = None,
 ) -> None:
     if names and "unknown_tool" in wanted:
         # The model calls a tool that doesn't exist: no real tool can run.
@@ -1813,14 +1906,15 @@ def _batch_scenario(
     covered: list[str],
     schemas: dict[str, dict[str, Any]],
     args_for: Callable[[str], dict[str, Any]],
-    declared: Mapping[str, str] | None = None,
+    declared: Declared | None = None,
 ) -> None:
     """Two tool calls at once, the first one fails. A pass needs evidence of both halves:
     the injected failure fired, and another call in the batch returned. A first tool
-    declared in tools_catch_errors returns its error message instead of raising."""
+    declared in tools_catch_errors to catch errors returns its error message instead of
+    raising."""
     declared = declared or {}
     first = covered[0]
-    simulated = first in declared
+    simulated = "error" in declared.get(first, {})
     name = f"two tool calls, one fails ({SIMULATED})" if simulated else "two tool calls, one fails"
     args = args_for(first)
     variant = _variant(schemas[first], args)
@@ -1832,7 +1926,9 @@ def _batch_scenario(
         report.results.append(ScenarioResult(name, "n/a", "needs two distinct calls", kind="batch"))
         return
     if simulated:
-        run = execute(policy("call", pair), lambda p: p.on(first).returns(declared[first], times=1))
+        run = execute(
+            policy("call", pair), lambda p: p.on(first).returns(declared[first]["error"], times=1)
+        )
     else:
         run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_="api_error"))
     ident = _CallIdentity(run, pair, schemas)
