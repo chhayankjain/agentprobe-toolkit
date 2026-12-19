@@ -14,6 +14,13 @@ We follow [Semantic Versioning](https://semver.org/):
 A published version is immutable. If a release is wrong, yank it on PyPI and ship a patch release;
 never try to re-upload the same version number.
 
+## Cadence
+
+The target is at most one planned minor release a month, with no obligation to release every
+month. Features build up on `main` under `[Unreleased]` in the changelog until a release. Patch
+releases carry confirmed bug fixes only. A serious security or wrong-results bug in a published
+version can still justify an out-of-cycle patch release.
+
 ## One-time setup (done once per PyPI account)
 
 1. **GitHub environments.** In the repo settings create two environments, `pypi` and `testpypi`.
