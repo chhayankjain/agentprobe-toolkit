@@ -60,17 +60,39 @@ Details are in the [changelog](CHANGELOG.md).
 
 Now: AgentProbe on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental since 1.8; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
 
-## Planned: 1.10, delivery checks (January or later)
+## Planned: 1.10 to 1.12, find agent failures you didn't think to test
 
-Plan: [design/1.10-delivery-checks-and-mutations.md](design/1.10-delivery-checks-and-mutations.md). Checking what actually reached the model, call by call, is the focus.
+Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). AgentProbe runs your agent against tool failures, rate limits, malformed arguments and runaway model loops offline in pytest. You can keep a finding as a regression test by selecting that scenario in a targeted sweep. The next three releases focus on clearer findings, comparisons on pull requests and verified test generation, in that order.
+
+**1.10: trust and discovery** (January or later; delivery checks planned in [design/1.10-delivery-checks-and-mutations.md](design/1.10-delivery-checks-and-mutations.md))
 
 | | Issue |
 |---|---|
-| Scripted tool-call arguments computed from earlier tool results | #205 |
-| Assert that each tool result reached the call that asked for it | #206 |
+| Check that each tool result reached the call that asked for it | #206 |
 | Check a specific request or call (`request=`, `before_call=`, `occurrence=`), if ready | #210 |
+| Scripted tool-call arguments computed from earlier tool results | #205 |
+| Tools that return their own error messages: realistic error responses and retries | #213 |
+| A README that leads with what `sweep()` finds | #227 |
+| Failure reports that say what happened, from the call log | #72 |
 
-**Research alongside 1.10:** mutation runs that show which agent failures an existing test suite misses, without changing the suite (#207). The work is validation on independent projects' test suites first, then assertion suggestions checked against the run. Mutations ship as experimental in 1.11.0 at the earliest, and only after that validation.
+**1.11: CI adoption**
+
+| | Issue |
+|---|---|
+| Every pull request shows how behaviour under failure changed from main | #224 |
+| Results on the GitHub Actions job page | #228 |
+| Which tools were tested against which failures | #104 |
+| Mutation runs on your existing tests, experimental, once validated | #207, #225 |
+
+**1.12: automated regression engineering**
+
+| | Issue |
+|---|---|
+| Generated regression tests, verified to catch the failure | #221 |
+| HTTP-level faults that run the tool's real error handling | #220 |
+| Fail when a retry repeats a charge, refund or notification | #222 |
+
+**Research alongside:** independent open-source agents (#216), whose results are published with replay scripts, and turning a recorded failing run into an offline test (#223).
 
 ## Planned: silent failures and the MCP fault proxy
 
@@ -89,9 +111,7 @@ Design-partner feedback (#68) decides the order (milestone *Backlog: chosen by d
 |---|---|
 | More outcome assertions, such as "admits failure" | #70 |
 | Live mode for real models, cost guards, pass-rate thresholds (scripted mode shipped in 1.6) | #71 |
-| Failure reports: richer terminal diagnostics and JUnit output for CI viewers | #72 |
-| Fault coverage report: which tools were tested against which faults | #104 |
-| Record and replay model responses | #105 |
+| Record and replay model responses (needed by #223) | #105 |
 | More CI recipes; a packaged GitHub Action only on demand | #73 |
 
 **More fault types** (after the data faults, #75 and #76)
