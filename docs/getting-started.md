@@ -12,7 +12,27 @@ This page takes about five minutes and needs no model or API key.
 pip install "agentprobe-toolkit>=1.9.1" pytest
 ```
 
-Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
+Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph, `sweep()` and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
+
+## Already have a LangChain or LangGraph agent? Start with a sweep
+
+One call runs it through tool errors, timeouts, rate limits, empty results, invalid tool calls, a looping model and an empty reply, with no scenarios to write and no API key:
+
+```bash
+pip install "agentprobe-toolkit[langchain]>=1.9.1" pytest
+```
+
+```py
+from agentprobe.sweep import sweep
+
+from my_app import chat  # your entry point: chat(question) or chat(question, session_id)
+
+
+def test_the_agent_survives_failures():
+    sweep(chat, "Where is order 42?").assert_ok()
+```
+
+The report groups what failed by cause, with the usual fix for each. [Sweep an agent for failures](guides/sweep.md) covers what it runs and how to keep a finding fixed. The rest of this page writes a fault test by hand, for a failure you already have in mind.
 
 ## The one requirement
 

@@ -11,6 +11,7 @@
 - If installing one `tools_from` registry as stubs raised (for example a `collections.defaultdict` registry, which cannot be rebuilt from items), registries installed before it stayed stubbed after `sweep()` raised, so later code in the same process saw stub results instead of the real tools. The sweep now restores every registry it installed, in reverse order, and the original error still propagates (#204).
 
 ### Changed
+- The README, docs home page and PyPI summary lead with what `sweep()` finds: "Find agent failures you didn't think to test", one call, and the real report from `examples/sweep`. Getting started opens with a sweep for existing LangChain and LangGraph agents, and the sweep guide comes first in the docs. The example's tests now fail if any page shows sweep output that a real run doesn't print; the adopt guide's copy, trimmed by hand, is now the real output (#227).
 - `nox` runs the checks CI runs: `nox -s tests`, `lint`, `typecheck`, `docs` and `sdist_tests` in `noxfile.py` mirror the jobs in `.github/workflows/ci.yml`, and CI calls the same sessions. `nox` is in the `dev` extra; CONTRIBUTING lists the sessions (#83).
 
 ### Fixed

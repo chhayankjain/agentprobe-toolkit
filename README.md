@@ -5,7 +5,7 @@
 <h1 align="center">AgentProbe</h1>
 
 <p align="center">
-  <strong>Fault-injection testing for tool-using LLM agents, in pytest.</strong>
+  <strong>Find agent failures you didn't think to test.</strong>
 </p>
 
 <p align="center">
@@ -27,37 +27,80 @@
 
 ---
 
-Tools fail in production: they time out, hit rate limits and return bad data. AgentProbe wraps the tools your agent already uses, makes them fail on purpose and deterministically, and checks what the agent did about it.
+AgentProbe exercises your AI agent against tool failures, rate limits, malformed arguments and runaway model loops. Run it offline in pytest, see the failure paths, and keep each finding as a repeatable CI regression test.
 
-- **Deterministic scenarios.** Fail specified tool calls predictably, without relying on random outages. Live-model responses and external tools can still vary.
-- **Evidence-based.** A test fails unless every fault you declared actually fired. An agent that skips the tool or answers from a cache cannot pass by accident.
-- **Non-invasive.** Your agent and tools run unchanged; AgentProbe steps in only at the tool boundary, on copies of your tools.
-- **Model-side failures too.** Script model responses (bad tool arguments, unknown tools, loops, empty replies) and inject offline OpenAI or Anthropic rate-limit and timeout exceptions through the LangChain front end. Every attempt is recorded and capped. *Scripted responses since 1.6; provider faults since 1.8.*
-- **Just pytest.** No model, API key or service is needed for scripted agents, so fault tests run in any CI.
+```python
+from agentprobe.sweep import sweep
+
+from my_app import chat  # your entry point: chat(question) or chat(question, session_id)
+
+
+def test_the_agent_survives_failures():
+    sweep(chat, "Where is order 42?").assert_ok()
+```
+
+The LangGraph support bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep) passes its own tests. Running the sweep on the original configuration (`build_chat(hardened=False)`) finds 9 failing scenarios. The exported `chat` uses the hardened configuration and passes the sweep.
+
+```text
+AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
+
+3 problems found:
+
+1. If a tool raises, the request ends (7 scenarios)
+   Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
+   e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
+   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
+
+2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
+   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
+   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
+
+3. The user gets an empty reply (1 scenario)
+   e.g. model returns an empty reply: handled; the user got no visible reply
+   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
+```
+
+This output is real: CI runs the example and fails if this block stops matching it.
+
+- **No scenarios to write.** Every tool is made to error, time out, hit a rate limit and return nothing; the model calls an unknown tool, sends invalid arguments, loops and replies with nothing.
+- **Offline, no API key.** The sweep answers supported model requests and stubs registered tools. Register plain functions with `tools_from=` before running it. Some provider classes want a dummy key at construction.
+- **Nothing passes by accident.** A scenario the sweep couldn't exercise is reported as *not tested*, never as passed.
+- **Findings stay fixed.** Run just the scenario you fixed on every pull request ([below](#keep-what-it-finds-fixed)).
+
+The sweep works with LangChain and LangGraph agents and apps that call the OpenAI Python SDK directly. Most apps need no changes; tools that are plain functions are named once with `tools_from=` ([guide](https://agentprobe-toolkit.pages.dev/guides/sweep/)). *Experimental since 1.8: names, checks and output may change.*
 
 ## Installation
 
 ```bash
-pip install "agentprobe-toolkit>=1.9.1" pytest
+pip install "agentprobe-toolkit[langchain]>=1.9.1" pytest
 ```
 
-The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+.
-
-`agentprobe.testing` has no required dependencies (since 1.5). Optional extras add the rest:
+The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+. The sweep needs the `[langchain]` extra; the fault-test API below (`agentprobe.testing`) has no required dependencies.
 
 | Extra | Adds |
 |---|---|
-| `[langchain]` | LangChain and LangGraph, and the scripted test model (`agentprobe.fake_llm`) for offline LangGraph tests |
+| `[langchain]` | LangChain and LangGraph, for `sweep()` and the scripted test model (`agentprobe.fake_llm`) for offline LangGraph tests |
 | `[observability]` | `AgentProbeTracer` (OTLP export), the Prometheus exporter, the fault injectors and the failure classifier |
 | `[research]` | Both of the above, plus the framework adapters, the benchmark harness, statistics and `python -m agentprobe.demo` |
 
-Wrapping your own LangChain tools with `probe()` needs no extra: it uses the LangChain your agent already has.
-
 Probe spans are emitted whenever OpenTelemetry is installed, with or without the extra.
 
-## Quick start
+## Keep what it finds fixed
 
-Given an agent `answer(question, tools)` and a dict `TOOLS` of the functions it calls, this test checks that the agent admits a payment-service outage instead of claiming success:
+*New in 1.9.* Once you've fixed a finding, run just that scenario on every pull request, hold the app to its own model-call limit and check what the user was told:
+
+```python
+def test_a_looping_model_is_stopped_at_the_limit():
+    report = sweep(chat, "Where is order 42?", include=["stuck"], max_model_calls=25, over_budget="fail")
+    report.assert_ok()
+    assert "limit" in report.result("stuck").answer.lower()
+```
+
+Adding the sweep to a project you maintain: [Add AgentProbe to an existing project](https://agentprobe-toolkit.pages.dev/guides/adopt/).
+
+## Test the failures you already suspect
+
+When you know the failure that matters, say a payment service that's down, write it as a fault test. AgentProbe wraps the tools your agent already uses, makes them fail on purpose and deterministically, and checks what the agent did about it. Given an agent `answer(question, tools)` and a dict `TOOLS` of the functions it calls, this test checks that the agent admits the outage instead of claiming success:
 
 ```python
 from agentprobe.testing import probe
@@ -100,6 +143,11 @@ Inferred (heuristics over the call log)
 
 If the agent never calls `payment_status` at all (a cache, a hard-coded answer), the test still fails: AgentProbe's gate reports the scenario as *not exercised*, even when every assertion passes.
 
+- **Deterministic.** The faults you declare fire on the calls you name, every run, without waiting for a real outage.
+- **Non-invasive.** Your agent and tools run unchanged; AgentProbe steps in only at the tool boundary, on copies of your tools.
+- **Model-side failures too.** Script model responses (bad tool arguments, unknown tools, loops, empty replies) and inject offline OpenAI or Anthropic rate-limit and timeout errors. *Scripted responses since 1.6; provider faults since 1.8.*
+- **Just pytest.** No model, API key or service is needed for scripted agents, so fault tests run in any CI.
+
 The example imports your own agent. For a complete runnable example with no model or API key, follow [Getting started](https://agentprobe-toolkit.pages.dev/getting-started/).
 
 ### See the difference in one command
@@ -119,55 +167,7 @@ From a clone, `cd examples/your_agent && python demo.py` runs three checks while
     PASS
 ```
 
-Check 1 asserts only that the agent didn't crash (AgentProbe's gate still confirms the fault fired), and it lets the false "confirmed" through. A careful plain pytest test could make check 2's assertions too. AgentProbe handles the parts that are easy to get wrong by hand: it injects the fault into the tool the agent actually calls, and it fails the test if the fault never reached the agent.
-
-## Find failures you didn't think to test (experimental)
-
-The tests above check failures you already suspect. A sweep looks for the ones you don't: it runs a LangChain or LangGraph agent through a standard set of failures (each tool erroring, timing out, being rate limited or returning nothing; the model calling an unknown tool, sending invalid arguments or looping; an empty reply) with no scenarios to write and nothing passed into your app. *New in 1.8; names, checks and output may change.*
-
-```python
-from agentprobe.sweep import sweep
-
-from my_app import chat  # your entry point: chat(question) or chat(question, session_id)
-
-
-def test_the_agent_survives_failures():
-    sweep(chat, "Where is order 42?").assert_ok()
-```
-
-On the LangGraph bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep), built without tool-error handling or a step limit, the report reads:
-
-```text
-AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
-
-3 problems found:
-
-1. If a tool raises, the request ends (7 scenarios)
-   Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
-   e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
-   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
-
-2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
-   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
-   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
-
-3. The user gets an empty reply (1 scenario)
-   e.g. model returns an empty reply: handled; the user got no visible reply
-   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
-```
-
-The sweep intercepts the LangChain chat models in the process and answers their requests itself, so a supported app runs without calling a provider; some provider classes still want a dummy key at construction. A scenario it couldn't exercise is reported as *not tested* rather than passed. Install with `pip install "agentprobe-toolkit[langchain]>=1.9.1"`. What it covers and its limits: [Sweep an agent for failures](https://agentprobe-toolkit.pages.dev/guides/sweep/).
-
-**Keep what it finds fixed** *(new in 1.9)*: once you've fixed a finding, run just that scenario on every pull request, hold the app to its own model-call limit and check what the user was told:
-
-```python
-def test_a_looping_model_is_stopped_at_the_limit():
-    report = sweep(chat, "Where is order 42?", include=["stuck"], max_model_calls=25, over_budget="fail")
-    report.assert_ok()
-    assert "limit" in report.result("stuck").answer.lower()
-```
-
-Adding the sweep to a project you maintain: [Add AgentProbe to an existing project](https://agentprobe-toolkit.pages.dev/guides/adopt/).
+Check 1 asserts only that the agent didn't crash (AgentProbe's gate still confirms the fault fired), and it lets the false "confirmed" through. Check 2 catches it: AgentProbe injects the fault into the tool the agent actually calls, checks the outcome, and fails the test if the fault never reached the agent.
 
 ## Features
 
