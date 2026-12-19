@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
 
 import pytest
 
@@ -365,3 +366,25 @@ def test_tool_code_outside_the_stubs_stops_the_sweep():
     assert report.failures[0].causes == ["escaped"]
     assert any("stopped early" in note for note in report.notes)
     assert len(REAL_RUNS) == 1  # the one uncovered call, then nothing more ran
+
+
+def _registry_tool() -> str:
+    return "real result"
+
+
+PLAIN_REGISTRY = {"registry_tool": _registry_tool}
+# Rebuilding a defaultdict as a stub registry raises TypeError: its first
+# argument is the default factory, not an iterable of items.
+DEFAULTDICT_REGISTRY: defaultdict[str, object] = defaultdict(None, {"other_tool": _registry_tool})
+
+
+def test_sweep_restores_previous_registry_if_installing_another_fails():
+    original = PLAIN_REGISTRY
+    with pytest.raises(TypeError):
+        sweep(
+            lambda question: "hi",
+            "Where is order 42?",
+            tools_from=[f"{__name__}:PLAIN_REGISTRY", f"{__name__}:DEFAULTDICT_REGISTRY"],
+        )
+    assert PLAIN_REGISTRY is original
+    assert PLAIN_REGISTRY["registry_tool"]() == "real result"

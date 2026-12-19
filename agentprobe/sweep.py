@@ -841,15 +841,19 @@ class _Runner:
             with p.intercept(policy, tools="stub", stub_result=STUB_RESULT):
                 saved = [(module, attr, getattr(module, attr)) for module, attr in self.tools_from]
                 params: dict[str, list[str]] = {}
-                for module, attr, original in saved:
-                    setattr(module, attr, _stub_registry(p, original, params))
+                installed = 0
                 try:
+                    for module, attr, original in saved:
+                        setattr(module, attr, _stub_registry(p, original, params))
+                        installed += 1
                     run = self._turns(p, policy, extra, rules)
                     run.covered = covered_tool_names() | self.registry
                     run.params = params
                     return run
                 finally:
-                    for module, attr, original in saved:
+                    # Restore only what was installed, newest first: if building a
+                    # later registry raised, the earlier ones must not stay stubbed.
+                    for module, attr, original in reversed(saved[:installed]):
                         setattr(module, attr, original)
 
     def _turns(
