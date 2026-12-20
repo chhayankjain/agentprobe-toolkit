@@ -122,3 +122,32 @@ def test_an_exception_whose_str_raises_still_fails_the_scenario():
 
     result = sweep(agent, "Where is order 42?", include=["stuck"]).result("stuck")
     assert result.status == "fail" and "Unprintable" in result.detail, result
+
+
+# Ordinary binary data: no credential pattern matches it, so only the binary handling
+# can keep it out of the sweep's output.
+PLAIN = b"zebra-payload-0042"
+
+
+def test_a_binary_follow_up_answer_is_shown_by_type_and_size():
+    def agent(question: str, session_id: str):
+        if "follow-up" in question:
+            return PLAIN  # answers the follow-up itself, without the model
+        reply = _MODEL.invoke([HumanMessage(question)])
+        return str(reply.content) or "ok"
+
+    report = sweep(agent, "Where is order 42?", include=["normal_call"])
+    shown = _everything_shown(report)
+    assert "never reached the model" in shown
+    assert "zebra-payload" not in shown
+    assert f"<bytes, {len(PLAIN)} bytes>" in shown
+    with pytest.raises(AssertionError) as failed:
+        report.assert_ok()
+    assert "zebra-payload" not in str(failed.value)
+
+
+def test_a_binary_answer_without_a_model_call_is_shown_by_type_and_size():
+    with pytest.raises(ProbeError) as err:
+        sweep(lambda question: PLAIN, "Where is order 42?")
+    assert "zebra-payload" not in str(err.value)
+    assert f"<bytes, {len(PLAIN)} bytes>" in str(err.value)
