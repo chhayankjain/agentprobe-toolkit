@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.9.3] - 2026-12-20
+
+> **Note:** a bug-fix release: two sweep messages now show a binary answer by type and size, as reports do.
+
 ### Fixed
 - Sweep output showed a binary answer's content in two places: the note when a follow-up question never reached the model ("the agent answered ..."), and the `ProbeError` when the agent never called a model. Both now show the answer as reports do, binary data by type and size (`<bytes, 18 bytes>`), redacted.
 
