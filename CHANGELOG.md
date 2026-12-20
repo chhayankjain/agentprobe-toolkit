@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- `--agentprobe-report` wrote through a temporary file with a predictable name (`.<report>.<pid>.tmp`) next to the report, which a symlink planted in a shared directory could redirect. The plugin now creates the temporary file with a random name, exclusively and readable by its owner only, then moves it into place; the report keeps that mode (0600 on Linux and macOS). A failed write removes the temporary file and leaves the previous report in place. A report whose data had dictionary keys that can't be sorted together (an `int` and a `str`) aborted the test session; it's now written unsorted.
+
 ## [1.9.1] - 2026-12-18
 
 > **Note:** upgrade if you run `sweep()` in CI. Sweep output (the report, `table()`, each result's `detail`, `error` and `followup`, and the `AssertionError` from `assert_ok()`) could print secrets from your app's exception messages and replies; it's now redacted like reports. Also new: a scenario that ends with an empty reply fails, so a sweep that passed on 1.9.0 can fail now, and the sweep streams its scripted replies as tokens, so streaming routes are tested as they run.

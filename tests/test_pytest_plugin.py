@@ -7,6 +7,8 @@ with the plugin loaded through its installed entry point, as users get it.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 from importlib.metadata import entry_points
 
@@ -454,3 +456,61 @@ def test_skipped_in_setup(skip_in_setup):
     setup = entries["test_skipped_in_setup"]
     assert setup["phases"] == {"setup": "skipped", "teardown": "failed"}
     assert setup["outcome"] == "error"
+
+
+_ONE_TEST = """
+def test_passes(probe):
+    probe.run(lambda q: "ok", "q").assert_no_crash()
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_the_report_is_written_owner_only_without_leftovers(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(_ONE_TEST)
+    old = os.umask(0o002)  # a permissive umask must not widen the report
+    try:
+        result = pytester.runpytest("--agentprobe-report=agentprobe.json")
+    finally:
+        os.umask(old)
+    result.assert_outcomes(passed=1)
+    report = pytester.path / "agentprobe.json"
+    assert stat.S_IMODE(report.stat().st_mode) == 0o600
+    assert json.loads(report.read_text())["tests"]
+    assert not list(pytester.path.glob(".agentprobe.json.*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_a_planted_temporary_name_is_never_followed(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(_ONE_TEST)
+    victim = pytester.path / "victim.txt"
+    victim.write_text("untouched")
+    # The old writer used a predictable name: .<report>.<pid>.tmp. Plant links for a
+    # range of names; the new writer picks a random, exclusive one instead.
+    for pid in range(os.getpid(), os.getpid() + 50):
+        (pytester.path / f".agentprobe.json.{pid}.tmp").symlink_to(victim)
+    pytester.runpytest_inprocess("--agentprobe-report=agentprobe.json").assert_outcomes(passed=1)
+    assert victim.read_text() == "untouched"
+    assert not (pytester.path / "agentprobe.json").is_symlink()
+
+
+def test_a_failed_write_keeps_the_previous_report(tmp_path, monkeypatch) -> None:
+    from agentprobe import pytest_plugin
+
+    target = tmp_path / "agentprobe.json"
+    target.write_text('{"previous": true}\n')
+
+    def broken_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pytest_plugin.os, "replace", broken_replace)
+    with pytest.raises(OSError, match="disk full"):
+        pytest_plugin._write_private(target, '{"new": true}\n')
+    assert target.read_text() == '{"previous": true}\n'
+    assert [p.name for p in tmp_path.iterdir()] == ["agentprobe.json"]
+
+
+def test_keys_that_cant_be_sorted_still_produce_a_report() -> None:
+    from agentprobe import pytest_plugin
+
+    text = pytest_plugin._dump({"tests": [{"args": {1: "a", "b": 2}}]})
+    assert json.loads(text) == {"tests": [{"args": {"1": "a", "b": 2}}]}
