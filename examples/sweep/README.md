@@ -15,7 +15,7 @@ No API key and no live requests: the model is intercepted and the tools are stub
 `test_sweep_support_bot.py` is one call per test, with no scenarios to write.
 
 ```bash
-pip install "agentprobe-toolkit[langchain]>=1.9.2" langchain-openai pytest
+pip install "agentprobe-toolkit[langchain]>=1.9.3" langchain-openai pytest
 pytest examples/sweep -v -s
 ```
 

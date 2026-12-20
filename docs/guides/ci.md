@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install "agentprobe-toolkit==1.9.2" pytest
+      - run: pip install "agentprobe-toolkit==1.9.3" pytest
       # Point this at the folder with your fault tests. Tests marked `integration`
       # (real models) are left for the nightly run below.
       - run: pytest tests/ -m "not integration" --junitxml=agentprobe-results.xml
@@ -98,7 +98,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install "agentprobe-toolkit==1.9.2" pytest
+      - run: pip install "agentprobe-toolkit==1.9.3" pytest
       # With a real key present, load only the plugins you name: add -p for any
       # other plugin your tests need (for example -p anyio).
       - run: >-

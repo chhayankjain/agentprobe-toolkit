@@ -75,12 +75,19 @@ python -m venv /tmp/sdk && /tmp/sdk/bin/pip install "$(ls $PWD/dist/*.whl)[langc
 
 ### 1. Prepare the release branch
 
-```bash
-git checkout main && git pull
-git checkout -b prepare/vX.Y.Z
-```
+Choose the base once and use it for the preparation PR and TestPyPI rehearsal.
+Use `main` for a release from development. When `main` already contains work for
+the next minor version, prepare patches on the maintenance line for the version
+being fixed. For example, use `release/1.9.x` for a 1.9 patch while 1.10 is in development.
 
-Use `prepare/`, not `release/`: branches matching `release/*` are long-lived maintenance lines (such as `release/1.6.x`, where patch releases for an older minor version are made), and a repository rule stops them from being deleted.
+Wait for the fixes to merge into that base before creating the preparation branch.
+This keeps rebased copies of the fixes out of the version bump.
+
+```bash
+base=main  # For a maintenance release, set this to the release branch instead.
+git fetch origin
+git switch --no-track -c prepare/vX.Y.Z "origin/$base"
+```
 
 ### 2. Bump version numbers
 
@@ -89,7 +96,7 @@ Update in **three** places (the test suite checks they agree):
 - `agentprobe/__init__.py` → `__version__ = "X.Y.Z"`
 - `CITATION.cff` → `version: "X.Y.Z"` and `date-released`
 
-Also update the supported-versions table in `SECURITY.md`.
+Update the install examples, CI pins, verification commands in `SECURITY.md` and release row in `ROADMAP.md`. Check the supported versions table when support changes.
 
 ### 3. Update CHANGELOG.md
 
@@ -112,11 +119,17 @@ Add a new section at the top with the release date and changes:
 ```bash
 git add -A && git commit -m "Bump version to X.Y.Z"
 git push -u origin prepare/vX.Y.Z
-gh pr create --title "Release vX.Y.Z" --base main
-# Merge the PR, then:
-git checkout main && git pull
-git tag vX.Y.Z
-git push origin vX.Y.Z
+gh pr create --title "Release vX.Y.Z" --base "$base"
+```
+
+After merge, run the [TestPyPI rehearsal](#dry-run-testpypi) on the same base.
+Confirm the run used the reviewed commit. Tag that exact commit using the full
+SHA from the successful run, even if the branch has advanced.
+
+```bash
+git fetch origin
+git tag -a vX.Y.Z REVIEWED_COMMIT_SHA -m "Release vX.Y.Z"
+git push origin refs/tags/vX.Y.Z
 ```
 
 Pushing the tag triggers the **Release** workflow, which:
@@ -163,11 +176,17 @@ Don't re-run the release workflow for a tag after editing its notes: with
 `generate_release_notes: true`, a re-run replaces the existing notes, manual edits included. If a
 re-run is unavoidable (for example, an asset upload failed), redo the edits afterwards.
 
-### 6. Clean up
+### 6. Sync a maintenance release to main
 
-```bash
-git push origin --delete prepare/vX.Y.Z
-```
+For a patch published from a maintenance branch, prepare one PR from current
+`origin/main` for the entire release. Include any missing fixes and regression
+tests, the version bump, citation, install pins, verification commands and roadmap
+row. Move the released changelog section below `[Unreleased]`, keeping upcoming
+features there. Check for fixes already ported under different commit IDs.
+
+After CI and approval, merge the PR and verify the version on `origin/main`.
+The published tag stays on the reviewed maintenance commit. A rebase merge gives
+the port a separate commit ID. Use the original tag to reproduce published files.
 
 ## Who can release
 
