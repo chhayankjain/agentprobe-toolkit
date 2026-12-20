@@ -13,10 +13,11 @@ unexercised fail the gate.
 
 ## Framework versions
 
-The `[langchain]` extra supports langchain-core 1.4.0, langchain 1.2.11 and langgraph 1.2.0 or
-later. Those are the oldest versions that install together: langgraph 1.2.0, which the extra
-needs, requires langchain-core 1.4.0, and langchain 1.2.11 is the first release that allows
-langgraph 1.2. Every night, CI runs the test suite and the examples (all but the tests marked
+The `[langchain]` extra supports langchain-core 1.4.6, langchain 1.3.9 and langgraph 1.2.4 or
+later. langchain 1.3.9 is the first release with the fix for CVE-2026-55443, and it needs
+langchain-core 1.4.6 and langgraph 1.2.4. *(Raised in 1.9.2, from langchain-core 1.4.0,
+langchain 1.2.11 and langgraph 1.2.0, past the advisories identified for them; a dependency audit
+of the environment at these minimums found no known vulnerabilities.)* Every night, CI runs the test suite and the examples (all but the tests marked
 `slow` or `integration`) in three configurations:
 
 - the **newest** LangChain, LangGraph, OpenAI, Anthropic and pydantic-ai releases, on Python 3.11

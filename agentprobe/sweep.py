@@ -789,9 +789,18 @@ def _is_async(agent: Callable[..., Any]) -> bool:
     )
 
 
-def _stub_one(p: Any, fn: Any, name: str | None, params: dict[str, list[str]] | None = None) -> Any:
+def _stub_one(
+    p: Any,
+    fn: Any,
+    name: str | None,
+    params: dict[str, list[str]] | None = None,
+    scope: Any = None,
+) -> Any:
     """A stand-in for one tool: recorded and faultable by the probe; the real code never
-    runs. Plain functions keep their signature, so bad arguments still raise TypeError."""
+    runs for the sweep. Plain functions keep their signature, so bad arguments still raise
+    TypeError. A call from work that outlived an intercept block (a timed-out run, a
+    thread it left running) is refused; a call from code outside any block runs the
+    real tool."""
     try:
         from langchain_core.tools import BaseTool
     except ImportError:  # pragma: no cover
@@ -821,6 +830,15 @@ def _stub_one(p: Any, fn: Any, name: str | None, params: dict[str, list[str]] | 
             signature.bind(*args, **kwargs)  # the same TypeError the real function would raise
         return STUB_RESULT
 
+    def ours() -> bool:
+        """The call belongs to the sweep's block; raises if it's from a closed one."""
+        from agentprobe._intercept import _closed, current_scope
+
+        current = current_scope()
+        if current is not None and not current.active:  # any block's leftover work
+            raise _closed(f"a call to tool {tool_name!r}")
+        return scope is None or current is scope
+
     if _is_async(fn):
 
         async def astub(*args: Any, **kwargs: Any) -> Any:
@@ -828,25 +846,76 @@ def _stub_one(p: Any, fn: Any, name: str | None, params: dict[str, list[str]] | 
 
         @functools.wraps(fn, updated=())
         async def awrapper(*args: Any, **kwargs: Any) -> Any:
+            if not ours():
+                return await fn(*args, **kwargs)
             return await p._acall(tool_name, astub, args, kwargs, key=None)
 
         return awrapper
 
     @functools.wraps(fn, updated=())
     def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if not ours():
+            return fn(*args, **kwargs)
         return p._call(tool_name, stub, args, kwargs, key=None)
 
     return wrapper
 
 
-def _stub_registry(p: Any, obj: Any, params: dict[str, list[str]]) -> Any:
+def _stub_registry(p: Any, obj: Any, params: dict[str, list[str]], scope: Any = None) -> Any:
     """Stub every tool in a dict ``{name: tool}``, a list, or a single tool."""
     if isinstance(obj, dict):
-        return type(obj)((k, _stub_one(p, v, str(k), params)) for k, v in obj.items())
+        return type(obj)((k, _stub_one(p, v, str(k), params, scope)) for k, v in obj.items())
     if isinstance(obj, (list, tuple)):
-        stubbed = [_stub_one(p, v, None, params) for v in obj]
+        stubbed = [_stub_one(p, v, None, params, scope) for v in obj]
         return tuple(stubbed) if isinstance(obj, tuple) else stubbed
-    return _stub_one(p, obj, None, params)
+    return _stub_one(p, obj, None, params, scope)
+
+
+#: Per registry, (module id, attribute) -> (the real registry, every stubbed copy the
+#: sweep installed there since). Kept until work from every sweep block has ended.
+_STUBBED: dict[tuple[int, str], tuple[Any, list[Any]]] = {}
+
+
+def _original(module: Any, attr: str) -> Any:
+    """The registry to stub: the real one, even if an earlier sweep's stubbed copy is
+    still installed for work that outlived it."""
+    current = getattr(module, attr)
+    held = _STUBBED.get((id(module), attr))
+    if held is not None and any(stub is current for stub in held[1]):
+        return held[0]
+    return current
+
+
+def _install(module: Any, attr: str, original: Any, stubbed: Any) -> None:
+    """Install *stubbed*, remembering *original* as the registry to put back. If the app
+    replaced its registry while an earlier sweep's copy was installed, *original* is the
+    replacement: that's the one to restore, not the registry the earlier sweep saw."""
+    key = (id(module), attr)
+    held = _STUBBED.get(key)
+    stubs = held[1] if held is not None else []
+    _STUBBED[key] = (original, [*stubs, stubbed])
+    setattr(module, attr, stubbed)
+
+
+def _restore_when_work_ends(module: Any, attr: str) -> None:
+    """Put the real registry back once no sweep block is active and all work started
+    from one has finished: the scenario's turns (a timed-out first turn or follow-up
+    included) and any thread, pool job or task they left running. Until then that work
+    keeps the stubs, which refuse its calls. A registry someone else installed in the
+    meantime is left alone."""
+    from agentprobe._intercept import after_work_ends
+
+    key = (id(module), attr)
+
+    def restore() -> None:
+        held = _STUBBED.pop(key, None)
+        if held is None:
+            return  # restored already, by another sweep's cleanup for this registry
+        original, stubs = held
+        if any(stub is getattr(module, attr) for stub in stubs):
+            setattr(module, attr, original)
+
+    after_work_ends(restore)
 
 
 def _resolve(spec: str) -> tuple[Any, str]:
@@ -884,29 +953,31 @@ class _Runner:
         )
 
     def run(self, policy: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
-        from agentprobe._intercept import covered_tool_names
+        from agentprobe._intercept import covered_tool_names, current_scope
         from agentprobe.probe import Probe
 
         sid = f"agentprobe-sweep-{uuid.uuid4().hex[:8]}"
         extra = {self.session: sid} if self.session else {}
         with Probe(enforce=False) as p:
             with p.intercept(policy, tools="stub", stub_result=STUB_RESULT):
-                saved = [(module, attr, getattr(module, attr)) for module, attr in self.tools_from]
+                scope = current_scope()
                 params: dict[str, list[str]] = {}
-                installed = 0
+                installed: list[tuple[Any, str]] = []
                 try:
-                    for module, attr, original in saved:
-                        setattr(module, attr, _stub_registry(p, original, params))
-                        installed += 1
+                    for module, attr in self.tools_from:
+                        original = _original(module, attr)
+                        stubbed = _stub_registry(p, original, params, scope)
+                        _install(module, attr, original, stubbed)
+                        installed.append((module, attr))
                     run = self._turns(p, policy, extra, rules)
                     run.covered = covered_tool_names() | self.registry
                     run.params = params
                     return run
                 finally:
-                    # Restore only what was installed, newest first: if building a
-                    # later registry raised, the earlier ones must not stay stubbed.
-                    for module, attr, original in reversed(saved[:installed]):
-                        setattr(module, attr, original)
+                    # Only what was installed, restored when the block's work has ended:
+                    # at the block's end, or later if a turn or its threads outlive it.
+                    for module, attr in reversed(installed):
+                        _restore_when_work_ends(module, attr)
 
     def _turns(
         self,
@@ -963,7 +1034,9 @@ def _followup_note(run: _Run) -> str | None:
     if run.followup is None:
         return None
     exc = _exc(run.followup)
-    answer = _REDACTOR.text(str(getattr(run.followup, "answer", None)))[:80]
+    # The answer as reports show it (binary data by type and size), redacted, then cut.
+    shown = getattr(run.followup, "_shown_answer", None)
+    answer = _REDACTOR.text(str(shown() if callable(shown) else None))[:80]
     if not run.policy.followup_seen:
         note = "the next question in the same session never reached the model"
         rerun = len(run.followup.calls)
@@ -1190,13 +1263,15 @@ def sweep(
     def execute(pol: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
         """Run one scenario; stop the sweep if it didn't finish."""
         run = runner.run(pol, rules)
-        if run.first.still_running:
+        followup_hung = run.followup is not None and run.followup.still_running
+        if run.first.still_running or followup_hung:
+            which = "the follow-up question's turn" if followup_hung else "the run"
             report.results.append(
                 ScenarioResult(
                     "the run didn't finish",
                     "fail",
-                    f"still running after {timeout:g} s; later model and tool calls from it "
-                    "are refused",
+                    f"{which} was still running after {timeout:g} s; later model and tool "
+                    "calls from it are refused",
                     model_calls=pol.first_requests,
                     kind="hang",
                     causes=["hang"],
@@ -1214,7 +1289,7 @@ def sweep(
         raise ProbeError(
             "the agent never called a chat model the sweep intercepts (LangChain, or the "
             "OpenAI SDK), so there was nothing to script. Check that the agent ran (result: "
-            f"{_REDACTOR.text(_exc(discovery.first) or repr(discovery.first.answer))})"
+            f"{_REDACTOR.text(_exc(discovery.first) or repr(discovery.first._shown_answer()))})"
         )
     schemas = discovery.policy.schemas
 

@@ -51,26 +51,23 @@ def get_tracer(name: str) -> Any:
     return trace.get_tracer(name)
 
 
-def record_error(span: Any, exc: BaseException, message: str) -> None:
-    """Record *exc* on *span* the way OpenTelemetry does when a span exits with an
-    exception, but never raise: OpenTelemetry calls ``str(exc)``, and an exception
-    whose ``__str__`` fails would otherwise replace the tool's own exception.
-    *message* is the exception text, already computed safely."""
+def record_error(span: Any, exc: BaseException) -> None:
+    """Mark *span* as failed with *exc*'s type only, and never raise.
+
+    OpenTelemetry's own recording adds the exception's message and stack trace, which
+    can carry the tool's arguments or data and don't go through AgentProbe's
+    redaction: the exception event here has the type alone, and so has the status.
+    """
+    name = type(exc).__qualname__
     try:
-        span.record_exception(exc)
+        span.add_event("exception", {"exception.type": name})
     except Exception:  # noqa: BLE001 - telemetry must not change what the agent sees
-        try:
-            span.add_event(
-                "exception",
-                {"exception.type": type(exc).__qualname__, "exception.message": message},
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        pass
     try:
         from opentelemetry.trace import Status, StatusCode
     except ImportError:
         return
     try:
-        span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {message}"))
+        span.set_status(Status(StatusCode.ERROR, name))
     except Exception:  # noqa: BLE001
         pass

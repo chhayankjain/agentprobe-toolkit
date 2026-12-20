@@ -152,6 +152,11 @@ class ModelCallRecord:
     detail: str | None = None  # why it was rejected
     after_probe_end: bool = False
 
+    def __repr__(self) -> str:
+        # Metadata only: messages and returned content stay out of tracebacks and logs.
+        step = f", step {self.step}" if self.step is not None else ""
+        return f"ModelCallRecord(model {self.model} #{self.index}, {self.outcome}{step})"
+
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
 

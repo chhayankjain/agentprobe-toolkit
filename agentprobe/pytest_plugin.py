@@ -31,9 +31,11 @@ requirement, so having AgentProbe installed can't break an unrelated test suite.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
+import tempfile
 from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -180,9 +182,29 @@ if _SUPPORTED:
             "agentprobe_version": agentprobe.__version__,
             "tests": config.stash[_ENTRIES],
         }
-        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        tmp.replace(target)
+        _write_private(target, _dump(report))
+
+
+def _dump(report: dict[str, Any]) -> str:
+    try:
+        return json.dumps(report, indent=2, sort_keys=True) + "\n"
+    except TypeError:  # keys that can't be sorted together (an int and a str)
+        return json.dumps(report, indent=2) + "\n"
+
+
+def _write_private(target: Path, text: str) -> None:
+    """Write *text* to *target* atomically. The temporary file gets a random name and is
+    created exclusively, readable by the owner only, so another user can't redirect or
+    read the write; a failed write leaves any previous report in place."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _overall(state: _TestState) -> str:
@@ -210,7 +232,9 @@ def _overall(state: _TestState) -> str:
 
 def _entry(nodeid: str, state: _TestState) -> dict[str, Any]:
     return {
-        "test": nodeid,
+        # Parametrized IDs can carry the parameter values: redacted like the results,
+        # keeping the test's file and name, so it can still be found.
+        "test": state.probe._redactor.text(nodeid),
         "outcome": _overall(state),
         "phases": dict(state.phases),
         "gate": None if state.gate is None else dataclasses.asdict(state.gate),

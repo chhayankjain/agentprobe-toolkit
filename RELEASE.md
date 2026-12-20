@@ -39,10 +39,11 @@ version can still justify an out-of-cycle patch release.
 
 ## Dry run (TestPyPI)
 
-Run the **Release** workflow manually from the Actions tab (`workflow_dispatch`). It first runs the
-full CI workflow on the selected commit (a tag push does the same before publishing), then builds the
-package, checks the metadata and README rendering, smoke-tests the wheel, checks provider faults
-against the real SDKs (below), and uploads to TestPyPI.
+Run the **Release** workflow manually from the Actions tab (`workflow_dispatch`) on `main` or a
+`release/*` maintenance line; a manual run on any other branch or on a tag publishes nowhere. It first
+runs the full CI workflow on the selected commit (a tag push does the same before publishing), then
+builds the package, checks the metadata and README rendering, smoke-tests the wheel, checks provider
+faults against the real SDKs (below), and uploads to TestPyPI.
 Check <https://test.pypi.org/project/agentprobe-toolkit/> renders correctly, then:
 
 ```bash
@@ -119,12 +120,25 @@ git push origin vX.Y.Z
 ```
 
 Pushing the tag triggers the **Release** workflow, which:
-1. builds the sdist and wheel and refuses to continue if the tag does not match `pyproject.toml`;
-2. runs `twine check --strict`, installs the wheel in clean venvs (no extras and each extra), and
-   runs `.github/scripts/check_provider_sdks.py` against the wheel with openai and anthropic at their
-   latest versions and at their declared minimums;
-3. publishes to PyPI via Trusted Publishing;
-4. creates the GitHub release with auto-generated notes and the built files attached, after attesting their build provenance.
+1. refuses to continue unless the tagged commit is on `main` or a `release/*` branch and the tag
+   matches `pyproject.toml`, then builds the sdist and wheel and checks it produced exactly those two
+   files, by name. The
+   build job installs only the hash-locked tooling in `.github/release-build.txt` (`build` and a
+   pinned `hatchling`), builds without isolation so no other version is fetched, records each file's
+   SHA-256 and uploads the files untouched;
+2. in a separate job, checks those digests, runs `twine check --strict`, installs the wheel in clean
+   venvs (no extras and each extra) and runs its checks from outside the checkout with `python -I`,
+   asserting `agentprobe` was imported from the venv, and runs `.github/scripts/check_provider_sdks.py` against the
+   wheel with openai and anthropic at their latest versions and at their declared minimums. Nothing
+   installed there can reach the files that are published;
+3. checks the files against the build's digests again, then publishes to PyPI via Trusted Publishing;
+4. creates the GitHub release with auto-generated notes and the built files attached, after checking
+   the digests and attesting their build provenance.
+
+To update the build tooling, regenerate `.github/release-build.txt` with the command in its header,
+and check that a build of the previous release tag with it still gives the files on PyPI byte for
+byte (`git archive vX.Y.Z`, then `python -m build --no-isolation` in a venv with only the lock
+installed, and compare SHA-256 values).
 
 PyPI stores a provenance attestation for each uploaded file as part of trusted publishing.
 
@@ -157,6 +171,8 @@ git push origin --delete prepare/vX.Y.Z
 
 ## Who can release
 
-Only repository admins can push tags to the protected `main` history, and the `pypi` environment can
-be restricted to specific reviewers. Both PyPI publishers are tied to this repository and the
-`release.yml` workflow, so a fork cannot publish.
+Publishing to PyPI needs a pushed `v*` tag and an approval on the `pypi` environment, whose
+required reviewer is the maintainer. Both PyPI publishers are tied to this repository, the
+`release.yml` workflow and their environment, so a fork can't publish. Anyone with write access can
+push a tag, so the environment approval is the control that matters: approve only a run whose tag
+and commit you expect.

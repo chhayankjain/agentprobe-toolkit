@@ -426,9 +426,15 @@ class TestJsonSafety:
         d = json.loads(text)
         args = d["observed"]["calls"][0]["args"]
         assert args[0] == "2026-11-17T12:00:00"
-        assert args[1] == {"type": "bytes", "length": 9, "preview": blob.hex()}
+        # Binary content can't be checked for secrets, so it isn't shown while redacting.
+        assert args[1] == {"type": "bytes", "length": 9}
         assert args[2]["type"].endswith("Custom") and args[2]["repr"] == "Custom()"
         assert args[3] == "1.50"
+        with probe(enforce=False, redact=False) as p:
+            w = p.wrap(tool)
+            r = p.run(lambda q: w(when, blob, obj, Decimal("1.50")) and "done", "q")
+        args = r.to_dict()["observed"]["calls"][0]["args"]
+        assert args[1] == {"type": "bytes", "length": 9, "preview": blob.hex()}
         # caller objects untouched; the live references are kept separately
         assert isinstance(r.calls[0].raw_args[0], dt.datetime) and r.calls[0].raw_args[2] is obj
 

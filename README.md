@@ -72,7 +72,7 @@ The sweep works with LangChain and LangGraph agents and apps that call the OpenA
 ## Installation
 
 ```bash
-pip install "agentprobe-toolkit[langchain]>=1.9.1" pytest
+pip install "agentprobe-toolkit[langchain]>=1.9.2" pytest
 ```
 
 The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+. The sweep needs the `[langchain]` extra; the fault-test API below (`agentprobe.testing`) has no required dependencies.

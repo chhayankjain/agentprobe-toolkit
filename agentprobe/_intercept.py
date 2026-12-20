@@ -159,6 +159,8 @@ class _State:
     originals: dict[tuple[type, str], Any] = {}
     undo_tools: list[Any] = []
     covered: set[str] = set()  # names of the tool instances instrumented so far
+    #: Run once everything is restored: work from every block has finished.
+    cleanups: list[Callable[[], None]] = []
 
 
 _STATE = _State()
@@ -755,6 +757,10 @@ def _uninstall() -> None:
         undo()
     _STATE.undo_tools = []
     _STATE.covered = set()
+    cleanups, _STATE.cleanups = _STATE.cleanups, []
+    for cleanup in cleanups:
+        with contextlib.suppress(Exception):  # one failing cleanup mustn't skip the rest
+            cleanup()
 
 
 def _prune() -> None:
@@ -762,6 +768,21 @@ def _prune() -> None:
         _STATE.lingering = [s for s in _STATE.lingering if not s.settled()]
         if _STATE.active is None and not _STATE.lingering and _STATE.originals:
             _uninstall()
+
+
+def after_work_ends(cleanup: Callable[[], None]) -> None:
+    """Run *cleanup* once no intercept block is active and work started from every block
+    has finished (now, if that's already so)."""
+    with _LOCK:
+        if _STATE.originals:
+            _STATE.cleanups.append(cleanup)
+            return
+    cleanup()
+
+
+def current_scope() -> Any:
+    """The intercept block the calling code belongs to, if any."""
+    return _SCOPE.get() or _STATE.active
 
 
 def covered_tool_names() -> set[str]:

@@ -14,7 +14,7 @@ Usage::
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -27,8 +27,8 @@ class Settings:
     that actually need a key so the error surface is clear and local.
     """
 
-    openai_api_key: str | None
-    anthropic_api_key: str | None
+    openai_api_key: str | None = field(repr=False)
+    anthropic_api_key: str | None = field(repr=False)
     ollama_base_url: str
     otlp_endpoint: str | None
     no_console_trace: bool

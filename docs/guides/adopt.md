@@ -31,7 +31,7 @@ tests that pin one fix.
 ## What it installs
 
 The core package has **no required dependencies**. The sweep uses the `[langchain]` extra, which
-needs langchain-core 1.4.0, langchain 1.2.11 and langgraph 1.2.0 or later (see
+needs langchain-core 1.4.6, langchain 1.3.9 and langgraph 1.2.4 or later (see
 [Framework versions](../reference/compatibility.md#framework-versions)). A project that's already
 on those gets **one new package**: adding `agentprobe-toolkit[langchain]` to one open-source app's
 dev dependencies added `agentprobe-toolkit` to its lockfile and changed no other version.
@@ -41,20 +41,20 @@ Add it to your dev or test dependencies only; your application never imports it:
 === "Poetry"
 
     ```bash
-    poetry add --group dev "agentprobe-toolkit[langchain]>=1.9.1"
+    poetry add --group dev "agentprobe-toolkit[langchain]==1.9.2"
     ```
 
 === "uv"
 
     ```bash
-    uv add --dev "agentprobe-toolkit[langchain]>=1.9.1"
+    uv add --dev "agentprobe-toolkit[langchain]==1.9.2"
     ```
 
 === "pip"
 
     ```text
     # requirements-dev.txt
-    agentprobe-toolkit[langchain]>=1.9.1
+    agentprobe-toolkit[langchain]==1.9.2
     ```
 
 ## What the tests touch
@@ -137,10 +137,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install -e . "agentprobe-toolkit[langchain]>=1.9.1" pytest
+      - run: pip install -e . "agentprobe-toolkit[langchain]==1.9.2" pytest
       - run: pytest tests/agent_failures -v
         env:
           OPENAI_API_KEY: sk-dummy # never used: the model is intercepted

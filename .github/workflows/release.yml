@@ -15,6 +15,12 @@ name: Release
 # Nothing is built or published until the full CI workflow (tests on every supported Python,
 # lint, typecheck, package and sdist checks) passes on the exact commit being released: a tag
 # can point at any commit, including one that never went through a pull request.
+#
+# The build job installs only the hash-locked tooling in .github/release-build.txt, builds,
+# records each file's SHA-256 and uploads the files untouched. Everything that installs
+# other packages (smoke tests, provider checks) runs in the separate verify job, on a copy.
+# Every publishing job downloads the build's files and checks them against those digests
+# first, so nothing another job installed can change what is published.
 
 on:
   push:
@@ -35,15 +41,33 @@ jobs:
     name: Build sdist and wheel
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # every branch's history, for the ancestry check
+
+      - name: Check the commit is on main or a maintenance line
+        # A tag can point at any commit; release only reviewed history.
+        run: |
+          set -euo pipefail
+          branches="$(git branch --remotes --contains "$GITHUB_SHA" --format='%(refname:short)')"
+          echo "$branches"
+          if ! grep -Eq '^origin/(main|release/[^/]+)$' <<< "$branches"; then
+            echo "::error::$GITHUB_SHA is not on main or a release/* branch"
+            exit 1
+          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Install build tooling
-        run: python -m pip install --upgrade pip build twine
+      - name: Install the locked build tooling (nothing else)
+        run: python -m pip install --require-hashes --no-deps -r .github/release-build.txt
 
       - name: Verify tag matches package version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -56,16 +80,87 @@ jobs:
           fi
 
       - name: Build
-        run: python -m build
+        # No isolation: the backend is the locked hatchling installed above, not
+        # whatever version an isolated build would download.
+        run: python -m build --no-isolation
+
+      - name: Check exactly the expected two files were built
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          expected="$(printf '%s\n' "agentprobe_toolkit-$VERSION-py3-none-any.whl" "agentprobe_toolkit-$VERSION.tar.gz" | sort)"
+          actual="$(ls -A dist | sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::dist/ holds:"$'\n'"$actual"$'\n'"expected:"$'\n'"$expected"
+            exit 1
+          fi
+
+      - name: Record digests
+        id: digests
+        run: |
+          set -euo pipefail
+          {
+            echo "digests<<EOF"
+            (cd dist && sha256sum -- *)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          (cd dist && sha256sum -- *)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  verify:
+    name: Check the built files
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check the files are the build's
+        env:
+          DIGESTS: ${{ needs.build.outputs.digests }}
+        run: cd dist && printf '%s\n' "$DIGESTS" | sha256sum --check --strict
+
+      - name: Check only what should ship is in the sdist and wheel
+        run: python .github/scripts/check_dist_contents.py dist
 
       - name: Check metadata and README rendering
-        run: twine check --strict dist/*
+        run: |
+          python -m pip install --upgrade twine
+          twine check --strict dist/*
 
       - name: Smoke-test the wheel (no extras, each extra, [research]) in clean venvs
+        # Python is run with -I (no current directory or script directory on sys.path,
+        # no PYTHONPATH) from outside the checkout, and each check asserts agentprobe
+        # was imported from its venv: the source tree must never stand in for the wheel.
         run: |
+          set -eu  # not pipefail: some checks pipe an expected import error into grep
+          WHEEL="$(ls "$PWD"/dist/*.whl)"
+          EXAMPLES="$PWD/examples/your_agent"
+          cd /tmp
+          installed() {
+            "$1/bin/python" -I -c "import agentprobe, sys; p = agentprobe.__file__; assert p.startswith('$1/'), p; print(p)"
+          }
           python -m venv /tmp/core
-          /tmp/core/bin/pip install --quiet dist/*.whl pytest
-          /tmp/core/bin/python - <<'PY'
+          /tmp/core/bin/pip install --quiet "$WHEEL" pytest
+          installed /tmp/core
+          /tmp/core/bin/python -I - <<'PY'
           import sys
           from importlib.resources import files
           import agentprobe
@@ -77,19 +172,22 @@ jobs:
           assert not loaded, f"core install imported optional packages: {loaded}"
           print("core install OK:", agentprobe.__version__)
           PY
-          (cd examples/your_agent && /tmp/core/bin/python -m pytest -q -p no:cacheprovider)
+          (cd "$EXAMPLES" && /tmp/core/bin/python -m pytest -q -p no:cacheprovider)
           python -m venv /tmp/langchain
-          /tmp/langchain/bin/pip install --quiet "$(ls dist/*.whl)[langchain]"
-          /tmp/langchain/bin/python -c "from agentprobe.fake_llm import ScriptedToolCallingModel; from agentprobe.testing import probe"
-          /tmp/langchain/bin/python -c "import agentprobe.agents.langgraph_agent" 2>&1 | grep -q 'agentprobe-toolkit\[research\]'
+          /tmp/langchain/bin/pip install --quiet "$WHEEL[langchain]"
+          installed /tmp/langchain
+          /tmp/langchain/bin/python -I -c "from agentprobe.fake_llm import ScriptedToolCallingModel; from agentprobe.testing import probe"
+          /tmp/langchain/bin/python -I -c "import agentprobe.agents.langgraph_agent" 2>&1 | grep -q 'agentprobe-toolkit\[research\]'
           python -m venv /tmp/observability
-          /tmp/observability/bin/pip install --quiet "$(ls dist/*.whl)[observability]"
-          /tmp/observability/bin/python -c "from agentprobe import AgentProbeTracer, ToolFailureInjector, FailureClassifier; AgentProbeTracer(console=False)"
-          /tmp/observability/bin/python -c "import agentprobe; agentprobe.BenchmarkRunner" 2>&1 | grep -q 'agentprobe-toolkit\[research\]'
+          /tmp/observability/bin/pip install --quiet "$WHEEL[observability]"
+          installed /tmp/observability
+          /tmp/observability/bin/python -I -c "from agentprobe import AgentProbeTracer, ToolFailureInjector, FailureClassifier; AgentProbeTracer(console=False)"
+          /tmp/observability/bin/python -I -c "import agentprobe; agentprobe.BenchmarkRunner" 2>&1 | grep -q 'agentprobe-toolkit\[research\]'
           python -m venv /tmp/research
-          /tmp/research/bin/pip install --quiet "$(ls dist/*.whl)[research]"
-          /tmp/research/bin/python -c "from agentprobe import ToolFailureInjector, AgentProbeTracer, BenchmarkRunner"
-          /tmp/research/bin/python -m agentprobe.demo --runs 2 --p 0
+          /tmp/research/bin/pip install --quiet "$WHEEL[research]"
+          installed /tmp/research
+          /tmp/research/bin/python -I -c "from agentprobe import ToolFailureInjector, AgentProbeTracer, BenchmarkRunner"
+          /tmp/research/bin/python -I -m agentprobe.demo --runs 2 --p 0
 
       - name: Check provider faults against the real SDKs (latest and declared minimum)
         # Injected 429s and timeouts must match what each SDK raises itself. The minimum
@@ -110,16 +208,13 @@ jobs:
           check anthropic-latest anthropic --upgrade anthropic
           check anthropic-min anthropic "anthropic==0.34.0" "httpx==0.25.2"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
-
   publish-testpypi:
     name: Publish to TestPyPI (manual dry run)
-    if: github.event_name == 'workflow_dispatch'
-    needs: build
+    # A manual run on main or a maintenance line only; never from a tag or other branch.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    needs: [build, verify]
     runs-on: ubuntu-latest
     environment:
       name: testpypi
@@ -132,6 +227,14 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Check the files are the build's, and nothing else
+        env:
+          DIGESTS: ${{ needs.build.outputs.digests }}
+        run: |
+          cd dist
+          printf '%s\n' "$DIGESTS" | sha256sum --check --strict
+          test "$(ls | wc -l)" -eq "$(printf '%s\n' "$DIGESTS" | wc -l)"
+
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
@@ -139,8 +242,9 @@ jobs:
 
   publish-pypi:
     name: Publish to PyPI
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # A pushed version tag only: a manual run started on a tag publishes nowhere.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, verify]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -153,12 +257,20 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Check the files are the build's, and nothing else
+        env:
+          DIGESTS: ${{ needs.build.outputs.digests }}
+        run: |
+          cd dist
+          printf '%s\n' "$DIGESTS" | sha256sum --check --strict
+          test "$(ls | wc -l)" -eq "$(printf '%s\n' "$DIGESTS" | wc -l)"
+
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   github-release:
     name: Create GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: publish-pypi
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, publish-pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -169,6 +281,14 @@ jobs:
         with:
           name: dist
           path: dist/
+
+      - name: Check the files are the build's, and nothing else
+        env:
+          DIGESTS: ${{ needs.build.outputs.digests }}
+        run: |
+          cd dist
+          printf '%s\n' "$DIGESTS" | sha256sum --check --strict
+          test "$(ls | wc -l)" -eq "$(printf '%s\n' "$DIGESTS" | wc -l)"
 
       # PyPI already stores a provenance attestation for each uploaded file (trusted
       # publishing). This adds the same kind of proof for the copies attached to the

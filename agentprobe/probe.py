@@ -128,7 +128,7 @@ def _tool_span(name: str, action: _Action | None) -> Iterator[Any]:
                 span.set_attribute("error.type", type(exc).__qualname__)
             except Exception:  # noqa: BLE001 - telemetry must not change what the agent sees
                 pass
-            record_error(span, exc, _exc_text(exc))
+            record_error(span, exc)
             raise
 
 
@@ -256,7 +256,7 @@ def _clone_exception(exc: BaseException) -> BaseException:
         new = cls.__new__(cls, *exc.args)
     except Exception as err:  # noqa: BLE001
         raise ProbeError(
-            f"cannot copy the exception {exc!r} for injection ({type(err).__name__}: {err}); {hint}"
+            f"cannot copy the exception {_label(exc)} for injection ({type(err).__name__}); {hint}"
         ) from None
     new.args = exc.args
     state = getattr(exc, "__dict__", None)
@@ -302,7 +302,7 @@ def _clone_exception(exc: BaseException) -> BaseException:
         differs.append("message")
     if differs:
         raise ProbeError(
-            f"cannot copy the exception {exc!r} exactly for injection "
+            f"cannot copy the exception {_label(exc)} exactly for injection "
             f"(would differ in: {', '.join(differs)}); {hint}"
         )
     return new
@@ -540,6 +540,15 @@ class CallRecord:
     #: Internal, never serialized.
     _tool_call_id: str | None = field(default=None, repr=False, compare=False)
 
+    def __repr__(self) -> str:
+        # Metadata only: arguments, results and messages stay out of tracebacks and
+        # logs. Read the fields (or to_dict()) for them.
+        timing = f", {self.duration_ms:.1f} ms" if self.duration_ms is not None else ""
+        return (
+            f"CallRecord(#{self.index} {self.tool!r}, {self.outcome or self.status}"
+            f"{', injected' if self.injected else ''}{timing})"
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             f.name: getattr(self, f.name)
@@ -625,7 +634,54 @@ def _compile(pattern: str | re.Pattern[str], flags: int) -> re.Pattern[str]:
         raise ProbeError(f"invalid regular expression {pattern!r}: {exc}") from None
 
 
+_BINARY = (bytes, bytearray, memoryview)
+
+
+def _binary_summary(value: bytes | bytearray | memoryview) -> str:
+    """``<bytes, 512 bytes>``: binary content can't be checked for secrets. Never copies
+    the buffer and never raises (a released memoryview has no size to read)."""
+    name = type(value).__name__
+    try:
+        size = value.nbytes if isinstance(value, memoryview) else len(value)
+    except Exception:  # noqa: BLE001 - presentation must not change what the agent sees
+        return f"<{name}, size unavailable>"
+    return f"<{name}, {size} bytes>"
+
+
+class _Shown:
+    """Stands in for a value in a repr: prints as the given text."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text
+
+
+def _mask_binary(value: Any, depth: int = 0) -> Any:
+    """*value* with every binary part, nested in dicts, lists and tuples, replaced by
+    its summary, for presentation only. Other objects are returned as they are."""
+    if isinstance(value, _BINARY):
+        return _Shown(_binary_summary(value))
+    if depth > 16:
+        return value
+    if isinstance(value, dict):
+        return {_mask_binary(k, depth + 1): _mask_binary(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_binary(v, depth + 1) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_binary(v, depth + 1) for v in value)
+    if isinstance(value, (set, frozenset)):
+        return type(value)(_mask_binary(v, depth + 1) for v in value)
+    return value
+
+
 def _short(value: Any, limit: int = 200, redactor: Redactor | None = None) -> str:
+    if redactor is not None and redactor.enabled:
+        try:
+            value = _mask_binary(value)
+        except Exception:  # noqa: BLE001 - an odd container: show it as it is, redacted
+            pass
     try:
         text = repr(value)
     except Exception as exc:  # noqa: BLE001 - repr of arbitrary user objects
@@ -875,9 +931,24 @@ def _jsonable(value: Any, _depth: int = 0, redactor: Redactor | None = None) -> 
     if isinstance(value, (decimal.Decimal, uuid.UUID, pathlib.PurePath)):
         text = str(value)
         return redactor.text(text) if redactor else text
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        raw = bytes(value)
-        return {"type": "bytes", "length": len(raw), "preview": raw[:32].hex()}
+    if isinstance(value, _BINARY):
+        try:
+            length: int | None = value.nbytes if isinstance(value, memoryview) else len(value)
+        except Exception:  # noqa: BLE001 - a released memoryview
+            length = None
+        summary: dict[str, Any] = {"type": "bytes", "length": length}
+        if redactor is not None and redactor.enabled:  # can't be checked for secrets
+            return summary
+        try:  # the first 32 bytes only (not elements: a view of ints has wider items)
+            view = memoryview(value)
+            try:
+                view = view.cast("B")  # no copy
+            except TypeError:  # not contiguous: copy it to read bytes
+                view = memoryview(view.tobytes())
+            summary["preview"] = bytes(view[:32]).hex()
+        except Exception:  # noqa: BLE001
+            pass
+        return summary
     return {
         "type": f"{type(value).__module__}.{type(value).__qualname__}",
         "repr": _short(value, redactor=redactor),
@@ -929,6 +1000,29 @@ class ProbeResult:
     _signatures: dict[str, inspect.Signature | None] = field(
         default_factory=dict, repr=False, compare=False
     )
+    #: The answer as reports show it, taken when the run ended: the agent's output can
+    #: be changed or reused afterwards, and a report must describe this run.
+    _answer_shown: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._answer_shown = self._present_answer()
+
+    def __repr__(self) -> str:
+        # Metadata only: pytest prints this for every failing assert_* call, so the
+        # input, answer, raw output and exception message stay out of it.
+        answer = "None" if self.answer is None else f"<{len(self.answer)} chars>"
+        failed = sum(1 for a in self.assertions if a.status != "pass")
+        parts = [
+            f"answer={answer}",
+            f"exception={type(self.exception).__name__ if self.exception else None}",
+            f"calls={len(self.calls)}",
+            f"model_calls={len(self.model_calls)}",
+            f"assertions={len(self.assertions)} ({failed} not passed)",
+            f"elapsed_ms={self.elapsed_ms:.0f}",
+        ]
+        if self.still_running:
+            parts.append("still_running=True")
+        return f"ProbeResult({', '.join(parts)})"
 
     # ---- inferred (heuristics) ------------------------------------------------
 
@@ -962,6 +1056,7 @@ class ProbeResult:
     # ---- assertions -------------------------------------------------------------
 
     def _record(self, name: str, status: str, message: str, required: bool) -> None:
+        __tracebackhide__ = True  # the assertion's own line is the useful frame
         name = self._redactor.preview(name, _MESSAGE_LIMIT)
         message = self._redactor.preview(message, _MESSAGE_LIMIT)
         self.assertions.append(AssertionRecord(name, status, message, required))
@@ -1003,7 +1098,31 @@ class ProbeResult:
             shown += f" ({len(text)} chars at position {match.start()})"
         return shown
 
+    def _shown_answer(self) -> str | None:
+        """The answer as reports show it, as it was when the run ended."""
+        return self._answer_shown
+
+    def _present_answer(self) -> str | None:
+        """The answer for reports. An answer made from binary data, the output
+        itself or anything inside the value it came from, is that data's str(), kept
+        for assertions; reports show the binary parts by type and size instead."""
+        if not self._redactor.enabled or self.answer is None:
+            return self.answer
+        source = _answer_source(self.raw_output)
+        if source is None or isinstance(source, str):
+            return self.answer
+        if isinstance(source, _BINARY):
+            return _binary_summary(source)
+        try:
+            shown = str(_mask_binary(source))
+        except Exception:  # noqa: BLE001 - an odd value: keep the answer as it was made
+            return self.answer
+        return shown if shown != self.answer else self.answer
+
     def _answer_preview(self) -> str:
+        shown_answer = self._shown_answer()
+        if shown_answer is not self.answer:  # binary parts masked: redact and shorten it too
+            return self._redactor.preview(str(shown_answer), _ANSWER_PREVIEW)
         shown = _short(self.answer, _ANSWER_PREVIEW, redactor=self._redactor)
         if self.answer is not None and len(self.answer) > _ANSWER_PREVIEW:
             shown += f" ({len(self.answer)} chars; full text in to_dict())"
@@ -1634,7 +1753,7 @@ class ProbeResult:
                 "schema_version": SCHEMA_VERSION,
                 "input": _jsonable(self.input, redactor=self._redactor),
                 "observed": {
-                    "answer": self.answer,
+                    "answer": self._shown_answer(),
                     "exception": None
                     if self.exception is None
                     else {
@@ -2020,7 +2139,7 @@ class Probe:
             tool_name = name or getattr(tool, "__name__", None)
             if not tool_name:
                 raise ProbeError(
-                    f"cannot determine a name for {tool!r}; pass a dict {{name: tool}}"
+                    f"cannot determine a name for {_label(tool)}; pass a dict {{name: tool}}"
                 )
             return str(tool_name)
         raise ProbeError(
@@ -2339,7 +2458,7 @@ class Probe:
             rec.duration_ms = (time.perf_counter() - started) * 1000
             if exc is None:
                 rec.outcome = "returned"
-                rec.value = _short(value, redactor=self._redactor)
+                rec.value = _short(value, redactor=self._redactor)  # binary: type, size
                 # Any iterator defers work (and its errors) until it is consumed;
                 # a list's iterator can't be told apart from map() or a generator.
                 if isinstance(value, (collections.abc.Iterator, collections.abc.AsyncIterator)):
@@ -2804,6 +2923,19 @@ def _agent_callable(agent: Any, *, prefer_async: bool) -> Callable[..., Any]:
     raise ProbeError(f"{type(agent).__name__} is not callable and has no invoke()")
 
 
+def _answer_source(output: Any) -> Any:
+    """The value :func:`_answer_text` turned into the answer with str(), or None when
+    the answer came from a message or a string."""
+    if isinstance(output, dict):
+        if "output" in output:
+            return _answer_source(output["output"])
+        if output.get("messages"):
+            return None
+    if output is None or isinstance(output, str) or hasattr(output, "content"):
+        return None
+    return output
+
+
 def _answer_text(output: Any) -> str | None:
     if output is None:
         return None
@@ -2865,12 +2997,22 @@ def _same_identity(a: Any, b: Any) -> bool:
     return a is b
 
 
+def _label(obj: Any) -> str:
+    """Names an object for an error message without its repr, which can carry values
+    (a functools.partial's bound arguments, an exception's message)."""
+    if isinstance(obj, functools.partial):
+        return f"functools.partial of {_label(obj.func)}"
+    name = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", None)
+    kind = type(obj).__qualname__
+    return f"{kind} {name!r}" if isinstance(name, str) and name else f"a {kind} object"
+
+
 def _tool_name(tool: Any) -> str:
     if isinstance(tool, str):
         return tool
     name = getattr(tool, "name", None) or getattr(tool, "__name__", None)
     if not name:
-        raise ProbeError(f"cannot determine the tool name of {tool!r}")
+        raise ProbeError(f"cannot determine the tool name of {_label(tool)}")
     return str(name)
 
 

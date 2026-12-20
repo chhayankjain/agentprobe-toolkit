@@ -319,6 +319,11 @@ past its deadline, or a thread, thread-pool job or asyncio task it left running.
 or tool call from that work is refused with `InterceptClosedError` instead of reaching a real
 provider or tool. (A run past its deadline also stops the sweep.)
 
+The registries named in `tools_from` stay stubbed until that work has finished, whether it's a
+timed-out turn (the follow-up question included) or a thread or pool job a turn left running. Calls
+from it are refused, calls from code outside any intercept block run the real tools, and the
+original registry object is put back afterwards, unless something else replaced it in the meantime.
+
 Work is recognised by the context it was started from. A thread started from a scenario carries
 the scenario's context; a thread-pool job carries the context of the code that submitted it, so
 pools that existed before the sweep count too; an asyncio task copies its context when it's
