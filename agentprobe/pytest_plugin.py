@@ -232,7 +232,9 @@ def _overall(state: _TestState) -> str:
 
 def _entry(nodeid: str, state: _TestState) -> dict[str, Any]:
     return {
-        "test": nodeid,
+        # Parametrized IDs can carry the parameter values: redacted like the results,
+        # keeping the test's file and name, so it can still be found.
+        "test": state.probe._redactor.text(nodeid),
         "outcome": _overall(state),
         "phases": dict(state.phases),
         "gate": None if state.gate is None else dataclasses.asdict(state.gate),

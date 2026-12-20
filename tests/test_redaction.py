@@ -717,7 +717,10 @@ def test_invalid_redaction_pattern_raises_probe_error(factory):
 def test_return_call_log_preserves_original_repr(value, redact):
     with probe(redact=redact) as p:
         result = p.run(lambda _: p.wrap(lambda: value)(), "")
-    assert result.calls[0].value == repr(value)
+    expected = repr(value)
+    if redact:  # binary content can't be checked: shown by type and size (since 1.9.2)
+        expected = expected.replace("b'abc'", "<bytes, 3 bytes>")
+    assert result.calls[0].value == expected
     assert result.raw_output is value
 
 

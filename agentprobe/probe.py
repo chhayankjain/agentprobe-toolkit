@@ -128,7 +128,7 @@ def _tool_span(name: str, action: _Action | None) -> Iterator[Any]:
                 span.set_attribute("error.type", type(exc).__qualname__)
             except Exception:  # noqa: BLE001 - telemetry must not change what the agent sees
                 pass
-            record_error(span, exc, _exc_text(exc))
+            record_error(span, exc)
             raise
 
 
@@ -634,7 +634,54 @@ def _compile(pattern: str | re.Pattern[str], flags: int) -> re.Pattern[str]:
         raise ProbeError(f"invalid regular expression {pattern!r}: {exc}") from None
 
 
+_BINARY = (bytes, bytearray, memoryview)
+
+
+def _binary_summary(value: bytes | bytearray | memoryview) -> str:
+    """``<bytes, 512 bytes>``: binary content can't be checked for secrets. Never copies
+    the buffer and never raises (a released memoryview has no size to read)."""
+    name = type(value).__name__
+    try:
+        size = value.nbytes if isinstance(value, memoryview) else len(value)
+    except Exception:  # noqa: BLE001 - presentation must not change what the agent sees
+        return f"<{name}, size unavailable>"
+    return f"<{name}, {size} bytes>"
+
+
+class _Shown:
+    """Stands in for a value in a repr: prints as the given text."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text
+
+
+def _mask_binary(value: Any, depth: int = 0) -> Any:
+    """*value* with every binary part, nested in dicts, lists and tuples, replaced by
+    its summary, for presentation only. Other objects are returned as they are."""
+    if isinstance(value, _BINARY):
+        return _Shown(_binary_summary(value))
+    if depth > 16:
+        return value
+    if isinstance(value, dict):
+        return {_mask_binary(k, depth + 1): _mask_binary(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_binary(v, depth + 1) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_binary(v, depth + 1) for v in value)
+    if isinstance(value, (set, frozenset)):
+        return type(value)(_mask_binary(v, depth + 1) for v in value)
+    return value
+
+
 def _short(value: Any, limit: int = 200, redactor: Redactor | None = None) -> str:
+    if redactor is not None and redactor.enabled:
+        try:
+            value = _mask_binary(value)
+        except Exception:  # noqa: BLE001 - an odd container: show it as it is, redacted
+            pass
     try:
         text = repr(value)
     except Exception as exc:  # noqa: BLE001 - repr of arbitrary user objects
@@ -884,11 +931,24 @@ def _jsonable(value: Any, _depth: int = 0, redactor: Redactor | None = None) -> 
     if isinstance(value, (decimal.Decimal, uuid.UUID, pathlib.PurePath)):
         text = str(value)
         return redactor.text(text) if redactor else text
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        raw = bytes(value)
+    if isinstance(value, _BINARY):
+        try:
+            length: int | None = value.nbytes if isinstance(value, memoryview) else len(value)
+        except Exception:  # noqa: BLE001 - a released memoryview
+            length = None
+        summary: dict[str, Any] = {"type": "bytes", "length": length}
         if redactor is not None and redactor.enabled:  # can't be checked for secrets
-            return {"type": "bytes", "length": len(raw)}
-        return {"type": "bytes", "length": len(raw), "preview": raw[:32].hex()}
+            return summary
+        try:  # the first 32 bytes only (not elements: a view of ints has wider items)
+            view = memoryview(value)
+            try:
+                view = view.cast("B")  # no copy
+            except TypeError:  # not contiguous: copy it to read bytes
+                view = memoryview(view.tobytes())
+            summary["preview"] = bytes(view[:32]).hex()
+        except Exception:  # noqa: BLE001
+            pass
+        return summary
     return {
         "type": f"{type(value).__module__}.{type(value).__qualname__}",
         "repr": _short(value, redactor=redactor),
@@ -940,6 +1000,12 @@ class ProbeResult:
     _signatures: dict[str, inspect.Signature | None] = field(
         default_factory=dict, repr=False, compare=False
     )
+    #: The answer as reports show it, taken when the run ended: the agent's output can
+    #: be changed or reused afterwards, and a report must describe this run.
+    _answer_shown: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._answer_shown = self._present_answer()
 
     def __repr__(self) -> str:
         # Metadata only: pytest prints this for every failing assert_* call, so the
@@ -1032,7 +1098,31 @@ class ProbeResult:
             shown += f" ({len(text)} chars at position {match.start()})"
         return shown
 
+    def _shown_answer(self) -> str | None:
+        """The answer as reports show it, as it was when the run ended."""
+        return self._answer_shown
+
+    def _present_answer(self) -> str | None:
+        """The answer for reports. An answer made from binary data, the output
+        itself or anything inside the value it came from, is that data's str(), kept
+        for assertions; reports show the binary parts by type and size instead."""
+        if not self._redactor.enabled or self.answer is None:
+            return self.answer
+        source = _answer_source(self.raw_output)
+        if source is None or isinstance(source, str):
+            return self.answer
+        if isinstance(source, _BINARY):
+            return _binary_summary(source)
+        try:
+            shown = str(_mask_binary(source))
+        except Exception:  # noqa: BLE001 - an odd value: keep the answer as it was made
+            return self.answer
+        return shown if shown != self.answer else self.answer
+
     def _answer_preview(self) -> str:
+        shown_answer = self._shown_answer()
+        if shown_answer is not self.answer:  # binary parts masked: redact and shorten it too
+            return self._redactor.preview(str(shown_answer), _ANSWER_PREVIEW)
         shown = _short(self.answer, _ANSWER_PREVIEW, redactor=self._redactor)
         if self.answer is not None and len(self.answer) > _ANSWER_PREVIEW:
             shown += f" ({len(self.answer)} chars; full text in to_dict())"
@@ -1590,7 +1680,7 @@ class ProbeResult:
                 "schema_version": SCHEMA_VERSION,
                 "input": _jsonable(self.input, redactor=self._redactor),
                 "observed": {
-                    "answer": self.answer,
+                    "answer": self._shown_answer(),
                     "exception": None
                     if self.exception is None
                     else {
@@ -2295,7 +2385,7 @@ class Probe:
             rec.duration_ms = (time.perf_counter() - started) * 1000
             if exc is None:
                 rec.outcome = "returned"
-                rec.value = _short(value, redactor=self._redactor)
+                rec.value = _short(value, redactor=self._redactor)  # binary: type, size
                 # Any iterator defers work (and its errors) until it is consumed;
                 # a list's iterator can't be told apart from map() or a generator.
                 if isinstance(value, (collections.abc.Iterator, collections.abc.AsyncIterator)):
@@ -2758,6 +2848,19 @@ def _agent_callable(agent: Any, *, prefer_async: bool) -> Callable[..., Any]:
     if callable(agent):
         return agent  # type: ignore[no-any-return]
     raise ProbeError(f"{type(agent).__name__} is not callable and has no invoke()")
+
+
+def _answer_source(output: Any) -> Any:
+    """The value :func:`_answer_text` turned into the answer with str(), or None when
+    the answer came from a message or a string."""
+    if isinstance(output, dict):
+        if "output" in output:
+            return _answer_source(output["output"])
+        if output.get("messages"):
+            return None
+    if output is None or isinstance(output, str) or hasattr(output, "content"):
+        return None
+    return output
 
 
 def _answer_text(output: Any) -> str | None:
