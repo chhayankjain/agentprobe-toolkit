@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -28,6 +29,7 @@ from agentprobe._redaction import Redactor
 from agentprobe.errors import ProbeError
 
 __all__ = [
+    "Seen",
     "Step",
     "ToolCall",
     "tool_call",
@@ -48,16 +50,70 @@ class ModelFault:
     retry_after: float | None = None
 
 
+class Seen:
+    """What the model has received when a step's arguments are computed: the messages of
+    the request being answered, as the model got them.
+
+    Passed to the function given as ``args`` in :func:`tool_call`. Every lookup fails
+    loudly when the value isn't there, so the request is rejected instead of sent with
+    guessed arguments.
+    """
+
+    def __init__(self, messages: list[dict[str, Any]], names: Mapping[str, str]) -> None:
+        self._messages = messages
+        self._names = dict(names)  # tool-call id -> tool name, from this model's responses
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        """The request's messages (``role``, ``content``, ``name``, ``tool_call_id``)."""
+        return copy.deepcopy(self._messages)
+
+    def tool_results(self, name: str) -> list[str]:
+        """The content of every result for a call to tool *name*, oldest first."""
+        out = []
+        for m in self._messages:
+            if m.get("role") != "tool":
+                continue
+            tool = self._names.get(m.get("tool_call_id") or "") or m.get("name")
+            if tool == name:
+                out.append(m.get("content") or "")
+        return out
+
+    def tool_result(self, name: str) -> str:
+        """The content of the latest result for a call to tool *name*."""
+        found = self.tool_results(name)
+        if not found:
+            raise LookupError(f"the model hasn't received a result from {name!r} yet")
+        return found[-1]
+
+    def tool_json(self, name: str) -> Any:
+        """The latest result for a call to tool *name*, parsed as JSON."""
+        text = self.tool_result(name)
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            shown = text if len(text) <= 60 else text[:57] + "..."
+            raise ValueError(f"the latest result from {name!r} isn't JSON: {shown!r}") from exc
+
+
+#: A function that computes a tool call's arguments from what the model has received.
+ComputeArgs = Callable[[Seen], dict[str, Any]]
+
+
 @dataclass(frozen=True)
 class ToolCall:
-    """One tool call the model returns. Exactly one of ``args`` / ``raw_args`` is set."""
+    """One tool call the model returns. Exactly one of ``args`` / ``raw_args`` /
+    ``compute`` is set; a computed call gets its ``args`` when it's served."""
 
     name: str
     args: dict[str, Any] | None
     raw_args: str | None
     id: str | None
+    compute: ComputeArgs | None = field(default=None, compare=False)
 
     def describe(self, *, redactor: Redactor | None = None) -> str:
+        if self.compute is not None:
+            return f"{self.name}(<computed>)"
         shown = self.raw_args if self.raw_args is not None else json.dumps(self.args, default=str)
         if redactor is not None:
             shown = redactor.text(shown)
@@ -106,6 +162,12 @@ def _check_call(name: Any, args: Any, raw_args: Any, id: Any) -> ToolCall:
         raise ProbeError(f"tool_call needs a tool name (a non-empty string), got {name!r}")
     if args is not None and raw_args is not None:
         raise ProbeError("tool_call takes args or raw_args, not both")
+    if callable(args):
+        if raw_args is not None:
+            raise ProbeError("tool_call takes args or raw_args, not both")
+        if id is not None and (not isinstance(id, str) or not id):
+            raise ProbeError(f"tool_call id must be a non-empty string, got {id!r}")
+        return ToolCall(name=name, args=None, raw_args=None, id=id, compute=args)
     if raw_args is not None and not isinstance(raw_args, str):
         raise ProbeError(
             f"raw_args must be a string delivered unchanged (e.g. malformed JSON), got "
@@ -128,12 +190,23 @@ def _check_call(name: Any, args: Any, raw_args: Any, id: Any) -> ToolCall:
 
 def tool_call(
     name: str,
-    args: dict[str, Any] | None = None,
+    args: dict[str, Any] | ComputeArgs | None = None,
     *,
     raw_args: str | None = None,
     id: str | None = None,
 ) -> Step:
     """The model calls tool *name* with *args* (a JSON-serializable dict).
+
+    *args* can also be a function that computes them when the step is served, from what
+    the model has received so far (a :class:`Seen`). Use it for a value your app only
+    creates during the run, such as an order or approval ID::
+
+        script.tool_call("place", lambda seen: {"id": seen.tool_json("propose")["id"]})
+
+    It fails closed: if the function raises, or returns something other than a
+    dict that is valid JSON (NaN and Infinity aren't), the request is rejected with
+    :class:`~agentprobe.testing.ComputedArgumentsFailed` and fails the gate. The
+    arguments actually sent are recorded with the request.
 
     ``raw_args`` instead sends the arguments as a string, delivered to your agent
     unchanged: use it for malformed JSON. ``id`` fixes the tool-call ID; by default

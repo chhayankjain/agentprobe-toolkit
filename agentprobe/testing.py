@@ -57,6 +57,7 @@ from agentprobe.probe import (
     ToolScenarios,
 )
 from agentprobe.scripted_model import (
+    ComputedArgumentsFailed,
     ModelBudgetExceeded,
     ModelCallAfterProbe,
     ModelCallRecord,
@@ -106,6 +107,7 @@ __all__ = [
     "ScriptExhausted",
     "ScriptOverlap",
     "UnsupportedModelRequest",
+    "ComputedArgumentsFailed",
     "ModelCallAfterProbe",
     # The built-in faults, for agents and tests that catch them
     "ToolCallError",

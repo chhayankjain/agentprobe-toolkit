@@ -5,6 +5,7 @@ class AssertionRecord(object)
 class CallRecord(object)
     fields: index, tool, tool_call_index, args, kwargs, status, outcome, value, exception_type, exception_message, injected, fault, rule_id, duration_ms, span_id, trace_id, started_seq, completed_seq, after_probe_end, completed_after_close, unsupported, raw_args, raw_kwargs, exact_args, exact_kwargs, signature
     def to_dict(self)
+class ComputedArgumentsFailed(ModelCallRejected)
 class GateReport(object)
     fields: passed, failures, scenarios_exercised, scenarios_required, assertions_passed, assertions_required
 class ModelBudgetExceeded(ModelCallRejected)
@@ -93,11 +94,17 @@ class ToolCallRateLimited(ToolCallError)
 class ToolCallTimeout(ToolCallError, TimeoutError)
 
 [agentprobe.script]
+class Seen(object)
+    def __init__(self, messages, names)
+    messages: property
+    def tool_json(self, name)
+    def tool_result(self, name)
+    def tool_results(self, name)
 class Step(object)
     fields: kind, calls, text, times, fault
     def describe(self, *, redactor=None)
 class ToolCall(object)
-    fields: name, args, raw_args, id
+    fields: name, args, raw_args, id, compute
     def describe(self, *, redactor=None)
 def rate_limited(*, provider, retry_after=1.0)
 def repeat(step, times=None)

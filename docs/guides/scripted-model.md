@@ -139,12 +139,80 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 
 | Step | Behavior |
 |---|---|
-| `script.tool_call(name, args=None, *, raw_args=None, id=None)` | One tool call. `raw_args` is a string delivered unchanged, such as malformed JSON. By default every delivery gets a fresh, unique ID. |
+| `script.tool_call(name, args=None, *, raw_args=None, id=None)` | One tool call. `args` is a dict, or a function that computes it from what the model has received (see below). `raw_args` is a string delivered unchanged, such as malformed JSON. By default every delivery gets a fresh, unique ID. |
 | `script.tool_calls(*calls)` | Several tool calls in one response |
 | `script.reply(text)` | A final text answer. `reply("")` is the empty reply. |
 | `script.rate_limited(provider=..., retry_after=...)` | A provider-shaped HTTP 429 exception, built by the installed SDK from a response with the provider's JSON error body and a `retry-after` header. |
 | `script.timed_out(provider=...)` | A provider-shaped timeout exception raised immediately. |
 | `script.repeat(step, times=None)` | The step `times` times, or on every later call. An unbounded `repeat` must come last and needs `max_calls`. |
+
+### Pass a value your app creates during the run
+
+Many agents pass a value from one tool to the next that only exists once the run starts: an order ID, an approval ID, a reservation, an uploaded file. Give `args` a function, and the arguments are computed when the step is served, from what the model has received so far:
+
+```python
+import json
+import uuid
+
+from langchain_core.messages import HumanMessage, ToolMessage
+
+from agentprobe.testing import probe, script
+
+PLACED = []
+
+
+def propose(item: str) -> str:
+    """Propose an order. The app creates the approval ID."""
+    return json.dumps({"approval_id": f"appr-{uuid.uuid4().hex[:8]}"})
+
+
+def place(approval_id: str) -> str:
+    """Place an approved order."""
+    PLACED.append(approval_id)
+    return f"placed {approval_id}"
+
+
+def order_agent(llm, question):
+    tools = {"propose": propose, "place": place}
+    bound = llm.bind_tools(list(tools.values()))
+    messages = [HumanMessage(question)]
+    for _ in range(5):
+        ai = bound.invoke(messages)
+        messages.append(ai)
+        if not ai.tool_calls:
+            return ai.content
+        for call in ai.tool_calls:
+            result = tools[call["name"]](**call["args"])
+            messages.append(ToolMessage(result, tool_call_id=call["id"]))
+    return "I could not finish."
+
+
+def test_the_order_is_placed_with_the_id_the_app_created():
+    with probe() as p:
+        model = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call(
+                "place", lambda seen: {"approval_id": seen.tool_json("propose")["approval_id"]}
+            ),
+            script.reply("Ordered."),
+        )
+        order_agent(model.langchain(), "Order a lamp")
+
+    assert PLACED and PLACED[-1].startswith("appr-")
+```
+
+`seen` holds the request the model is answering:
+
+| | |
+|---|---|
+| `seen.tool_result(name)` | The latest result for a call to `name`, as text |
+| `seen.tool_json(name)` | The same result, parsed as JSON |
+| `seen.tool_results(name)` | Every result for `name`, oldest first |
+| `seen.messages` | The request's messages (a copy) |
+
+Results are matched to their call by its tool-call ID, so this works over HTTP too, where tool messages carry no name.
+
+It never sends a guess. If the function raises (the result isn't there yet, isn't JSON, lacks the key) or returns something other than a dict that is valid JSON (NaN and Infinity aren't), nothing is sent: the request is recorded as `args_failed`, your agent gets `ComputedArgumentsFailed`, and the gate fails even if the agent catches it. The arguments actually sent are recorded with the request (`m.calls[i].returned_tool_calls`), so the report shows what the model did. Keep the function to reading `seen`: it runs while the scripted model is serving the request.
 
 ## Inject provider failures offline
 
@@ -197,6 +265,7 @@ The test fails, at the end of the `with` block, if:
 | A step was never used, or a `repeat(times=n)` was delivered fewer than n times. Turn this off with `allow_unused=True`. | none |
 | The agent asked for a response after the last step | `ScriptExhausted` |
 | The agent asked for more than `max_calls` responses | `ModelBudgetExceeded` |
+| A step's computed arguments couldn't be built: the function raised or didn't return a JSON-serializable dict. Nothing is sent. | `ComputedArgumentsFailed` |
 | A request arrived while another response was still being built. This catches a request that overlaps a slow response; it does **not** detect every concurrent call (see Limits). | `ScriptOverlap` |
 | A request the front end doesn't support: streaming (`stream`/`astream` through LangChain, `stream: true` over HTTP), a request with no messages, an invalid Chat Completions body, another endpoint or HTTP method | `UnsupportedModelRequest` (HTTP 400, or 501 for methods the server can't dispatch) |
 

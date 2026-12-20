@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import importlib
+import json
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
@@ -39,7 +40,7 @@ from typing import TYPE_CHECKING, Any, cast
 from agentprobe._redaction import Redactor
 from agentprobe._text import exc_text
 from agentprobe.errors import AgentProbeError, ProbeError
-from agentprobe.script import ModelFault, Step, ToolCall
+from agentprobe.script import ModelFault, Seen, Step, ToolCall
 
 if TYPE_CHECKING:
     from agentprobe._scripted_server import ScriptedServer
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
 _GENERATED_PREFIX = "agentprobe_call_"
 
 __all__ = [
+    "ComputedArgumentsFailed",
     "ModelBudgetExceeded",
     "ModelCallRecord",
     "ModelCallRejected",
@@ -89,6 +91,13 @@ class ScriptOverlap(ModelCallRejected):
     sequential; concurrent model calls aren't supported."""
 
     outcome = "overlap"
+
+
+class ComputedArgumentsFailed(ModelCallRejected):
+    """A step's computed tool-call arguments couldn't be built (the function raised, or
+    didn't return a JSON-serializable dict), so nothing was sent."""
+
+    outcome = "args_failed"
 
 
 class UnsupportedModelRequest(ModelCallRejected):
@@ -132,7 +141,8 @@ class ModelCallRecord:
 
     ``outcome`` is ``"served"`` for a response, ``"injected"`` for a declared
     provider fault, or the reason a request was rejected:
-    ``"budget_exceeded"``, ``"exhausted"``, ``"overlap"``, ``"unsupported"`` or
+    ``"budget_exceeded"``, ``"exhausted"``, ``"overlap"``, ``"unsupported"``,
+    ``"args_failed"`` (computed tool-call arguments couldn't be built) or
     ``"late"`` (after the probe closed; never evidence).
     """
 
@@ -432,13 +442,33 @@ class ScriptedModel:
                     )
                 )
                 raise
+            try:
+                resolved = self._resolve(step, messages)
+            except ComputedArgumentsFailed as exc:
+                # Fail closed: nothing is sent, the attempt counts toward max_calls, and
+                # the step stays unconsumed, so the gate fails even if the agent catches it.
+                self._attempts += 1
+                self._records.append(
+                    ModelCallRecord(
+                        model=self._id,
+                        index=index,
+                        front_end=front_end,
+                        outcome=exc.outcome,
+                        messages=messages,
+                        tools_offered=tools_offered,
+                        step=pos + 1,
+                        step_description=step.describe(redactor=self._redactor),
+                        detail=str(exc),
+                    )
+                )
+                raise
             self._delivered[pos] += 1
             if step.times is not None and self._delivered[pos] >= step.times:
                 self._cursor += 1
             self._attempts += 1
             calls = tuple(
                 (c.id or f"{_GENERATED_PREFIX}{self._id}_{index}_{k}", c)
-                for k, c in enumerate(step.calls, start=1)
+                for k, c in enumerate(resolved, start=1)
             )
             served = Served(
                 content=step.text if step.kind == "reply" else "",
@@ -471,6 +501,45 @@ class ScriptedModel:
             self._records.append(record)
             self._in_flight = True
             return record, served
+
+    def _resolve(self, step: Step, messages: list[dict[str, Any]]) -> tuple[ToolCall, ...]:
+        """The step's tool calls with computed arguments filled in. Called under the lock.
+        Raises :class:`ComputedArgumentsFailed` instead of sending a guess."""
+        if not any(c.compute is not None for c in step.calls):
+            return step.calls
+        names = {
+            tc["id"]: tc["name"]
+            for r in self._records
+            if r.outcome == "served"
+            for tc in r.returned_tool_calls
+        }
+        seen = Seen(copy.deepcopy(messages), names)
+        out = []
+        for c in step.calls:
+            if c.compute is None:
+                out.append(c)
+                continue
+            try:
+                args = c.compute(seen)
+            except Exception as exc:  # noqa: BLE001 - any failure means no guessed call
+                raise ComputedArgumentsFailed(
+                    f"the arguments for {c.name} couldn't be computed: "
+                    f"{self._redactor.text(exc_text(exc))}"
+                ) from exc
+            if not isinstance(args, dict):
+                raise ComputedArgumentsFailed(
+                    f"the arguments for {c.name} must be computed as a dict, got "
+                    f"{type(args).__name__}"
+                )
+            try:
+                json.dumps(args, allow_nan=False)  # strict JSON: no NaN or Infinity
+            except (TypeError, ValueError) as exc:
+                raise ComputedArgumentsFailed(
+                    f"the computed arguments for {c.name} aren't JSON-serializable (a model "
+                    f"can only send JSON): {self._redactor.text(exc_text(exc))}"
+                ) from exc
+            out.append(dataclasses.replace(c, args=copy.deepcopy(args), compute=None))
+        return tuple(out)
 
     def _end(self) -> None:
         with self._lock:
