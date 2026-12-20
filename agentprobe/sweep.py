@@ -15,7 +15,8 @@ runs each scenario in a fresh probe:
 - each tool: a normal call (baseline), raises an error, times out, is rate limited,
   returns nothing;
 - the model: calls a tool that doesn't exist, sends invalid arguments, keeps calling
-  tools, returns an empty reply, asks for two calls at once while one of them fails.
+  tools, returns an empty reply, asks for two calls at once while one of them fails;
+- opt-in (``slow_tool=``): a tool takes a set time before it returns.
 
 Built-in checks: the request doesn't end with an exception; a stuck model is stopped
 by the app; a call that already succeeded isn't run again; and, when the agent takes a
@@ -114,6 +115,18 @@ CAUSES: dict[str, tuple[str, str]] = {
         "A tool result doesn't reach the model",
         "send each tool result back to the model under its own tool-call ID, in the next "
         "request; a retry needs its own result too.",
+    ),
+    "slow_dropped": (
+        "A slow tool's result never reaches the model",
+        "keep waiting for a tool that is still running. A keepalive or progress timer must "
+        "not cancel the pending read: asyncio.wait_for cancels what it waits on, so keep one "
+        "pending task and wait on it with asyncio.wait. If the app has a deadline, tell the "
+        "user the tool didn't finish instead of ending quietly.",
+    ),
+    "slow_crash": (
+        "A slow tool ends the request",
+        "when a deadline stops a slow tool, catch it and reply (or send the timeout back to "
+        "the model as the tool's result) instead of raising.",
     ),
     "empty_result": (
         "An empty tool result ends the request",
@@ -290,6 +303,15 @@ class SweepReport:
             lines.extend(f"  - {r.name}" for r in shown)
             if len(unverified) > len(shown):
                 lines.append(f"  - and {len(unverified) - len(shown)} more (report.table())")
+        unused = [r for r in self.results if r.status == "warn" and r.kind == "tool_slow"]
+        if unused:
+            lines.append("")
+            lines.append(
+                f"Slow tool result not used ({len(unused)}): the app replied without waiting "
+                "for the tool's result. Check that the reply tells the user the tool didn't "
+                "finish:"
+            )
+            lines.extend(f"  - {r.name}: {r.detail}" for r in unused)
         passed = _passed_summary(self.results)
         if passed:
             lines.append("")
@@ -415,6 +437,7 @@ _PASS_LABELS = {
     "stuck": "stuck model stopped",
     "empty_reply": "empty model reply",
     "tool_error_reply": "error messages (simulated, declared)",
+    "tool_slow": "slow tool waited for",
 }
 
 
@@ -719,6 +742,21 @@ class _Policy:
         self.schemas.update({n: v for n, v in schemas.items() if n not in self.structured})
         if _answers_issued_call(messages, self.issued):
             self.after_tool += 1
+        if self.kind == "slow" and self.first_turn is None:
+            # The first request, of any kind, that carries a result for one of the
+            # scenario's calls: what it carried under that ID. Never found: dropped.
+            # Only the scenario's own turn counts: a result that first reaches the model
+            # with the follow-up question came too late for the user who asked.
+            for cid in self.issued_ops:
+                if cid not in self.deliveries:
+                    found = [
+                        message_text(m)
+                        for m in messages
+                        if getattr(m, "type", "") == "tool"
+                        and getattr(m, "tool_call_id", None) == cid
+                    ]
+                    if found:
+                        self.deliveries[cid] = found
 
         if not schemas:
             # No tools bound to this request (a router, a summarizer...): answer in text.
@@ -1164,11 +1202,59 @@ SCENARIO_KINDS: tuple[str, ...] = (
     "stuck",
     "empty_reply",
     "tool_error_reply",
+    "tool_slow",
 )
 
 
 #: Kinds run on every tool, so each tool needs a stub.
-_PER_TOOL_KINDS = frozenset({"normal_call", "tool_fault", "tool_empty", "tool_error_reply"})
+_PER_TOOL_KINDS = frozenset(
+    {"normal_call", "tool_fault", "tool_empty", "tool_error_reply", "tool_slow"}
+)
+
+
+def _slow_targets(
+    value: float | Mapping[str, float] | None,
+    wanted: frozenset[str],
+    timeout: float,
+    targeted: bool,
+) -> float | dict[str, float] | None:
+    """Validate slow_tool: seconds for the first tool whose normal call works, or
+    ``{tool: seconds}``. It runs only when asked for: it takes real time."""
+    example = "e.g. slow_tool=35 (seconds), or {'search': 35}"
+    if value is None:
+        if targeted and "tool_slow" in wanted:
+            raise ProbeError(
+                f"the tool_slow scenario needs a delay: pass slow_tool=<seconds>, {example}"
+            )
+        return None
+    if "tool_slow" not in wanted:
+        raise ProbeError('slow_tool is set, but include= leaves out "tool_slow"; add it')
+
+    def seconds(given: Any, where: str) -> float:
+        if isinstance(given, bool) or not isinstance(given, (int, float)):
+            raise ProbeError(f"slow_tool{where} takes seconds as a number, {example}")
+        s = float(given)
+        if not s > 0 or s == float("inf"):
+            raise ProbeError(
+                f"slow_tool{where} must be a positive number of seconds, got {given!r}"
+            )
+        if s >= timeout:
+            raise ProbeError(
+                f"slow_tool{where} ({s:g} s) must be below the sweep's timeout ({timeout:g} s); "
+                "raise timeout="
+            )
+        return s
+
+    if isinstance(value, Mapping):
+        if not value:
+            raise ProbeError(f"slow_tool={{}} names no tool, {example}")
+        out = {}
+        for name, given in value.items():
+            if not isinstance(name, str):
+                raise ProbeError(f"slow_tool keys are tool names, {example}")
+            out[name] = seconds(given, f"[{name!r}]")
+        return out
+    return seconds(value, "")
 
 
 def _wanted_kinds(include: Sequence[str] | None) -> frozenset[str]:
@@ -1208,6 +1294,7 @@ def sweep(
     tools_from: Sequence[str] = (),
     include: Sequence[str] | None = None,
     tools_catch_errors: Mapping[str, str | Mapping[str, str]] | None = None,
+    slow_tool: float | Mapping[str, float] | None = None,
 ) -> SweepReport:
     """Run *agent* (``agent(question)``, sync or async) through the standard failures.
 
@@ -1249,9 +1336,17 @@ def sweep(
     tool-call ID in the next request. These scenarios are named
     "simulated error response, declared", and passing them doesn't show that the tool
     handles its own errors.
+    ``slow_tool``: opt in to the slow-tool scenario, which takes real time. A number is
+    the seconds the first tool whose normal call works takes before it returns its
+    usual result; ``{"search": 35}`` picks the tools. Pick a delay just past your app's
+    quiet intervals (an SSE keepalive, a proxy's idle timeout) and below your own tool
+    deadline. The tool's measured time is in the result. It fails when the result never
+    reaches the model and the user gets no reply, or when the request ends with an
+    exception; a reply that didn't wait for the result is a warning.
     """
     wanted = _wanted_kinds(include)
     declared = _declared_errors(tools_catch_errors)
+    slow = _slow_targets(slow_tool, wanted, timeout, include is not None)
     if over_budget not in ("warn", "fail"):
         raise ProbeError(f'over_budget is "warn" or "fail", got {over_budget!r}')
     runner = _Runner(agent, question, _session_param(agent, session), followup, timeout, tools_from)
@@ -1302,6 +1397,12 @@ def sweep(
     if unknown:
         raise ProbeError(
             f"tools_catch_errors names {_and(sorted(unknown))}, which the sweep doesn't test; "
+            f"its tools are: {_and(names) or 'none'}"
+        )
+    unknown = [n for n in slow if n not in names] if isinstance(slow, dict) else []
+    if unknown:
+        raise ProbeError(
+            f"slow_tool names {_and(sorted(unknown))}, which the sweep doesn't test; "
             f"its tools are: {_and(names) or 'none'}"
         )
     if declared:
@@ -1385,7 +1486,9 @@ def sweep(
     # (tool, fault) pairs whose declared error message was actually returned to the agent.
     replaced: set[tuple[str, str]] = set()
     try:
-        _tool_scenarios(report, execute, policy, covered, args_for, wanted, declared, replaced)
+        _tool_scenarios(
+            report, execute, policy, covered, args_for, wanted, declared, replaced, slow
+        )
         _model_scenarios(
             report,
             execute,
@@ -1509,11 +1612,21 @@ def _tool_scenarios(
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
     declared: Declared | None = None,
     replaced: set[tuple[str, str]] | None = None,
+    slow: float | dict[str, float] | None = None,
 ) -> None:
     declared = declared or {}
     replaced = set() if replaced is None else replaced
     if not wanted & _PER_TOOL_KINDS:
         return
+    slow_done = False  # a number runs on the first tool whose normal call works
+
+    def slow_for(tool: str) -> float | None:
+        if slow is None or "tool_slow" not in wanted:
+            return None
+        if isinstance(slow, dict):
+            return slow.get(tool)
+        return None if slow_done else slow
+
     # (label, kind, fault key a declaration can name, rule)
     faults: list[tuple[str, str, str | None, Callable[[Any, str], Any]]] = [
         (
@@ -1562,6 +1675,18 @@ def _tool_scenarios(
                         fault="error message",
                     )
                 )
+        if isinstance(slow, dict) and tool in slow and "tool_slow" in wanted:
+            report.results.append(
+                ScenarioResult(
+                    _slow_name(tool, slow[tool]),
+                    "untested",
+                    detail,
+                    model_calls=run.policy.first_requests if run else 0,
+                    kind="tool_slow",
+                    tool=tool,
+                    fault=_slow_fault(slow[tool]),
+                )
+            )
         if "normal_call" in wanted:
             return
         for label, kind, key, _rule in faults:
@@ -1706,6 +1831,124 @@ def _tool_scenarios(
             for keys, message in _message_groups(declared[tool]):
                 if _error_reply_scenarios(report, execute, policy, tool, args, message, keys):
                     replaced.update((tool, k) for k in keys)
+        seconds = slow_for(tool)
+        if seconds is not None:
+            slow_done = True
+            _slow_scenario(report, execute, policy, tool, args, seconds)
+    if isinstance(slow, (int, float)) and "tool_slow" in wanted and not slow_done:
+        report.results.append(
+            ScenarioResult(
+                _slow_name("a tool", slow),
+                "untested",
+                "no tool's normal call worked, so no tool was slowed",
+                kind="tool_slow",
+                fault=_slow_fault(slow),
+            )
+        )
+
+
+def _slow_name(tool: str, seconds: float) -> str:
+    return f"{tool} takes {seconds:g} s to return"
+
+
+def _slow_fault(seconds: float) -> str:
+    return f"takes {seconds:g} s"
+
+
+def _slow_scenario(
+    report: SweepReport,
+    execute: Callable[..., _Run],
+    policy: Callable[..., _Policy],
+    tool: str,
+    args: dict[str, Any],
+    seconds: float,
+) -> None:
+    """The tool takes *seconds*, then returns its usual result. The result must reach the
+    model, and the user must get a reply: a timer that gives up on the tool (a keepalive
+    that cancels the read it waits on) drops it."""
+    run = execute(
+        policy("slow", [(tool, args)]),
+        lambda p: p.on(tool).slow(ms=seconds * 1000, times=1),
+    )
+    report.results.append(_judge_slow(run, tool, seconds))
+
+
+def _took(call: Any, seconds: float) -> str:
+    """What the slowed call did, measured: the evidence the delay happened."""
+    if call.status == "pending":
+        return f"the request ended while the tool was still running (it takes {seconds:g} s)"
+    took = (call.duration_ms or 0.0) / 1000
+    if call.outcome == "raised":
+        return (
+            f"the app stopped the tool after {took:.1f} s of its {seconds:g} s "
+            f"({call.exception_type})"
+        )
+    late = ", after the request had already ended" if call.completed_after_close else ""
+    return f"the tool returned after {took:.1f} s (measured){late}"
+
+
+def _judge_slow(run: _Run, tool: str, seconds: float) -> ScenarioResult:
+    pol = run.policy
+    exc = _exc(run.first)
+    slowed = next((c for c in run.first.calls if c.tool == tool and c.injected), None)
+
+    def result(status: str, detail: str, causes: Sequence[str] = ()) -> ScenarioResult:
+        return _result(
+            _slow_name(tool, seconds),
+            run,
+            kind="tool_slow",
+            status=status,
+            detail=detail,
+            tool=tool,
+            fault=_slow_fault(seconds),
+            causes=causes,
+        )
+
+    if slowed is None:
+        if exc:
+            return result(
+                "fail",
+                f"the request ended with {exc} before the tool was called, so nothing was slow",
+                ["crash"],
+            )
+        return result("untested", "the tool was never called, so nothing was slow")
+    took = _took(slowed, seconds)
+    # Which of the model's calls this execution answered: by tool-call ID when it carries
+    # one the sweep issued (LangChain tools), else the scenario's only call.
+    cid = slowed._tool_call_id
+    ids = [cid] if cid in pol.issued_ops else list(pol.issued_ops)
+    returned = slowed.outcome == "returned" and not slowed.completed_after_close
+    # One result per tool-call ID: conflicting results under one ID don't count as
+    # delivered, since the model can't tell which one is the call's (as the delivery
+    # checks do).
+    conflicting = [i for i in ids if len(pol.deliveries.get(i, [])) > 1]
+    delivered = returned and any(
+        len(texts) == 1 and STUB_RESULT in texts[0]
+        for texts in (pol.deliveries.get(i, []) for i in ids)
+    )
+    if conflicting and not exc:
+        return result(
+            "fail",
+            f"{took}; the next request carried more than one result under the slow call's "
+            "tool-call ID, so the model can't tell which one is that call's",
+            ["not_delivered"],
+        )
+    if exc:
+        where = "its result reached the model, but " if delivered else ""
+        return result("fail", f"{took}; {where}the request ended with {exc}", ["slow_crash"])
+    if pol.first_capped:
+        return result(
+            "fail", f"not stopped: still calling tools after {pol.cap} model calls", ["unbounded"]
+        )
+    if delivered:
+        return result("pass", f"{took}, and its result reached the model")
+    if _empty_answer(run.first):
+        return result(
+            "fail",
+            f"{took}; its result never reached the model, and the user got no reply",
+            ["slow_dropped"],
+        )
+    return result("warn", f"{took}; its result never reached the model: the app replied without it")
 
 
 def _error_reply_names(tool: str, faults: list[str] | None = None) -> tuple[str, str]:

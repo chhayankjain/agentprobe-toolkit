@@ -50,6 +50,7 @@ Then it runs each scenario in a fresh probe:
 | the model asks for two calls at once and one fails | a call that already succeeded runs again, or the request ends with the exception |
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
 | the model returns an empty reply | the request ends with an exception |
+| with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
 
 The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
 code never runs. So a failure there means the agent can't survive a tool that raises. If a tool
@@ -129,12 +130,13 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply` and `tool_error_reply` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply baseline always
-runs. A targeted sweep is strict about what you asked for: a requested kind that can't be
+`stuck`, `empty_reply`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
+while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
 Tools need stubs only for the kinds you request: `empty_reply` or `unknown_tool` alone runs no
-tool, so tools without a stub don't block it, while `normal_call`, `tool_fault` and `tool_empty`
-and `tool_error_reply` still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
+tool, so tools without a stub don't block it, while `normal_call`, `tool_fault`, `tool_empty`,
+`tool_error_reply` and `tool_slow` still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
 the agent runs.
 
 Hold the app to its own limits and check what it told the user. `over_budget="fail"` turns going
@@ -231,6 +233,61 @@ declared tools. They rest on your declaration: the tool's own code never runs, s
 the agent handles that message, not that the tool really catches its errors. Use the message
 your tool actually returns. A name the sweep doesn't test, or an empty message, raises
 `ProbeError`.
+
+## A tool that takes a while
+
+*Since 1.10.* A streaming route often sends a keepalive while the agent is quiet, so a proxy
+doesn't close the connection. If it waits with `asyncio.wait_for(stream.__anext__(), timeout=30)`,
+every keepalive cancels the read it was waiting on. A tool that takes longer than that interval
+is cut off: its result never reaches the model, and the user gets nothing. Fast tests never hit
+it, because a stubbed tool returns at once.
+
+`slow_tool=` makes one tool take that long, then return its usual result:
+
+```py
+def test_a_slow_tool_still_gets_an_answer():
+    sweep(chat, "Where is order 42?", include=["tool_slow"], slow_tool=35).assert_ok()
+```
+
+It runs only when you ask for it, because it takes real time. A number slows the first tool whose
+normal call works; `slow_tool={"search": 35}` picks the tool. Pick a delay just past your app's
+quiet intervals (a keepalive, a proxy's idle timeout) and below your own tool deadline. If the
+interval is a setting, lower it in the test and keep the delay small: what matters is the delay
+compared with your timer, not the wall-clock time.
+
+The result says how long the tool actually took, so you can see the delay happened and where the
+app stopped waiting:
+
+```text
+FAIL  lookup takes 35 s to return: the app stopped the tool after 30.0 s of its 35 s
+      (CancelledError); its result never reached the model, and the user got no reply
+```
+
+| Outcome | Status |
+|---|---|
+| the result reached the model under its tool-call ID, in the same turn | pass |
+| the result never reached the model and the user got no reply | fail: "A slow tool's result never reaches the model" |
+| the next request carried conflicting results under the call's ID | fail: "A tool result doesn't reach the model" |
+| the request ended with an exception (a deadline that raises) | fail: "A slow tool ends the request" |
+| the app replied without the result (a deadline with a message) | warning: check the reply tells the user the tool didn't finish |
+
+The fix for the keepalive case: keep one pending read and wait on it without cancelling it.
+
+```py
+pending = None
+while True:
+    pending = pending or asyncio.ensure_future(stream.__anext__())
+    done, _ = await asyncio.wait({pending}, timeout=KEEPALIVE)
+    if not done:
+        yield ": keepalive\n\n"
+        continue
+    read, pending = pending, None
+    try:
+        event = read.result()
+    except StopAsyncIteration:
+        break
+    ...
+```
 
 ## Agents that call the OpenAI SDK directly
 
