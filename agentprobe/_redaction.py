@@ -8,6 +8,7 @@ import hmac
 import re
 import secrets
 import threading
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -33,6 +34,13 @@ _DEFAULT_KEYS = (
     "api_keys",
     "auth",
     "ssn",
+    "access_key",
+    "secret_key",
+    "client_key",
+    "subscription_key",
+    "signature",
+    "sig",
+    "sessionid",
 )
 # Not "tokens": usage counts such as prompt_tokens and max_tokens end with it.
 # A PEM private-key block, or its start when the END line is missing (a truncated
@@ -44,8 +52,9 @@ _PEM = re.compile(
     re.S,
 )
 # The password in a URL's userinfo (scheme://user:password@host). Only the password
-# is replaced (see Redactor._replace); anchoring on "://" keeps the search linear.
-_URL_PASSWORD = re.compile(r"://[^\s/@:]*:(?P<secret>[^\s/@]+)@")
+# is replaced (see Redactor._replace); anchoring on "://" keeps the search linear. The
+# password runs to the last '@' before the host: a raw '@' in it (p@ss) is common.
+_URL_PASSWORD = re.compile(r"://[^\s/@:]*:(?P<secret>[^\s/]+)@")
 _PATTERNS = (
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)),
     # Lookbehind, not \b: a match may start only where a run of token characters
@@ -60,11 +69,14 @@ _PATTERNS = (
         re.compile(
             r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}"
             r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-            r"|AKIA[A-Z0-9]{16}"
+            r"|(?:AKIA|ASIA)[A-Z0-9]{16}"
             r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"
             r"|AIza[A-Za-z0-9_-]{35}"
             r"|xox[baprs]-[A-Za-z0-9-]{16,}"
-            r"|hf_[A-Za-z0-9]{20,}|tvly-[A-Za-z0-9_-]{20,})\b"
+            r"|hf_[A-Za-z0-9]{20,}|tvly-[A-Za-z0-9_-]{20,}"
+            r"|gsk_[A-Za-z0-9]{20,}|csk-[A-Za-z0-9]{20,}"
+            r"|pypi-AgE[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}"
+            r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})\b"
         ),
     ),
     ("password", _URL_PASSWORD),
@@ -91,7 +103,7 @@ _PATTERNS = (
 # Authorization headers, PEM blocks) are redacted to the window's end when cut.
 # Commas, semicolons and parentheses are never cut points.
 _SAFE_CUT = re.compile(r'[\s"<>\\\[\]]')
-_USERINFO_END = re.compile(r"[\s/@]")
+_USERINFO_END = re.compile(r"[\s/]")  # a password may contain '@' (see _URL_PASSWORD)
 # A base64 or base64url run: only API-key patterns (a fixed prefix, then an
 # open-ended tail) can match inside one, and a cut tail still matches. JWTs and
 # emails need '.' or '@'.
@@ -150,6 +162,31 @@ def shorten(text: str, limit: int, *, cut: bool = False) -> str:
     if len(text) <= limit and not cut:
         return text
     return text[: limit - 3] + "..."
+
+
+# A sensitive name as an XML or HTML element: <password>value</password>. The value runs
+# to the next '<', closing tag or not, at any length: a preview window can cut the
+# closing tag off, and must not show more than full redaction would.
+_ELEMENT = re.compile(r"<(?P<tag>[A-Za-z_][A-Za-z0-9_:.-]{0,63})>(?P<value>[^<]*)(?:</(?P=tag)>)?")
+_LITERAL_LIMIT = 256  # longer values are kept as text: parsing them is never needed
+_BEARER = re.compile(r"Bearer\s+", re.I)
+_LINE_END = re.compile(r"[\r\n]")
+
+
+def _literal(raw: str) -> Any:
+    """The Python value *raw* spells, for sensitive()'s typed exemptions and stable
+    markers, or *raw* itself. Never raises: a value it can't read stays text (and a
+    sensitive one is still replaced by a marker)."""
+    if raw in ("true", "false"):
+        return raw == "true"
+    if "\\" in raw or len(raw) > _LITERAL_LIMIT:  # an invalid escape warns; long: skip
+        return raw
+    try:
+        with warnings.catch_warnings():  # "1abc" warns about an invalid decimal literal
+            warnings.simplefilter("ignore", SyntaxWarning)
+            return ast.literal_eval(raw)
+    except Exception:  # noqa: BLE001 - SyntaxError, ValueError, TypeError ({[1]: 2}), ...
+        return raw
 
 
 def _normalize(key: str) -> str:
@@ -254,6 +291,12 @@ class Redactor:
     def text(self, text: str) -> str:
         if not self.enabled:
             return text
+        try:
+            return self._text(text)
+        except Exception:  # noqa: BLE001 - never show text redaction couldn't finish
+            return self.marker(text, "unredactable")
+
+    def _text(self, text: str) -> str:
         with self._lock:
             # Multi-line blocks first: the key/value pass below stops a value at
             # whitespace, which would cut a PEM block's BEGIN line off its body.
@@ -268,14 +311,7 @@ class Redactor:
                 parts.append(text[end : match.end()])
                 end = _value_end(text, match.end())
                 raw_value = text[match.end() : end]
-                value: Any = raw_value
-                if value in ("true", "false"):
-                    value = value == "true"
-                elif "\\" not in value:  # parsing an invalid escape emits SyntaxWarning
-                    try:
-                        value = ast.literal_eval(value)
-                    except (SyntaxError, ValueError):
-                        pass
+                value: Any = _literal(raw_value)
                 start = match.start()
                 while start and (text[start - 1].isalnum() or text[start - 1] in "_-"):
                     start -= 1
@@ -296,11 +332,19 @@ class Redactor:
                 parts.append(self.marker(value))
             parts.append(text[end:])
             text = "".join(parts)
+            text = self._unmarked(text, lambda part: _ELEMENT.sub(self._element, part))
             for label, pattern in self.patterns:
                 text = self._unmarked(
                     text, lambda part: pattern.sub(lambda m: self._replace(m, label), part)
                 )
             return text
+
+    def _element(self, match: re.Match[str]) -> str:
+        tag, value = match["tag"], match["value"]
+        if not value or not self.sensitive(tag, _literal(value)):
+            return match[0]
+        closing = match[0][len(tag) + 2 + len(value) :]  # "</tag>", or "" when cut off
+        return f"<{tag}>{self.marker(_literal(value))}{closing}"
 
     def _replace(self, match: re.Match[str], label: str) -> str:
         if not match[0]:
@@ -371,8 +415,8 @@ def _header_end(text: str, start: int) -> int:
     anything else at the end of the line (an unterminated one runs to the end)."""
     if start < len(text) and text[start] in "\"'":
         return _value_end(text, start)
-    ends = [i for i in (text.find("\n", start), text.find("\r", start)) if i >= 0]
-    return min(ends) if ends else len(text)
+    found = _LINE_END.search(text, start)  # the first line end: no scan to the text's end
+    return found.start() if found else len(text)
 
 
 def _value_end(text: str, start: int) -> int:
@@ -384,8 +428,8 @@ def _value_end(text: str, start: int) -> int:
     if text.startswith("[REDACTED:", start):
         close = text.find("]", start)
         return len(text) if close < 0 else close + 1
-    bearer = re.match(r"Bearer\s+", text[start:], re.I)
-    cursor = start + bearer.end() if bearer else start
+    bearer = _BEARER.match(text, start)  # in place: no copy of the rest of the text
+    cursor = bearer.end() if bearer else start
     stack: list[str] = []
     quote: str | None = None
     while cursor < len(text):
