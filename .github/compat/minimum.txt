@@ -1,5 +1,5 @@
 # The oldest framework versions AgentProbe's [langchain] extra declares (pyproject.toml).
 # The nightly compatibility job installs exactly these; keep both in step.
-langchain-core==1.4.0
-langchain==1.2.11
-langgraph==1.2.0
+langchain-core==1.4.6
+langchain==1.3.9
+langgraph==1.2.4
