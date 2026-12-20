@@ -4,6 +4,7 @@
 
 ### Fixed
 - `--agentprobe-report` wrote through a temporary file with a predictable name (`.<report>.<pid>.tmp`) next to the report, which a symlink planted in a shared directory could redirect. The plugin now creates the temporary file with a random name, exclusively and readable by its owner only, then moves it into place; the report keeps that mode (0600 on Linux and macOS). A failed write removes the temporary file and leaves the previous report in place. A report whose data had dictionary keys that can't be sorted together (an `int` and a `str`) aborted the test session; it's now written unsorted.
+- A failing `assert_*` call printed the whole `ProbeResult` in pytest's traceback (pytest shows each frame's `self`), including the agent's input, answer and raw output, and those don't go through redaction. `ProbeResult`, `CallRecord` and `ModelCallRecord` now print a short summary instead: the answer's length, the exception type, and the number of calls and assertions. The fields themselves are unchanged. `Settings` no longer prints provider keys. Error messages name a tool or exception by its type and name instead of its repr, so a `functools.partial`'s bound arguments aren't repeated. With redaction on (the default), `bytes` arguments are reported by length only, since their content can't be checked; `redact=False` keeps the hex preview.
 
 ## [1.9.1] - 2026-12-18
 

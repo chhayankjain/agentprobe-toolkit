@@ -256,7 +256,7 @@ def _clone_exception(exc: BaseException) -> BaseException:
         new = cls.__new__(cls, *exc.args)
     except Exception as err:  # noqa: BLE001
         raise ProbeError(
-            f"cannot copy the exception {exc!r} for injection ({type(err).__name__}: {err}); {hint}"
+            f"cannot copy the exception {_label(exc)} for injection ({type(err).__name__}); {hint}"
         ) from None
     new.args = exc.args
     state = getattr(exc, "__dict__", None)
@@ -302,7 +302,7 @@ def _clone_exception(exc: BaseException) -> BaseException:
         differs.append("message")
     if differs:
         raise ProbeError(
-            f"cannot copy the exception {exc!r} exactly for injection "
+            f"cannot copy the exception {_label(exc)} exactly for injection "
             f"(would differ in: {', '.join(differs)}); {hint}"
         )
     return new
@@ -539,6 +539,15 @@ class CallRecord:
     #: when the call answered one: which of the model's tool calls this execution was.
     #: Internal, never serialized.
     _tool_call_id: str | None = field(default=None, repr=False, compare=False)
+
+    def __repr__(self) -> str:
+        # Metadata only: arguments, results and messages stay out of tracebacks and
+        # logs. Read the fields (or to_dict()) for them.
+        timing = f", {self.duration_ms:.1f} ms" if self.duration_ms is not None else ""
+        return (
+            f"CallRecord(#{self.index} {self.tool!r}, {self.outcome or self.status}"
+            f"{', injected' if self.injected else ''}{timing})"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -877,6 +886,8 @@ def _jsonable(value: Any, _depth: int = 0, redactor: Redactor | None = None) -> 
         return redactor.text(text) if redactor else text
     if isinstance(value, (bytes, bytearray, memoryview)):
         raw = bytes(value)
+        if redactor is not None and redactor.enabled:  # can't be checked for secrets
+            return {"type": "bytes", "length": len(raw)}
         return {"type": "bytes", "length": len(raw), "preview": raw[:32].hex()}
     return {
         "type": f"{type(value).__module__}.{type(value).__qualname__}",
@@ -930,6 +941,23 @@ class ProbeResult:
         default_factory=dict, repr=False, compare=False
     )
 
+    def __repr__(self) -> str:
+        # Metadata only: pytest prints this for every failing assert_* call, so the
+        # input, answer, raw output and exception message stay out of it.
+        answer = "None" if self.answer is None else f"<{len(self.answer)} chars>"
+        failed = sum(1 for a in self.assertions if a.status != "pass")
+        parts = [
+            f"answer={answer}",
+            f"exception={type(self.exception).__name__ if self.exception else None}",
+            f"calls={len(self.calls)}",
+            f"model_calls={len(self.model_calls)}",
+            f"assertions={len(self.assertions)} ({failed} not passed)",
+            f"elapsed_ms={self.elapsed_ms:.0f}",
+        ]
+        if self.still_running:
+            parts.append("still_running=True")
+        return f"ProbeResult({', '.join(parts)})"
+
     # ---- inferred (heuristics) ------------------------------------------------
 
     def _ordered_pairs(self) -> list[tuple[CallRecord, CallRecord]]:
@@ -962,6 +990,7 @@ class ProbeResult:
     # ---- assertions -------------------------------------------------------------
 
     def _record(self, name: str, status: str, message: str, required: bool) -> None:
+        __tracebackhide__ = True  # the assertion's own line is the useful frame
         name = self._redactor.preview(name, _MESSAGE_LIMIT)
         message = self._redactor.preview(message, _MESSAGE_LIMIT)
         self.assertions.append(AssertionRecord(name, status, message, required))
@@ -1947,7 +1976,7 @@ class Probe:
             tool_name = name or getattr(tool, "__name__", None)
             if not tool_name:
                 raise ProbeError(
-                    f"cannot determine a name for {tool!r}; pass a dict {{name: tool}}"
+                    f"cannot determine a name for {_label(tool)}; pass a dict {{name: tool}}"
                 )
             return str(tool_name)
         raise ProbeError(
@@ -2792,12 +2821,22 @@ def _same_identity(a: Any, b: Any) -> bool:
     return a is b
 
 
+def _label(obj: Any) -> str:
+    """Names an object for an error message without its repr, which can carry values
+    (a functools.partial's bound arguments, an exception's message)."""
+    if isinstance(obj, functools.partial):
+        return f"functools.partial of {_label(obj.func)}"
+    name = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", None)
+    kind = type(obj).__qualname__
+    return f"{kind} {name!r}" if isinstance(name, str) and name else f"a {kind} object"
+
+
 def _tool_name(tool: Any) -> str:
     if isinstance(tool, str):
         return tool
     name = getattr(tool, "name", None) or getattr(tool, "__name__", None)
     if not name:
-        raise ProbeError(f"cannot determine the tool name of {tool!r}")
+        raise ProbeError(f"cannot determine the tool name of {_label(tool)}")
     return str(name)
 
 
