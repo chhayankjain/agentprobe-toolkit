@@ -15,7 +15,7 @@ authors:
     given-names: Eugene
     affiliation: Boston University
     orcid: "https://orcid.org/0000-0002-3836-1851"
-version: "1.9.2"
+version: "1.9.3"
 date-released: "2026-12-20"
 license: MIT
 repository-code: "https://github.com/chhayankjain/agentprobe-toolkit"
