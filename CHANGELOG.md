@@ -16,8 +16,22 @@
 - Tool-call spans recorded a failing tool's exception message and stack trace, which can contain its arguments or data and aren't redacted. The span's `exception` event and error status now carry the exception's type only. The `error.type` attribute and the error status are unchanged.
 - `--agentprobe-report` showed each test's ID as is, and a parametrized ID can contain its parameter values. IDs are now redacted like the results they describe, keeping the file and test name; with redaction off (`@pytest.mark.agentprobe(redact=False)`) they're unchanged.
 - Binary values (`bytes`, `bytearray`, `memoryview`) were shown as their repr, content included: tool results, values nested in them (dicts, lists, tuples and sets), results substituted with `.returns()` (in the scenario description too), and an agent's answer made from binary data, directly or inside the value it returned (`{"output": b"..."}`). With redaction on, they're shown by type and length (`<bytes, 512 bytes>`), as binary arguments already are; `result.answer` is unchanged for assertions. Sizes are read without copying the buffer, and a value whose size can't be read (a released `memoryview`) is shown as `<memoryview, size unavailable>`. With redaction off, the `to_dict()` preview of a `memoryview` is its first 32 bytes, not its first 32 items.
+- The sdist shipped `research/samples/iris-regression-multiagent` (an unrelated sample project, with its own `pyproject.toml` listing crewai, ag2 and older LangChain) and `research/README.md`, because the include patterns weren't anchored to the repository root. Dependency scanners attributed that project's dependencies to agentprobe-toolkit. The patterns are anchored now, and CI and the release workflow check the sdist and wheel against an allow-list, with one `pyproject.toml`, at the root.
 
 ### Changed
+- Raised the minimum versions past the advisories identified for them:
+  - `[langchain]`: langchain-core 1.4.6, langchain 1.3.9 and langgraph 1.2.4 (were 1.4.0, 1.2.11 and 1.2.0);
+  - `[observability]`: OpenTelemetry 1.45.2 and the Prometheus exporter 0.66b0 (were 1.27.0 and 0.48b0);
+  - `[research]`: pydantic 2.7.4 (was 2.0.0);
+  - `[openai]` and `[anthropic]`: langchain-openai 1.1.14 and langchain-anthropic 1.4.6 (were 0.2.0);
+  - `[dev]`: pytest 9.0.3.
+
+  A dependency audit of the environment at exactly these minimums found no known vulnerabilities. The core package still has no required dependencies, and the pytest plugin still works with pytest 8. The nightly minimum-version job uses the new floors. The unused `requirements.txt` is removed; `pyproject.toml` is the only list of dependencies.
+- The CI recipes in the docs and `examples/your_agent/ci.yml`:
+  - give the job read-only permissions, pin actions to commits and don't keep the checkout's credentials;
+  - install an exact AgentProbe version;
+  - explain how to lock test dependencies by hash;
+  - in the real-model workflow, load only the named pytest plugins while a provider key is present.
 - Releases are made only from commits on `main` or a `release/*` branch. Release files are built with hash-locked tooling (`build` and `hatchling` 1.33.0, `.github/release-build.txt`), without build isolation, in a job that installs nothing else and checks it built exactly the expected wheel and sdist. Smoke tests and provider checks run on a copy in a separate job, outside the checkout, and check that the wheel is what they import. Every publishing job checks the files against the build's SHA-256 digests before uploading. A manual run of the release workflow publishes to TestPyPI only from `main` or a `release/*` branch, and never to PyPI. Checkouts in all workflows no longer keep the job's Git credentials. The locked toolchain rebuilds 1.9.1 byte for byte.
 
 ## [1.9.1] - 2026-12-18

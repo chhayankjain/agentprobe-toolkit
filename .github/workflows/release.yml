@@ -137,6 +137,9 @@ jobs:
           DIGESTS: ${{ needs.build.outputs.digests }}
         run: cd dist && printf '%s\n' "$DIGESTS" | sha256sum --check --strict
 
+      - name: Check only what should ship is in the sdist and wheel
+        run: python .github/scripts/check_dist_contents.py dist
+
       - name: Check metadata and README rendering
         run: |
           python -m pip install --upgrade twine
