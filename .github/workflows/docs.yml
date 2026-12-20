@@ -3,8 +3,9 @@ name: Docs
 # The docs site lives on Cloudflare Pages: https://agentprobe-toolkit.pages.dev/
 # Pull requests only build it (strict, so broken links fail). A push to main
 # deploys it, and replaces the old GitHub Pages site with redirects to the new
-# address. Running the workflow by hand on another branch deploys a Cloudflare
-# preview for that branch (production is untouched).
+# address. Only main deploys: the Cloudflare credentials live in the
+# docs-production environment, which accepts main alone, and only the two steps
+# that deploy receive them.
 
 on:
   push:
@@ -41,6 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -61,15 +64,12 @@ jobs:
           path: redirects
 
   cloudflare:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     environment:
-      name: ${{ github.ref == 'refs/heads/main' && 'docs-production' || 'docs-preview' }}
+      name: docs-production
       url: ${{ steps.deploy.outputs.url }}
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -78,21 +78,18 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-      - name: Create the Pages project (first run only)
-        run: |
-          npx --yes "$WRANGLER" pages project list | grep -qw "$CLOUDFLARE_PROJECT" \
-            || npx --yes "$WRANGLER" pages project create "$CLOUDFLARE_PROJECT" --production-branch main
+      - name: Install Wrangler before any credential is set
+        run: npm install --global --no-fund --no-audit "$WRANGLER"
       - name: Deploy
         id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        # No pipe: a failed deploy must fail the step. The Pages project already exists.
         run: |
-          branch="${GITHUB_REF_NAME//\//-}"
-          npx --yes "$WRANGLER" pages deploy site \
-            --project-name "$CLOUDFLARE_PROJECT" --branch "$branch" --commit-dirty=true | tee deploy.log
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            echo "url=$DOCS_URL" >> "$GITHUB_OUTPUT"
-          else
-            echo "url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pages\.dev' deploy.log | tail -1)" >> "$GITHUB_OUTPUT"
-          fi
+          wrangler pages deploy site --project-name "$CLOUDFLARE_PROJECT" --branch main \
+            --commit-dirty=true
+          echo "url=$DOCS_URL" >> "$GITHUB_OUTPUT"
 
   github-pages-redirects:
     # Production only: a push to main, or a manual run on main (migration or

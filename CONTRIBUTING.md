@@ -80,7 +80,7 @@ python research/experiments/run_experiment_v2.py --frameworks langgraph --model 
 
 ## Docs site
 
-The docs site (https://agentprobe-toolkit.pages.dev/) is built with MkDocs from `docs/` and `mkdocs.yml`, and deployed to Cloudflare Pages from `main` by `.github/workflows/docs.yml` (repository secrets `CLOUDFLARE_API_TOKEN`, with only *Cloudflare Pages: Edit*, and `CLOUDFLARE_ACCOUNT_ID`). The old GitHub Pages address serves redirects to it. Running the workflow by hand on a branch deploys a preview for that branch. To preview it locally:
+The docs site (https://agentprobe-toolkit.pages.dev/) is built with MkDocs from `docs/` and `mkdocs.yml`, and deployed to Cloudflare Pages from `main` by `.github/workflows/docs.yml` (secrets `CLOUDFLARE_API_TOKEN`, with only *Cloudflare Pages: Edit*, and `CLOUDFLARE_ACCOUNT_ID`, stored in the `docs-production` environment, which only `main` can use). The old GitHub Pages address serves redirects to it. Other branches don't deploy. To preview it locally:
 
 ```bash
 pip install -e ".[docs]"
