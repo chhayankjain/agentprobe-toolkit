@@ -982,7 +982,9 @@ def _followup_note(run: _Run) -> str | None:
     if run.followup is None:
         return None
     exc = _exc(run.followup)
-    answer = _REDACTOR.text(str(getattr(run.followup, "answer", None)))[:80]
+    # The answer as reports show it (binary data by type and size), redacted, then cut.
+    shown = getattr(run.followup, "_shown_answer", None)
+    answer = _REDACTOR.text(str(shown() if callable(shown) else None))[:80]
     if not run.policy.followup_seen:
         note = "the next question in the same session never reached the model"
         rerun = len(run.followup.calls)
@@ -1214,7 +1216,7 @@ def sweep(
         raise ProbeError(
             "the agent never called a chat model the sweep intercepts (LangChain, or the "
             "OpenAI SDK), so there was nothing to script. Check that the agent ran (result: "
-            f"{_REDACTOR.text(_exc(discovery.first) or repr(discovery.first.answer))})"
+            f"{_REDACTOR.text(_exc(discovery.first) or repr(discovery.first._shown_answer()))})"
         )
     schemas = discovery.policy.schemas
 

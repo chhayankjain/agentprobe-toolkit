@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Sweep output showed a binary answer's content in two places: the note when a follow-up question never reached the model ("the agent answered ..."), and the `ProbeError` when the agent never called a model. Both now show the answer as reports do, binary data by type and size (`<bytes, 18 bytes>`), redacted.
+
 ## [1.9.2] - 2026-12-20
 
 > **Note:** a bug-fix release; upgrade if you run AgentProbe in CI. Failure output, reports and tool-call spans no longer repeat values they shouldn't (inputs and answers in tracebacks, exception messages in spans, parametrized test IDs, binary data), and redaction recognizes more credential shapes. Dependency minimums are higher: the `[langchain]` extra now needs langchain 1.3.9, langchain-core 1.4.6 and langgraph 1.2.4, and `[observability]` needs OpenTelemetry 1.45.2.
