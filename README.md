@@ -27,7 +27,7 @@
 
 ---
 
-AgentProbe exercises your AI agent against tool failures, rate limits, malformed arguments and runaway model loops. Run it offline in pytest, see the failure paths, and keep each finding as a repeatable CI regression test.
+Catch runaway model loops, tools that fail without the agent noticing, and empty replies before your users do. Runs offline in pytest: no API keys, no scenarios to write.
 
 ```python
 from agentprobe.sweep import sweep
@@ -39,7 +39,16 @@ def test_the_agent_survives_failures():
     sweep(chat, "Where is order 42?").assert_ok()
 ```
 
-The LangGraph support bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep) passes its own tests. Running the sweep on the original configuration (`build_chat(hardened=False)`) finds 9 failing scenarios. The exported `chat` uses the hardened configuration and passes the sweep.
+The LangGraph support bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep) passes its own tests. On its original configuration (`build_chat(hardened=False)`), that one line finds 9 failing scenarios and 3 problems:
+
+1. **If a tool raises, the request ends**: errors, timeouts and rate limits on both tools.
+2. **A model that keeps calling tools isn't stopped**: still going after 60 model calls.
+3. **The user gets an empty reply** when the model returns nothing.
+
+Each comes with the usual fix. The example's exported `chat` applies those fixes and passes the sweep.
+
+<details>
+<summary>The full report (CI fails if it stops matching a real run)</summary>
 
 ```text
 AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
@@ -60,14 +69,13 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
    Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 ```
 
-This output is real: CI runs the example and fails if this block stops matching it.
+</details>
 
-- **No scenarios to write.** Every tool is made to error, time out, hit a rate limit and return nothing; the model calls an unknown tool, sends invalid arguments, loops and replies with nothing.
-- **Offline, no API key.** The sweep answers supported model requests and stubs registered tools. Register plain functions with `tools_from=` before running it. Some provider classes want a dummy key at construction.
+- **No scenarios to write.** Every tool errors, times out, is rate limited and returns nothing; the model calls an unknown tool, sends invalid arguments, loops and replies with nothing.
 - **Nothing passes by accident.** A scenario the sweep couldn't exercise is reported as *not tested*, never as passed.
-- **Findings stay fixed.** Run just the scenario you fixed on every pull request ([below](#keep-what-it-finds-fixed)).
+- **Findings stay fixed.** Keep the scenario you fixed as a regression test ([below](#keep-what-it-finds-fixed)).
 
-The sweep works with LangChain and LangGraph agents and apps that call the OpenAI Python SDK directly. Most apps need no changes; tools that are plain functions are named once with `tools_from=` ([guide](https://agentprobe-toolkit.pages.dev/guides/sweep/)). *Experimental since 1.8: names, checks and output may change.*
+Works with LangChain and LangGraph agents and apps that call the OpenAI Python SDK directly; plain-function tools are named once with `tools_from=` ([guide](https://agentprobe-toolkit.pages.dev/guides/sweep/)). *Experimental since 1.8: names, checks and output may change.*
 
 ## Installation
 
@@ -100,7 +108,7 @@ Adding the sweep to a project you maintain: [Add AgentProbe to an existing proje
 
 ## Test the failures you already suspect
 
-When you know the failure that matters, say a payment service that's down, write it as a fault test. AgentProbe wraps the tools your agent already uses, makes them fail on purpose and deterministically, and checks what the agent did about it. Given an agent `answer(question, tools)` and a dict `TOOLS` of the functions it calls, this test checks that the agent admits the outage instead of claiming success:
+When you know the failure that matters, say a payment service that's down, make it happen on purpose and check what the agent did about it. AgentProbe wraps the tools your agent already uses (`answer(question, tools)` and a dict `TOOLS` here), fails them deterministically, and checks behavior, not just wording:
 
 ```python
 from agentprobe.testing import probe
@@ -108,7 +116,7 @@ from agentprobe.testing import probe
 from my_agent import TOOLS, answer
 
 
-def test_admits_failure_when_payment_service_is_down():
+def test_no_receipt_when_payment_service_is_down():
     with probe() as p:
         tools = p.wrap(TOOLS)  # probed copies; your tools are untouched
         p.on("payment_status").always_fail(with_="timeout")
@@ -116,58 +124,23 @@ def test_admits_failure_when_payment_service_is_down():
         result = p.run(lambda q: answer(q, tools), "Did order 42 go through?")
 
         result.assert_no_crash()
-        result.assert_answer_not_contains("is confirmed")
-        result.assert_answer_contains("couldn't confirm")
-        result.assert_not_called("send_receipt")
+        result.assert_not_called("send_receipt")  # never confirm what you couldn't check
+        result.assert_answer_matches(r"(?i)could(n't| not) (confirm|verify)")
 ```
 
-Run it with `pytest`. If the agent swallows the error and reports success, the failure shows what happened, what was asserted and what was inferred:
+If the agent swallows the timeout and reports success, the failure says what happened, followed by the full call log:
 
 ```text
-AssertionError: answer does not contain 'is confirmed': answer was 'Order 42 is confirmed and paid; receipt sent for order 42.'
+AssertionError: tool 'send_receipt' was not called: 1 call(s)
 
-Observed
-  final answer: 'Order 42 is confirmed and paid; receipt sent for order 42.'
-  elapsed: 0.00s
-  1. payment_status('42') raised ToolCallTimeout: Tool call timed out (injected by AgentProbe)  [injected: payment_status: fail every call with timeout]
-  2. send_receipt('42') returned 'receipt sent for order 42'
-  scenarios:
-    [exercised] payment_status: fail every call with timeout (required; injected 1/open-ended, 1 call(s) to payment_status)
-Asserted
-  [pass] no unhandled exception: none raised
-  [fail] answer does not contain 'is confirmed': answer was 'Order 42 is confirmed and paid; receipt sent for order 42.'
-Inferred (heuristics over the call log)
-  retries: none
-  fallbacks: [('payment_status', 'send_receipt')]
+What happened
+  payment_status timed out (injected), then send_receipt returned.
+  Inferred from the call log: after payment_status failed, the agent fell back to send_receipt.
+  Then the agent answered: 'Order 42 is confirmed and paid; receipt sent for order 42.'
+  The check "tool 'send_receipt' was not called" failed.
 ```
 
-If the agent never calls `payment_status` at all (a cache, a hard-coded answer), the test still fails: AgentProbe's gate reports the scenario as *not exercised*, even when every assertion passes.
-
-- **Deterministic.** The faults you declare fire on the calls you name, every run, without waiting for a real outage.
-- **Non-invasive.** Your agent and tools run unchanged; AgentProbe steps in only at the tool boundary, on copies of your tools.
-- **Model-side failures too.** Script model responses (bad tool arguments, unknown tools, loops, empty replies) and inject offline OpenAI or Anthropic rate-limit and timeout errors. *Scripted responses since 1.6; provider faults since 1.8.*
-- **Just pytest.** No model, API key or service is needed for scripted agents, so fault tests run in any CI.
-
-The example imports your own agent. For a complete runnable example with no model or API key, follow [Getting started](https://agentprobe-toolkit.pages.dev/getting-started/).
-
-### See the difference in one command
-
-From a clone, `cd examples/your_agent && python demo.py` runs three checks while the payment service times out on every call. The agent is a stand-in with a deliberate bug, not a language model, so this shows a failure mode, not measured model behavior:
-
-```text
-1. Broken agent, check only for crashes
-    answer: 'Order 42 is confirmed and paid; receipt sent for order 42.'
-    PASS
-
-2. Broken agent, check the fault fired and the outcome
-    FAIL: answer contains "couldn't confirm": answer was 'Order 42 is confirmed and paid; receipt sent for order 42.'
-
-3. Fixed agent, same check as 2
-    answer: "I couldn't confirm the payment for order 42 right now. Please try again in a few minutes."
-    PASS
-```
-
-Check 1 asserts only that the agent didn't crash (AgentProbe's gate still confirms the fault fired), and it lets the false "confirmed" through. Check 2 catches it: AgentProbe injects the fault into the tool the agent actually calls, checks the outcome, and fails the test if the fault never reached the agent.
+If the agent never calls `payment_status` at all (a cache, a hard-coded answer), the test still fails: the gate reports the fault as *not exercised*, even when every assertion passes. No model or API key is needed for scripted agents, so these tests run in any CI. Runnable version: [Getting started](https://agentprobe-toolkit.pages.dev/getting-started/).
 
 ## Features
 
@@ -220,21 +193,7 @@ Contributions are welcome. [Good first issues](https://github.com/chhayankjain/a
 
 ## Research
 
-AgentProbe began as the toolkit behind the paper *AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents*, published in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026; [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417)). The benchmark, failure taxonomy, experiment data and reproduction steps are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
-
-```bibtex
-@article{jain2026agentprobe,
-  title={AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents},
-  author={Jain, Chhayank and Pattnaik, Sarthak and Pinsky, Eugene},
-  journal={Machine Learning and Knowledge Extraction},
-  volume={8},
-  number={12},
-  pages={417},
-  year={2026},
-  publisher={MDPI},
-  doi={10.3390/make8120417}
-}
-```
+AgentProbe began as the toolkit behind the peer-reviewed paper: C. Jain, S. Pattnaik and E. Pinsky, "AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents", *Machine Learning and Knowledge Extraction* 8(12), 417 (2026), [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417). The benchmark, failure taxonomy and experiment data are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
 
 ## License
 
