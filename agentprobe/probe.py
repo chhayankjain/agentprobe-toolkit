@@ -81,7 +81,7 @@ from agentprobe.faults import (
 from agentprobe.script import Step
 from agentprobe.scripted_model import ModelCallRecord, ScriptedModel
 
-SCHEMA_VERSION = "1.4"
+SCHEMA_VERSION = "1.5"
 
 _tracer = get_tracer(__name__)
 
@@ -513,6 +513,9 @@ class CallRecord:
     rule_id: int | None = None
     duration_ms: float | None = None
     span_id: str | None = None
+    #: The OpenTelemetry trace the call's span belongs to (32 hex digits); all
+    #: zeros when no tracer provider is configured, like ``span_id``.
+    trace_id: str | None = None
     started_seq: int = 0
     completed_seq: int | None = None
     after_probe_end: bool = False  # started after the probe closed (never evidence)
@@ -539,6 +542,10 @@ class CallRecord:
     #: when the call answered one: which of the model's tool calls this execution was.
     #: Internal, never serialized.
     _tool_call_id: str | None = field(default=None, repr=False, compare=False)
+    #: What the scenario did to this call, when injected: ``"raise"``, ``"return"`` or
+    #: ``"delay"``. A delayed call runs the real tool, so its outcome is the tool's own.
+    #: Internal, never serialized.
+    _fault_kind: str | None = field(default=None, repr=False, compare=False)
 
     def __repr__(self) -> str:
         # Metadata only: arguments, results and messages stay out of tracebacks and
@@ -709,7 +716,15 @@ _ITERATOR_UNSUPPORTED = (
 )
 
 _UNSERIALIZED_CALL_FIELDS = frozenset(
-    {"raw_args", "raw_kwargs", "exact_args", "exact_kwargs", "signature", "_tool_call_id"}
+    {
+        "raw_args",
+        "raw_kwargs",
+        "exact_args",
+        "exact_kwargs",
+        "signature",
+        "_tool_call_id",
+        "_fault_kind",
+    }
 )
 
 #: The tool-call ID of the LangChain tool run in progress in this context, set by the
@@ -1680,8 +1695,106 @@ class ProbeResult:
 
     # ---- presentation ----------------------------------------------------------
 
+    def narrative(self) -> str:
+        """What happened, in a few plain sentences built from the call log (never from a
+        model): what each tool did, in order, what the scripted model was asked and
+        what was injected there, how the run ended, scenarios that never fired, and
+        the checks that didn't pass. Retries and fallbacks are heuristics over the call
+        log and are labelled as inferred. Redacted like the rest of the report.
+        ``summary()`` starts with it."""
+        out: list[str] = []
+        calls = sorted(self.calls, key=lambda c: c.index)
+        groups: list[tuple[str, tuple[str, str], int]] = []  # (tool, (did, note), times)
+        for c in calls:
+            what = _call_outcome(c)
+            if groups and groups[-1][0] == c.tool and groups[-1][1] == what:
+                groups[-1] = (c.tool, what, groups[-1][2] + 1)
+            else:
+                groups.append((c.tool, what, 1))
+        if groups:
+            steps = []
+            for tool, (did, note), n in groups:
+                times = "" if n == 1 else f" {n} times in a row"
+                steps.append(f"{tool} {did}{times}" + (f" ({note})" if note else ""))
+            out.append(", then ".join(steps) + ".")  # tool names stay as written
+        else:
+            out.append("The agent called no tools.")
+        # Retries and fallbacks are read off the order of calls, not observed: say so.
+        if self.retries:
+            retried = _and_list([f"{t} {_times(n)}" for t, n in self.retries.items()])
+            out.append(f"Inferred from the call log: the agent retried {retried}.")
+        for broken, next_tool in dict.fromkeys(self.fallbacks):
+            out.append(
+                f"Inferred from the call log: after {broken} failed, "
+                f"the agent fell back to {next_tool}."
+            )
+        if self.model_calls:
+            out.append(self._model_sentence())
+        out.append(self._ending_sentence(bool(calls)))
+        for scenario in self.scenarios:
+            if scenario.required and scenario.status != "exercised":
+                fired = "never fired" if scenario.injected == 0 else "only partly fired"
+                out.append(
+                    f'The scenario "{scenario.description}" {fired} '
+                    f"({scenario.tool_calls} call(s) to {scenario.tool})."
+                )
+        # Assertion names state the expectation ("answer does not contain 'x'"), so
+        # they are quoted as the check's name, never run into a sentence as a claim.
+        by_status: dict[str, list[str]] = {}
+        for a in self.assertions:
+            if a.required and a.status != "pass":
+                by_status.setdefault(a.status, []).append(f'"{a.name}"')
+        for status, names in by_status.items():
+            noun = "The check" if len(names) == 1 else "The checks"
+            verb = _STATUS_WORDS.get(status, f"ended as {status}")
+            out.append(f"{noun} {_and_list(names)} {verb}.")
+        return self._redactor.text("\n".join(out))
+
+    def _model_sentence(self) -> str:
+        """How often the scripted model was asked, and which requests got an injected
+        fault or were rejected, grouped by kind in the order they first happened."""
+        counts: dict[tuple[str, str], int] = {}
+        for r in self.model_calls:
+            if r.outcome == "served":
+                continue
+            key = ("fault", r.fault or "") if r.outcome == "injected" else ("rejected", r.outcome)
+            counts[key] = counts.get(key, 0) + 1
+        phrases = []
+        for i, ((kind, what), n) in enumerate(counts.items()):
+            if kind == "fault":
+                one, many = _MODEL_FAULT_WORDS.get(what, (f"got a {what}", f"got a {what}"))
+                did = f"{one if n == 1 else many} (injected)"
+            else:
+                why = _REJECTED_WORDS.get(what, what)
+                did = f"{'was' if n == 1 else 'were'} rejected ({why})"
+            phrases.append(f"{n} of those requests {did}" if i == 0 else f"{n} {did}")
+        text = f"The model was asked {_times(len(self.model_calls))}"
+        return text + (f"; {_and_list(phrases)}." if phrases else ".")
+
+    def _ending_sentence(self, called_tools: bool) -> str:
+        """How the run ended: still running, cancelled, raised, or the answer."""
+        deadline = (
+            "its deadline"
+            if self.deadline_seconds is None
+            else f"its {self.deadline_seconds:g}s deadline"
+        )
+        if self.still_running:
+            requested = ", even after cancellation was requested" if self.cancel_requested else ""
+            return f"The agent was still running at {deadline}{requested}, so there is no answer."
+        if self.cancelled:
+            if self.deadline_exceeded:
+                return f"The agent was cancelled at {deadline}, so there is no answer."
+            return "The agent's run was cancelled before it finished, so there is no answer."
+        if self.exception is not None:
+            return f"The run ended with {self._exception_preview()}."
+        shown = self._shown_answer()
+        if shown is None:
+            return "The agent returned no answer."
+        then = "Then the agent" if called_tools else "The agent"
+        return f"{then} answered: {_short(shown, _MATCH_PREVIEW, redactor=self._redactor)}"
+
     def summary(self) -> str:
-        lines = ["Observed"]
+        lines = ["What happened", *("  " + ln for ln in self.narrative().splitlines()), "Observed"]
         if self.exception is not None:
             lines.append(f"  agent raised {self._exception_preview()}")
         lines.append(f"  final answer: {self._answer_preview()}")
@@ -1708,7 +1821,7 @@ class ProbeResult:
             fault = f"  [injected: {c.fault}]" if c.injected else ""
             if c.unsupported:
                 fault += "  [UNSUPPORTED: not evidence, see gate]"
-            lines.append(f"  {c.index}. {c.tool}({_call_args(c)}) {what}{fault}")
+            lines.append(f"  {c.index}. {c.tool}({_call_args(c)}) {what}{fault}{_trace_ids(c)}")
         lines.append("  scenarios:")
         for s in self.scenarios:
             req = "required" if s.required else "optional"
@@ -1751,6 +1864,7 @@ class ProbeResult:
         data = self._redactor.value(
             {
                 "schema_version": SCHEMA_VERSION,
+                "narrative": self.narrative(),
                 "input": _jsonable(self.input, redactor=self._redactor),
                 "observed": {
                     "answer": self._shown_answer(),
@@ -2439,6 +2553,7 @@ class Probe:
                 rule_id=rule_hit.rule_id if rule_hit else None,
                 started_seq=self._seq,
                 _tool_call_id=_TOOL_CALL_ID.get(),
+                _fault_kind=action.kind if action is not None else None,
             )
             self._calls.append(rec)
             return rec, action
@@ -2485,7 +2600,9 @@ class Probe:
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
             with _tool_span(name, action) as span:
-                rec.span_id = format(span.get_span_context().span_id, "016x")
+                context = span.get_span_context()
+                rec.span_id = format(context.span_id, "016x")
+                rec.trace_id = format(context.trace_id, "032x")
                 if action is not None and action.kind == "raise":
                     assert action.exc is not None
                     raise action.exc
@@ -2520,7 +2637,9 @@ class Probe:
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
             with _tool_span(name, action) as span:
-                rec.span_id = format(span.get_span_context().span_id, "016x")
+                context = span.get_span_context()
+                rec.span_id = format(context.span_id, "016x")
+                rec.trace_id = format(context.trace_id, "032x")
                 if action is not None and action.kind == "raise":
                     assert action.exc is not None
                     raise action.exc
@@ -2995,6 +3114,75 @@ def _same_identity(a: Any, b: Any) -> bool:
     if isinstance(a, _MethodIdentity) and isinstance(b, _MethodIdentity):
         return a.same_as(b)
     return a is b
+
+
+#: Plain words for what a tool call did, by the exception AgentProbe injected.
+_INJECTED_WORDS = {
+    "ToolCallTimeout": "timed out",
+    "ToolCallRateLimited": "was rate limited",
+    "ToolCallAPIError": "failed with an API error",
+    "ToolCallMalformedOutput": "returned malformed output",
+}
+
+
+#: Plain words for why a scripted model rejected a request.
+_REJECTED_WORDS = {
+    "budget_exceeded": "over its call budget",
+    "exhausted": "past the end of its script",
+    "overlap": "while another request was in progress",
+    "unsupported": "an unsupported request",
+    "late": "after the test ended",
+}
+
+
+#: Plain words for what an injected fault did to a scripted-model request:
+#: (one request, several requests).
+_MODEL_FAULT_WORDS = {
+    "rate_limit": ("was rate limited", "were rate limited"),
+    "timeout": ("timed out", "timed out"),
+}
+
+
+#: How a required check that didn't pass ended, by its status.
+_STATUS_WORDS = {
+    "fail": "failed",
+    "unassessed": "could not be assessed",
+    "error": "could not be run",
+}
+
+
+def _call_outcome(call: CallRecord) -> tuple[str, str]:
+    """What one tool call did, in a few words, and what about it was injected ("" when
+    nothing was), for :meth:`ProbeResult.narrative`. A delayed call runs the real tool,
+    so what it returned or raised is the tool's own: only the delay is injected."""
+    kind = call._fault_kind if call.injected else None
+    if call.status == "pending":
+        return "was still running", "delay injected" if kind == "delay" else ""
+    if kind == "raise":
+        words = _INJECTED_WORDS.get(call.exception_type or "")
+        return words or f"raised {call.exception_type}", "injected"
+    if kind == "return":
+        return "returned a substituted result", "injected"
+    did = "returned" if call.outcome == "returned" else f"raised {call.exception_type}"
+    if kind == "delay":
+        return f"was slowed, then {did}", "delay injected"
+    return did, "injected" if call.injected else ""
+
+
+def _trace_ids(call: CallRecord) -> str:
+    """`` [trace ..., span ...]`` for a call's span, so it can be found in a tracing
+    backend; empty when no tracer provider recorded one (the ids are all zeros)."""
+    if not call.trace_id or not call.trace_id.strip("0"):
+        return ""
+    return f"  [trace {call.trace_id}, span {call.span_id}]"
+
+
+def _times(n: int) -> str:
+    return {1: "once", 2: "twice"}.get(n, f"{n} times")
+
+
+def _and_list(items: Sequence[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _label(obj: Any) -> str:

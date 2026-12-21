@@ -386,10 +386,15 @@ class TestProbeResult:
             p.on("payment_status").fail_first(1)
             r = p.run(careful_agent(t), "q")
             r.assert_answer_contains("confirmed")
-        s = r.summary()
-        assert s.index("Observed") < s.index("Asserted") < s.index("Inferred")
+        headings = [line for line in r.summary().splitlines() if not line.startswith(" ")]
+        assert headings == [
+            "What happened",
+            "Observed",
+            "Asserted",
+            "Inferred (heuristics over the call log)",
+        ]
         d = json.loads(json.dumps(r.to_dict(), default=str))
-        assert d["schema_version"] == "1.4"
+        assert d["schema_version"] == "1.5"
         assert set(d) >= {"observed", "asserted", "inferred", "gate"}
         assert d["gate"]["passed"] is True
 

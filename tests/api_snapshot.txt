@@ -3,7 +3,7 @@ class AgentProbeError(Exception)
 class AssertionRecord(object)
     fields: name, status, message, required
 class CallRecord(object)
-    fields: index, tool, tool_call_index, args, kwargs, status, outcome, value, exception_type, exception_message, injected, fault, rule_id, duration_ms, span_id, started_seq, completed_seq, after_probe_end, completed_after_close, unsupported, raw_args, raw_kwargs, exact_args, exact_kwargs, signature
+    fields: index, tool, tool_call_index, args, kwargs, status, outcome, value, exception_type, exception_message, injected, fault, rule_id, duration_ms, span_id, trace_id, started_seq, completed_seq, after_probe_end, completed_after_close, unsupported, raw_args, raw_kwargs, exact_args, exact_kwargs, signature
     def to_dict(self)
 class GateReport(object)
     fields: passed, failures, scenarios_exercised, scenarios_required, assertions_passed, assertions_required
@@ -51,10 +51,11 @@ class ProbeResult(object)
     def assert_within(self, seconds, *, required=True)
     fallbacks: property
     def gate(self)
+    def narrative(self)
     retries: property
     def summary(self)
     def to_dict(self)
-SCHEMA_VERSION = '1.4'
+SCHEMA_VERSION = '1.5'
 class ScenarioEvidence(object)
     fields: rule_id, tool, description, required, planned, injected, tool_calls, boundary_reached, status
 class ScriptExhausted(ModelCallRejected)

@@ -154,11 +154,16 @@ if _SUPPORTED:
         item: pytest.Item, call: pytest.CallInfo[None]
     ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
         """Record each phase's outcome as pytest decided it; after teardown, the
-        test's report entry is complete."""
+        test's report entry is complete. When the test body or its gate failed, each
+        run's narrative is added to the test's properties, so ``--junitxml`` carries it
+        to CI test viewers (pytest writes properties from the teardown report, which is
+        built after this)."""
         report = yield
         state = item.stash.get(_STATE, None)
         if state is None:
             return report
+        if report.when == "call" and report.failed:
+            item.user_properties.extend(("agentprobe", text) for text in _narratives(state))
         outcome: str = report.outcome
         if hasattr(report, "wasxfail"):
             outcome = "xfailed" if report.skipped else "xpassed"
@@ -183,6 +188,20 @@ if _SUPPORTED:
             "tests": config.stash[_ENTRIES],
         }
         _write_private(target, _dump(report))
+
+
+def _narratives(state: _TestState) -> list[str]:
+    """Each run's narrative, for a failed test's JUnit properties. Only failed tests get
+    them: a narrative quotes the answer (redacted), which a passing test's XML doesn't
+    need to carry. A narrative that can't be built is reported in its place; it must
+    never turn a test's failure into an error for the whole pytest run."""
+    texts = []
+    for result in state.probe._results:
+        try:
+            texts.append(result.narrative())
+        except Exception as exc:  # noqa: BLE001 - a report must not crash pytest
+            texts.append(f"(the narrative could not be built: {type(exc).__name__})")
+    return texts
 
 
 def _dump(report: dict[str, Any]) -> str:
