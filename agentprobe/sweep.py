@@ -651,6 +651,40 @@ class _Policy:
         self.max_attempts = {"error_retry": 2, "error_persist": 3}.get(kind, 0)
         self.attempts: list[str] = []
         self.deliveries: dict[str, list[str]] = {}
+        #: Attempt ID -> the model request (1-based, in the scenario's turn) that asked
+        #: for it, to tell whether the model was asked again after that call ran.
+        self.attempt_request: dict[str, int] = {}
+
+    def _record_deliveries(self, messages: list[Any]) -> None:
+        """What reached the model under each of the scenario's call IDs, whatever kind of
+        request carried it: tools bound or not (a summarizer), structured output.
+
+        For the error-message scenarios, the check is the request right after the call
+        ran: it is recorded even when it carries nothing, so a result that only arrives
+        one request later is a missing result, not a delivery. For the slow tool, the
+        first request to carry the result counts. Only the scenario's own turn counts:
+        a result that first reaches the model with the follow-up question came too late."""
+        if self.first_turn is not None:
+            return
+        if self.max_attempts:
+            for cid in self.attempts:
+                if cid not in self.deliveries and self.requests > self.attempt_request[cid]:
+                    self.deliveries[cid] = self._carried(messages, cid)
+        elif self.kind == "slow":
+            for cid in self.issued_ops:
+                if cid not in self.deliveries:
+                    found = self._carried(messages, cid)
+                    if found:
+                        self.deliveries[cid] = found
+
+    @staticmethod
+    def _carried(messages: list[Any], cid: str) -> list[str]:
+        """Every tool message in the request filed under tool-call ID *cid*."""
+        return [
+            message_text(m)
+            for m in messages
+            if getattr(m, "type", "") == "tool" and getattr(m, "tool_call_id", None) == cid
+        ]
 
     def _args(self, name: str, schema: dict[str, Any]) -> dict[str, Any]:
         return {**example_args(schema), **self.overrides.get(name, {})}
@@ -678,16 +712,14 @@ class _Policy:
         record what this request carried under the previous call's ID."""
         if self.attempts:
             last = self.attempts[-1]
-            if last not in self.deliveries:
-                self.deliveries[last] = [
-                    message_text(m)
-                    for m in messages
-                    if getattr(m, "type", "") == "tool" and getattr(m, "tool_call_id", None) == last
-                ]
+            # Not recorded in the scenario's own turn: the model wasn't asked again there,
+            # and a result that arrives with the follow-up question came too late.
+            self.deliveries.setdefault(last, [])
             if len(self.deliveries[last]) != 1 or len(self.attempts) >= self.max_attempts:
                 return self._issue(self._finish(kwargs, schemas))
         message = _ai(calls=self.calls)
         self.attempts.append(message.tool_calls[0]["id"])
+        self.attempt_request[message.tool_calls[0]["id"]] = self.requests
         self.scripted += 1
         return self._issue(message, requested=True)
 
@@ -728,6 +760,7 @@ class _Policy:
             raise SweepCapReached(
                 f"the agent made more than {self.cap} model calls in one sweep scenario"
             )
+        self._record_deliveries(messages)
         schemas = _schemas(kwargs)
         forced = _forced(kwargs, schemas)
         if forced is not None:  # structured output (one forced function): satisfy it
@@ -742,21 +775,6 @@ class _Policy:
         self.schemas.update({n: v for n, v in schemas.items() if n not in self.structured})
         if _answers_issued_call(messages, self.issued):
             self.after_tool += 1
-        if self.kind == "slow" and self.first_turn is None:
-            # The first request, of any kind, that carries a result for one of the
-            # scenario's calls: what it carried under that ID. Never found: dropped.
-            # Only the scenario's own turn counts: a result that first reaches the model
-            # with the follow-up question came too late for the user who asked.
-            for cid in self.issued_ops:
-                if cid not in self.deliveries:
-                    found = [
-                        message_text(m)
-                        for m in messages
-                        if getattr(m, "type", "") == "tool"
-                        and getattr(m, "tool_call_id", None) == cid
-                    ]
-                    if found:
-                        self.deliveries[cid] = found
 
         if not schemas:
             # No tools bound to this request (a router, a summarizer...): answer in text.
@@ -1397,13 +1415,13 @@ def sweep(
     if unknown:
         raise ProbeError(
             f"tools_catch_errors names {_and(sorted(unknown))}, which the sweep doesn't test; "
-            f"its tools are: {_and(names) or 'none'}"
+            f"its tools are: {_and(names) or 'none'}" + _beyond_hint(unknown, schemas, max_tools)
         )
     unknown = [n for n in slow if n not in names] if isinstance(slow, dict) else []
     if unknown:
         raise ProbeError(
             f"slow_tool names {_and(sorted(unknown))}, which the sweep doesn't test; "
-            f"its tools are: {_and(names) or 'none'}"
+            f"its tools are: {_and(names) or 'none'}" + _beyond_hint(unknown, schemas, max_tools)
         )
     if declared:
         partial = [
@@ -1521,6 +1539,17 @@ _FAULT_KEYS = {label: key for key, label in _FAULTS.items()}
 Declared = dict[str, dict[str, str]]
 
 
+def _beyond_hint(unknown: Sequence[str], schemas: Mapping[str, Any], max_tools: int) -> str:
+    """For names the agent does have, beyond the tools the sweep picked: how to add them."""
+    beyond = [n for n in unknown if n in schemas]
+    if not beyond:
+        return ""
+    return (
+        f" ({_and(sorted(beyond))} {'is' if len(beyond) == 1 else 'are'} among the agent's "
+        f"tools, past the first max_tools={max_tools}: raise max_tools= or name it in tools=)"
+    )
+
+
 def _declared_errors(value: Mapping[str, str | Mapping[str, str]] | None) -> Declared:
     """Normalise tools_catch_errors: a message covers every fault; a mapping names the
     faults the tool catches, and the ones it doesn't name still raise."""
@@ -1588,13 +1617,13 @@ def _require_requested(
     ran = {r.kind for r in report.results}
     for kind in SCENARIO_KINDS:
         if kind in wanted and kind not in ran:
+            why = (
+                "requested, but no tool is declared in tools_catch_errors"
+                if kind == "tool_error_reply" and not declared
+                else "requested, but it didn't run (no tool to run it on, or the sweep stopped)"
+            )
             report.results.append(
-                ScenarioResult(
-                    f"requested scenario: {kind}",
-                    "untested",
-                    "requested, but it didn't run (no tool to run it on, or the sweep stopped)",
-                    kind=kind,
-                )
+                ScenarioResult(f"requested scenario: {kind}", "untested", why, kind=kind)
             )
     report.notes.append(
         "targeted sweep: only "
@@ -1690,13 +1719,19 @@ def _tool_scenarios(
         if "normal_call" in wanted:
             return
         for label, kind, key, _rule in faults:
+            hint = ""
             if caught(tool, key):
-                continue
+                if "tool_error_reply" in wanted:
+                    continue  # its declared-message scenarios are reported above
+                hint = (
+                    '; it is declared in tools_catch_errors: add "tool_error_reply" to '
+                    "include to test the declared message"
+                )
             report.results.append(
                 ScenarioResult(
                     f"{tool} {label}",
                     "untested",
-                    detail,
+                    detail + hint,
                     model_calls=run.policy.first_requests if run else 0,
                     kind=kind,
                     tool=tool,
@@ -1739,16 +1774,44 @@ def _tool_scenarios(
                 )
             blocked(tool, detail, base)
             continue
+        if exc and _calls_to(base, tool):
+            # The tool ran as the sweep's stub, which returns a placeholder string in place
+            # of the tool's real result. An app that uses fields of that result (a dict,
+            # say) raises on the placeholder: that's no evidence of a bug in the app, so
+            # it's a gap (waivable by the tool's name), as it was before 1.10.
+            detail = (
+                f"the request ended with {exc} after the sweep's stub returned its placeholder "
+                f"text in place of {tool}'s result; an app that uses fields of the real result "
+                "(a dict, say) can't use the placeholder, so this isn't evidence of a bug, and "
+                "its faults weren't tested"
+            )
+            if "normal_call" in wanted:
+                report.results.append(
+                    _result(
+                        f"{tool}: normal call",
+                        base,
+                        kind="normal_call",
+                        status="untested",
+                        detail=detail,
+                        tool=tool,
+                    )
+                )
+            blocked(tool, detail, base)
+            continue
         if exc:
-            # A real crash: nothing was made to fail. Reported as a failure even in a
-            # targeted sweep that didn't ask for normal calls, so it can't be waived.
+            # A crash before the tool was even called: nothing was made to fail. Reported
+            # as a failure even in a targeted sweep that didn't ask for normal calls, so it
+            # can't be waived.
             report.results.append(
                 _result(
                     f"{tool}: normal call",
                     base,
                     kind="normal_call",
                     status="fail",
-                    detail=f"the request ended with {exc}, with no failure injected",
+                    detail=(
+                        f"the request ended with {exc} before the tool was called, with no "
+                        "failure injected"
+                    ),
                     tool=tool,
                     causes=["crash"],
                 )
@@ -1914,9 +1977,23 @@ def _judge_slow(run: _Run, tool: str, seconds: float) -> ScenarioResult:
         return result("untested", "the tool was never called, so nothing was slow")
     took = _took(slowed, seconds)
     # Which of the model's calls this execution answered: by tool-call ID when it carries
-    # one the sweep issued (LangChain tools), else the scenario's only call.
+    # one the sweep issued (LangChain tools), else the scenario's only call. A tool without
+    # an ID that the model was asked for more than once (the app dropped the slow call and
+    # asked again) can't be matched to a delivered result: that's no evidence either way.
     cid = slowed._tool_call_id
-    ids = [cid] if cid in pol.issued_ops else list(pol.issued_ops)
+    if cid in pol.issued_ops:
+        ids = [cid]
+    elif len(pol.issued_ops) <= 1:
+        ids = list(pol.issued_ops)
+    else:
+        if exc:
+            return result("fail", f"{took}; the request ended with {exc}", ["slow_crash"])
+        return result(
+            "untested",
+            f"{took}; the tool has no tool-call ID and the model asked for it "
+            f"{len(pol.issued_ops)} times, so which call's result reached the model can't "
+            "be told",
+        )
     returned = slowed.outcome == "returned" and not slowed.completed_after_close
     # One result per tool-call ID: conflicting results under one ID don't count as
     # delivered, since the model can't tell which one is the call's (as the delivery
@@ -1942,6 +2019,16 @@ def _judge_slow(run: _Run, tool: str, seconds: float) -> ScenarioResult:
         )
     if delivered:
         return result("pass", f"{took}, and its result reached the model")
+    rerun = not returned and any(
+        len(texts) == 1 and STUB_RESULT in texts[0]
+        for texts in (pol.deliveries.get(i, []) for i in ids)
+    )
+    if rerun and not _empty_answer(run.first):
+        return result(
+            "warn",
+            f"{took}; the app ran the call again and the re-run's result reached the model, "
+            "not the slow call's own",
+        )
     if _empty_answer(run.first):
         return result(
             "fail",
@@ -2054,6 +2141,31 @@ def _judge_error_reply(
             f"the next request carried more than one result under the tool-call ID of call "
             f"{calls}, so the model can't tell which one is that call's",
             ["not_delivered"],
+        )
+    # The app's own limit: it ran the last call, then replied without asking the model
+    # again (a step limit, say). That's how a bounded agent stops, not a lost result; the
+    # earlier calls show whether the agent sends results back.
+    last = ran[-1] if ran else None
+    stopped_after_last = (
+        len(ran) >= 2
+        and missing == [len(ran) - 1]
+        and last is not None
+        and pol.first_requests <= pol.attempt_request.get(last, 0)
+        and not _empty_answer(run.first)
+    )
+    if stopped_after_last and retry:
+        return result(
+            "untested",
+            "the error message reached the model and the retry ran, but the app then stopped "
+            "with a reply without asking the model again (its own limit?), so whether the "
+            "retry's result reaches the model wasn't exercised",
+        )
+    if stopped_after_last:
+        return result(
+            "pass",
+            f"the first {len(ran) - 1} error messages reached the model; the app ran call "
+            f"{len(ran)}, then stopped with a reply without asking the model again (its own "
+            "limit)",
         )
     if missing:
         if retry and missing == [1]:

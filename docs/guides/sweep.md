@@ -105,7 +105,10 @@ by cause.
 **A sweep that didn't test something doesn't pass.** A scenario that applies to your agent but
 couldn't be exercised is reported as *not tested*: a tool no stub covers, the fault scenarios of
 a tool whose normal call already fails, a tool call the agent ignored, a finishing tool (like
-`Done`) that ends the turn instead of running. `report.assert_ok()` fails on any failure and on any
+`Done`) that ends the turn instead of running. A normal call that raises after the tool ran is a
+gap too: the sweep's stub returns placeholder text in place of the tool's result, so an app that
+reads fields of the real result (a tool that returns a dict) raises on the placeholder, and that's
+no evidence of a bug. Waive it by the tool's name. `report.assert_ok()` fails on any failure and on any
 of these gaps, and when no tool was found. Waive a gap explicitly when it's expected:
 
 ```py
@@ -113,8 +116,9 @@ sweep(chat, "Reply to this email").assert_ok(waive=["Done"])  # Done ends the tu
 ```
 
 `waive` takes tool names, scenario names or scenario kinds; `allow_no_tools=True` accepts an agent
-without tools. `waive` never hides a failure: an exception where the sweep made nothing fail (a
-normal tool call, or two tool calls at once) is a failure with the cause `crash`, not a gap. In a
+without tools. `waive` never hides a failure: an exception where the sweep made nothing fail and
+before the stub ran (a normal call, a fault scenario, or two tool calls at once, that crash
+before the tool is called) is a failure with the cause `crash`, not a gap. In a
 full sweep, scenarios that don't apply to your agent (no tool takes arguments, say) are *not
 applicable* and don't block. In a targeted sweep (below), a scenario you
 asked for that doesn't apply is a coverage gap and fails `assert_ok()` unless waived.
@@ -200,8 +204,11 @@ In both, the sweep returns your message in place of the tool:
 model used. A message the agent swallows, answers itself, or files under another call's ID fails
 with *A tool result doesn't reach the model*. An agent that raises on the message fails with *A
 tool's error message ends the request*. An agent that doesn't run the model's retry has *not
-tested* the retry. If the first tool is declared to catch errors, the two-call batch returns its
-message instead of raising.
+tested* the retry. Any model request counts, with tools bound or not: a summarizer or a
+structured-output call that reads the result received it. An agent with its own step limit that
+runs the last call and then stops with a reply, without asking the model again, passes the
+"keeps returning" scenario; if that happens on the retry, the retry is *not tested*. If the first
+tool is declared to catch errors, the two-call batch returns its message instead of raising.
 
 ### Tools that catch some failures and not others
 
@@ -225,7 +232,9 @@ In a targeted sweep, a requested raise scenario for a declared fault is *not app
 the message declared for that same fault reached your agent in its place
 (`include=["tool_fault", "tool_error_reply"]`). If that message was never returned (its
 scenarios didn't run, or the request ended before the tool was called), nothing tested that
-fault, and it's reported as *not tested*. With different messages for errors and timeouts,
+fault, and it's reported as *not tested*. The same goes for a declared tool whose normal call
+ends the turn when `tool_error_reply` isn't requested: its faults are *not tested*, with a hint to
+add it. With different messages for errors and timeouts,
 each is tracked on its own.
 
 These results are named **simulated error response, declared**, and the report lists the
@@ -270,6 +279,11 @@ FAIL  lookup takes 35 s to return: the app stopped the tool after 30.0 s of its 
 | the next request carried conflicting results under the call's ID | fail: "A tool result doesn't reach the model" |
 | the request ended with an exception (a deadline that raises) | fail: "A slow tool ends the request" |
 | the app replied without the result (a deadline with a message) | warning: check the reply tells the user the tool didn't finish |
+| the app ran the call again and the re-run's result reached the model | warning: the slow call's own result was dropped |
+| a tool without a tool-call ID that the model was asked for more than once | not tested: which call's result arrived can't be told |
+
+Any model request in the turn counts as reaching the model, including a summarizer with no tools
+bound and a structured-output call.
 
 The fix for the keepalive case: keep one pending read and wait on it without cancelling it.
 
