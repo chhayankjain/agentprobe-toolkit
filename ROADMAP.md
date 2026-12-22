@@ -57,6 +57,7 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.9.1 (2026-12-18) | Sweep output redacted like reports; a scenario that ends with an empty reply fails; scripted replies stream as tokens, so streaming routes are tested; the two-call scenario identifies calls by tool-call ID, and reports an execution it can't attribute as not tested; Python 3.15 | #201, #202 |
 | 1.9.2 (2026-12-20) | Bug fixes: failure output, reports, spans and redaction don't repeat values they shouldn't; sweep keeps `tools_from` stubbed until a timed-out run ends; private report files; release builds with locked tooling and a contents check; dependency minimums raised | #233–#237, #239, #240 |
 | 1.9.3 (2026-12-20) | Sweep follow-up notes and no-model errors show binary answers by type and size | #243 |
+| 1.10.0 (2026-12-22) | Sweep tools that return their own error messages (`tools_catch_errors=`) and an opt-in slow-tool scenario (`slow_tool=`); failure reports that say what happened (`narrative()`); a delivery check for each tool result; scripted tool-call arguments computed during the run; fewer false sweep results; a dev container and `nox` sessions | #213, #232, #72, #206, #205, #82, #83 |
 
 ## Now: real agents, real friction
 
@@ -66,7 +67,7 @@ Now: AgentProbe on real agents. Developers trying it on their own agents (#68), 
 
 Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). AgentProbe runs your agent against tool failures, rate limits, malformed arguments and runaway model loops offline in pytest. You can keep a finding as a regression test by selecting that scenario in a targeted sweep. The next three releases focus on clearer findings, comparisons on pull requests and verified test generation, in that order.
 
-**1.10: trust and discovery** (January or later; delivery checks planned in [design/1.10-delivery-checks-and-mutations.md](design/1.10-delivery-checks-and-mutations.md))
+**1.10: trust and discovery** (released as 1.10.0; delivery checks planned in [design/1.10-delivery-checks-and-mutations.md](design/1.10-delivery-checks-and-mutations.md))
 
 | | Issue |
 |---|---|
