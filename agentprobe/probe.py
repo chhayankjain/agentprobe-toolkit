@@ -1704,19 +1704,44 @@ class ProbeResult:
         ``summary()`` starts with it."""
         out: list[str] = []
         calls = sorted(self.calls, key=lambda c: c.index)
-        groups: list[tuple[str, tuple[str, str], int]] = []  # (tool, (did, note), times)
+        # Runs of calls to one tool with the same outcome, in start order. A call that
+        # started before the previous one finished overlapped it: those are joined with
+        # "at the same time", never "then" (as retries and fallbacks never pair them).
+        groups: list[dict[str, Any]] = []
         for c in calls:
             what = _call_outcome(c)
-            if groups and groups[-1][0] == c.tool and groups[-1][1] == what:
-                groups[-1] = (c.tool, what, groups[-1][2] + 1)
+            last = groups[-1]["last"] if groups else None
+            overlaps = last is not None and (
+                last.completed_seq is None or last.completed_seq > c.started_seq
+            )
+            if groups and groups[-1]["tool"] == c.tool and groups[-1]["what"] == what:
+                group = groups[-1]
+                group["times"] += 1
+                group["overlapped"] = group["overlapped"] or overlaps
+                group["last"] = c
             else:
-                groups.append((c.tool, what, 1))
+                groups.append(
+                    {
+                        "tool": c.tool,
+                        "what": what,
+                        "times": 1,
+                        "overlapped": False,
+                        "last": c,
+                        "joins_at_once": overlaps,
+                    }
+                )
         if groups:
-            steps = []
-            for tool, (did, note), n in groups:
-                times = "" if n == 1 else f" {n} times in a row"
-                steps.append(f"{tool} {did}{times}" + (f" ({note})" if note else ""))
-            out.append(", then ".join(steps) + ".")  # tool names stay as written
+            text = ""
+            for i, group in enumerate(groups):
+                did, note = group["what"]
+                n = group["times"]
+                times = (
+                    "" if n == 1 else f" {n} times" + ("" if group["overlapped"] else " in a row")
+                )
+                if i:
+                    text += " and, at the same time, " if group["joins_at_once"] else ", then "
+                text += f"{group['tool']} {did}{times}" + (f" ({note})" if note else "")
+            out.append(text + ".")  # tool names stay as written
         else:
             out.append("The agent called no tools.")
         # Retries and fallbacks are read off the order of calls, not observed: say so.
@@ -1731,6 +1756,16 @@ class ProbeResult:
         if self.model_calls:
             out.append(self._model_sentence())
         out.append(self._ending_sentence(bool(calls)))
+        # Gate failures that aren't checks or scenarios: unusable evidence, unused steps.
+        for tool in dict.fromkeys(c.tool for c in calls if c.unsupported):
+            out.append(
+                f"A call to {tool} can't count as evidence: it returned a lazy iterator "
+                "(a generator, map(), a file, ...)."
+            )
+        unused = [p for p in self.model_problems if " unused: " in p or " delivered " in p]
+        if unused:
+            steps = "step was" if len(unused) == 1 else "steps were"
+            out.append(f"{len(unused)} scripted model {steps} never fully used.")
         for scenario in self.scenarios:
             if scenario.required and scenario.status != "exercised":
                 fired = "never fired" if scenario.injected == 0 else "only partly fired"
@@ -1740,15 +1775,16 @@ class ProbeResult:
                 )
         # Assertion names state the expectation ("answer does not contain 'x'"), so
         # they are quoted as the check's name, never run into a sentence as a claim.
-        by_status: dict[str, list[str]] = {}
+        by_status: dict[str, dict[str, None]] = {}  # a check run twice is named once
         for a in self.assertions:
             if a.required and a.status != "pass":
-                by_status.setdefault(a.status, []).append(f'"{a.name}"')
-        for status, names in by_status.items():
+                by_status.setdefault(a.status, {})[f'"{a.name}"'] = None
+        for status, found in by_status.items():
+            names = list(found)
             noun = "The check" if len(names) == 1 else "The checks"
             verb = _STATUS_WORDS.get(status, f"ended as {status}")
             out.append(f"{noun} {_and_list(names)} {verb}.")
-        return self._redactor.text("\n".join(out))
+        return _capped(self._redactor.text("\n".join(out)))
 
     def _model_sentence(self) -> str:
         """How often the scripted model was asked, and which requests got an injected
@@ -1768,7 +1804,17 @@ class ProbeResult:
                 why = _REJECTED_WORDS.get(what, what)
                 did = f"{'was' if n == 1 else 'were'} rejected ({why})"
             phrases.append(f"{n} of those requests {did}" if i == 0 else f"{n} {did}")
-        text = f"The model was asked {_times(len(self.model_calls))}"
+        models = sorted({r.model for r in self.model_calls})
+        if len(models) == 1:
+            text = f"The model was asked {_times(len(self.model_calls))}"
+        else:
+            each = ", ".join(
+                f"model {m}: {sum(1 for r in self.model_calls if r.model == m)}" for m in models
+            )
+            text = (
+                f"The {len(models)} scripted models were asked "
+                f"{len(self.model_calls)} times in all ({each})"
+            )
         return text + (f"; {_and_list(phrases)}." if phrases else ".")
 
     def _ending_sentence(self, called_tools: bool) -> str:
@@ -1791,6 +1837,8 @@ class ProbeResult:
         if shown is None:
             return "The agent returned no answer."
         then = "Then the agent" if called_tools else "The agent"
+        if self._redactor.enabled and isinstance(self.raw_output, _BINARY):
+            return f"{then} answered with binary data: {shown}"  # type and size, unquoted
         return f"{then} answered: {_short(shown, _MATCH_PREVIEW, redactor=self._redactor)}"
 
     def summary(self) -> str:
@@ -3121,7 +3169,7 @@ _INJECTED_WORDS = {
     "ToolCallTimeout": "timed out",
     "ToolCallRateLimited": "was rate limited",
     "ToolCallAPIError": "failed with an API error",
-    "ToolCallMalformedOutput": "returned malformed output",
+    "ToolCallMalformedOutput": "failed with malformed output",
 }
 
 
@@ -3130,8 +3178,9 @@ _REJECTED_WORDS = {
     "budget_exceeded": "over its call budget",
     "exhausted": "past the end of its script",
     "overlap": "while another request was in progress",
-    "unsupported": "an unsupported request",
+    "unsupported": "unsupported",
     "late": "after the test ended",
+    "args_failed": "tool arguments that couldn't be computed",
 }
 
 
@@ -3175,6 +3224,31 @@ def _trace_ids(call: CallRecord) -> str:
     if not call.trace_id or not call.trace_id.strip("0"):
         return ""
     return f"  [trace {call.trace_id}, span {call.span_id}]"
+
+
+#: Longest narrative kept, in characters: a run with thousands of calls must not flood
+#: a CI log or a JUnit file. The full call log is in the summary and to_dict().
+_NARRATIVE_LIMIT = 4000
+
+
+def _capped(text: str) -> str:
+    """*text* (already redacted) cut at a line boundary to :data:`_NARRATIVE_LIMIT`,
+    saying how much was left out."""
+    if len(text) <= _NARRATIVE_LIMIT:
+        return text
+    kept: list[str] = []
+    size = 0
+    lines = text.split("\n")
+    for line in lines:
+        if size + len(line) + 1 > _NARRATIVE_LIMIT - 80:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    if not kept:  # one enormous line: cut inside it
+        kept = [lines[0][: _NARRATIVE_LIMIT - 80] + "..."]
+    left = len(text) - sum(len(k) + 1 for k in kept)
+    kept.append(f"(narrative shortened: {left} more characters; the call log has the rest)")
+    return "\n".join(kept)
 
 
 def _times(n: int) -> str:

@@ -208,17 +208,15 @@
           "description": "JSON-safe, redacted snapshot of keyword arguments."
         },
         "status": {
-          "enum": [
-            "pending",
-            "completed"
-          ]
+          "type": "string",
+          "description": "Known values: pending, completed. A later 1.x version may add others."
         },
         "outcome": {
-          "enum": [
-            "returned",
-            "raised",
-            null
-          ]
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Known values: returned, raised, null while pending. A later 1.x version may add others."
         },
         "value": {
           "type": [
@@ -340,11 +338,8 @@
           "type": "boolean"
         },
         "status": {
-          "enum": [
-            "exercised",
-            "partially_exercised",
-            "not_exercised"
-          ]
+          "type": "string",
+          "description": "Known values: exercised, partially_exercised, not_exercised. A later 1.x version may add others."
         }
       }
     },
@@ -377,10 +372,8 @@
           "minimum": 1
         },
         "front_end": {
-          "enum": [
-            "langchain",
-            "server"
-          ]
+          "type": "string",
+          "description": "Known values: langchain, server. A later 1.x version may add others."
         },
         "outcome": {
           "type": "string",
@@ -464,12 +457,8 @@
           "type": "string"
         },
         "status": {
-          "enum": [
-            "pass",
-            "fail",
-            "unassessed",
-            "error"
-          ]
+          "type": "string",
+          "description": "Known values: pass, fail, unassessed, error. A later 1.x version may add others."
         },
         "message": {
           "type": "string"

@@ -305,3 +305,147 @@ def test_the_docs_site_serves_the_same_schema():
         pytest.skip("the docs aren't in this checkout")
     packaged = files("agentprobe").joinpath(f"schemas/result-{SCHEMA_VERSION}.json").read_text()
     assert docs.read_text() == packaged
+
+
+def test_an_injected_malformed_output_reads_as_a_failure_not_a_return():
+    with probe(enforce=False) as p:
+        tools = p.wrap({"payment_status": payment_status})
+        p.on("payment_status").fail_first(1, with_="malformed_output")
+
+        def agent(question):
+            try:
+                return tools["payment_status"]("42")
+            except Exception:  # noqa: BLE001
+                return "Sorry."
+
+        narrative = p.run(agent, "q").narrative()
+    assert narrative.startswith("payment_status failed with malformed output (injected).")
+    assert "returned malformed output" not in narrative
+
+
+def test_computed_arguments_that_failed_are_named_in_plain_words():
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import HumanMessage
+
+    with probe(enforce=False) as p:
+        model = p.model(script.tool_call("place", lambda seen: seen.tool_json("propose")))
+        llm = model.langchain()
+
+        def agent(question):
+            try:
+                llm.invoke([HumanMessage(question)])
+            except Exception:  # noqa: BLE001
+                return "Sorry."
+            return "done"
+
+        narrative = p.run(agent, "q").narrative()
+    assert "rejected (tool arguments that couldn't be computed)" in narrative
+    assert "args_failed" not in narrative
+
+
+def test_calls_that_overlapped_in_time_are_not_said_to_follow_each_other():
+    import asyncio
+
+    async def first(x):
+        await asyncio.sleep(0.05)
+        raise ValueError("a")
+
+    async def second(x):
+        await asyncio.sleep(0.01)
+        return "b"
+
+    with probe(enforce=False) as p:
+        tools = p.wrap({"first": first, "second": second})
+
+        async def agent(question):
+            await asyncio.gather(tools["first"](1), tools["second"](1), return_exceptions=True)
+            return "done"
+
+        narrative = p.run(agent, "q").narrative()
+    assert narrative.startswith(
+        "first raised ValueError and, at the same time, second returned."
+    ), narrative
+    assert "then second" not in narrative
+
+
+def test_requests_to_several_scripted_models_are_counted_per_model():
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import HumanMessage
+
+    with probe(enforce=False) as p:
+        planner = p.model(script.reply("plan"), script.reply("plan again"))
+        writer = p.model(script.reply("draft"))
+
+        def agent(question):
+            planner.langchain().invoke([HumanMessage(question)])
+            planner.langchain().invoke([HumanMessage(question)])
+            return str(writer.langchain().invoke([HumanMessage(question)]).content)
+
+        narrative = p.run(agent, "q").narrative()
+    assert "The 2 scripted models were asked 3 times in all (model 1: 2, model 2: 1)." in narrative
+
+
+def test_gate_failures_outside_checks_are_named():
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import HumanMessage
+
+    def numbers(n):
+        return (i for i in range(n))  # a lazy iterator: not evidence
+
+    with probe(enforce=False) as p:
+        tools = p.wrap({"numbers": numbers})
+        model = p.model(script.reply("one"), script.reply("two"))
+
+        def agent(question):
+            list(tools["numbers"](2))
+            return str(model.langchain().invoke([HumanMessage(question)]).content)
+
+        narrative = p.run(agent, "q").narrative()
+    assert "A call to numbers can't count as evidence: it returned a lazy iterator" in narrative
+    assert "1 scripted model step was never fully used." in narrative
+
+
+def test_a_long_narrative_is_cut_after_redaction_with_a_note():
+    from agentprobe.probe import _NARRATIVE_LIMIT
+
+    secret = "sk-proj-" + "Zq7" * 12
+
+    def lookup(n):
+        raise ValueError(f"down, key {secret}")
+
+    with probe(enforce=False) as p:
+        tools = p.wrap({f"tool_{i}": lookup for i in range(400)})
+
+        def agent(question):
+            for i in range(400):
+                try:
+                    tools[f"tool_{i}"](i)
+                except ValueError:
+                    pass
+            return f"gave up, key {secret}"
+
+        narrative = p.run(agent, "q").narrative()
+    assert len(narrative) <= _NARRATIVE_LIMIT
+    assert narrative.endswith("the call log has the rest)")
+    assert secret not in narrative
+
+
+def test_a_binary_answer_reads_as_binary_data_and_a_repeated_check_is_named_once():
+    with probe(enforce=False) as p:
+        result = p.run(lambda q: b"\x00\x01data", "q")
+        for _ in range(2):
+            with pytest.raises(AssertionError):
+                result.assert_answer_contains("text")
+    narrative = result.narrative()
+    assert "The agent answered with binary data: <bytes, 6 bytes>" in narrative
+    assert narrative.count("answer contains 'text'") == 1
+
+
+def test_the_schema_accepts_values_a_later_version_adds():
+    jsonschema = pytest.importorskip("jsonschema")
+    report = json.loads(json.dumps(_fallback().to_dict()))
+    report["observed"]["calls"][0]["status"] = "queued"
+    report["observed"]["calls"][0]["outcome"] = "cancelled"
+    report["observed"]["scenarios"][0]["status"] = "skipped"
+    report["asserted"].append({"name": "x", "status": "skipped", "message": "", "required": False})
+    jsonschema.validate(report, _schema())
