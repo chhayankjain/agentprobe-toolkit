@@ -93,6 +93,10 @@ class ScriptOverlap(ModelCallRejected):
     outcome = "overlap"
 
 
+#: How much of an error message a computed-arguments failure keeps (after redaction).
+_DETAIL_PREVIEW = 300
+
+
 class ComputedArgumentsFailed(ModelCallRejected):
     """A step's computed tool-call arguments couldn't be built (the function raised, or
     didn't return a JSON-serializable dict), so nothing was sent."""
@@ -371,8 +375,20 @@ class ScriptedModel:
 
     # ---- the request protocol (used by the front ends) -----------------------------
 
+    def _next_step_computes(self) -> bool:
+        """The step the next request would get has computed arguments."""
+        with self._lock:
+            if self._cursor >= len(self._steps):
+                return False
+            return any(c.compute is not None for c in self._steps[self._cursor].calls)
+
     def _begin(
-        self, messages: list[dict[str, Any]], tools_offered: list[str], front_end: str
+        self,
+        messages: list[dict[str, Any]],
+        tools_offered: list[str],
+        front_end: str,
+        *,
+        abandoned: threading.Event | None = None,
     ) -> tuple[ModelCallRecord, Served]:
         """Record a request and choose its response atomically. Raises a
         :class:`ModelCallRejected` subclass (after recording it) on rejection.
@@ -442,77 +458,150 @@ class ScriptedModel:
                     )
                 )
                 raise
-            try:
-                resolved = self._resolve(step, messages)
-            except ComputedArgumentsFailed as exc:
-                # Fail closed: nothing is sent, the attempt counts toward max_calls, and
-                # the step stays unconsumed, so the gate fails even if the agent catches it.
-                self._attempts += 1
-                self._records.append(
-                    ModelCallRecord(
-                        model=self._id,
-                        index=index,
-                        front_end=front_end,
-                        outcome=exc.outcome,
-                        messages=messages,
-                        tools_offered=tools_offered,
-                        step=pos + 1,
-                        step_description=step.describe(redactor=self._redactor),
-                        detail=str(exc),
-                    )
+            if not any(c.compute is not None for c in step.calls):
+                return self._serve(
+                    pos, step, step.calls, exception, messages, tools_offered, front_end
                 )
-                raise
-            self._delivered[pos] += 1
-            if step.times is not None and self._delivered[pos] >= step.times:
-                self._cursor += 1
-            self._attempts += 1
-            calls = tuple(
-                (c.id or f"{_GENERATED_PREFIX}{self._id}_{index}_{k}", c)
-                for k, c in enumerate(resolved, start=1)
+            # Computed arguments run the user's function, which must not run under the
+            # lock: it could read this model (a deadlock), or take long enough to hold
+            # up the probe's deadline. Reserve the model instead, so an overlapping
+            # request is still rejected, and compute outside the lock.
+            self._in_flight = True
+            names = {
+                tc["id"]: tc["name"]
+                for r in self._records
+                if r.outcome == "served"
+                for tc in r.returned_tool_calls
+            }
+        try:
+            resolved = self._resolve(step, messages, names)
+        except BaseException as exc:
+            # Fail closed on anything, BaseException included: nothing is sent, the
+            # attempt counts toward max_calls and the step stays unconsumed, so the
+            # gate fails even if the agent catches the error. Unless nobody is waiting
+            # any more: then, as for a late success, the request isn't evidence.
+            failed = (
+                exc
+                if isinstance(exc, ComputedArgumentsFailed)
+                else ComputedArgumentsFailed(
+                    f"the arguments couldn't be computed: {type(exc).__name__}"
+                )
             )
-            served = Served(
-                content=step.text if step.kind == "reply" else "",
-                tool_calls=calls,
-                exception=exception,
-            )
-            record = ModelCallRecord(
+            with self._lock:
+                self._in_flight = False
+                if self._gave_up(abandoned):
+                    late = self._record_late(messages, tools_offered, front_end)
+                else:
+                    late = None
+                    self._attempts += 1
+                    self._records.append(
+                        ModelCallRecord(
+                            model=self._id,
+                            index=len(self._records) + 1,
+                            front_end=front_end,
+                            outcome=failed.outcome,
+                            messages=messages,
+                            tools_offered=tools_offered,
+                            step=pos + 1,
+                            step_description=step.describe(redactor=self._redactor),
+                            detail=str(failed),
+                        )
+                    )
+            if late is not None:
+                raise late from self._cause(exc)
+            raise
+        with self._lock:
+            self._in_flight = False
+            if self._gave_up(abandoned):
+                raise self._record_late(messages, tools_offered, front_end)
+            return self._serve(pos, step, resolved, exception, messages, tools_offered, front_end)
+
+    def _gave_up(self, abandoned: threading.Event | None) -> bool:
+        """The probe closed, or the caller stopped waiting, during a computation.
+        Called under the lock."""
+        return self._closed or (abandoned is not None and abandoned.is_set())
+
+    def _record_late(
+        self, messages: list[dict[str, Any]], tools_offered: list[str], front_end: str
+    ) -> ModelCallAfterProbe:
+        """Record a request whose computation finished, or failed, after nobody was
+        waiting for it: not served, and not evidence either way. Called under the lock."""
+        late = ModelCallAfterProbe(
+            "the probe closed, or the caller stopped waiting, while the step's arguments "
+            "were being computed; this request was not served and is not evidence"
+        )
+        self._records.append(
+            ModelCallRecord(
                 model=self._id,
-                index=index,
+                index=len(self._records) + 1,
                 front_end=front_end,
-                outcome="injected" if step.fault is not None else "served",
+                outcome=late.outcome,
                 messages=messages,
                 tools_offered=tools_offered,
-                step=pos + 1,
-                step_description=step.describe(redactor=self._redactor),
-                returned_content=served.content,
-                returned_tool_calls=[
-                    {
-                        "id": cid,
-                        "name": c.name,
-                        "args": copy.deepcopy(c.args),
-                        "raw_args": c.raw_args,
-                    }
-                    for cid, c in calls
-                ],
-                fault=step.fault.kind if step.fault is not None else None,
-                provider=step.fault.provider if step.fault is not None else None,
-                retry_after=step.fault.retry_after if step.fault is not None else None,
+                detail=str(late),
+                after_probe_end=True,
             )
-            self._records.append(record)
-            self._in_flight = True
-            return record, served
+        )
+        return late
 
-    def _resolve(self, step: Step, messages: list[dict[str, Any]]) -> tuple[ToolCall, ...]:
-        """The step's tool calls with computed arguments filled in. Called under the lock.
-        Raises :class:`ComputedArgumentsFailed` instead of sending a guess."""
-        if not any(c.compute is not None for c in step.calls):
-            return step.calls
-        names = {
-            tc["id"]: tc["name"]
-            for r in self._records
-            if r.outcome == "served"
-            for tc in r.returned_tool_calls
-        }
+    def _serve(
+        self,
+        pos: int,
+        step: Step,
+        resolved: tuple[ToolCall, ...],
+        exception: BaseException | None,
+        messages: list[dict[str, Any]],
+        tools_offered: list[str],
+        front_end: str,
+    ) -> tuple[ModelCallRecord, Served]:
+        """Consume the step and record the response. Called under the lock."""
+        index = len(self._records) + 1
+        self._delivered[pos] += 1
+        if step.times is not None and self._delivered[pos] >= step.times:
+            self._cursor += 1
+        self._attempts += 1
+        calls = tuple(
+            (c.id or f"{_GENERATED_PREFIX}{self._id}_{index}_{k}", c)
+            for k, c in enumerate(resolved, start=1)
+        )
+        served = Served(
+            content=step.text if step.kind == "reply" else "",
+            tool_calls=calls,
+            exception=exception,
+        )
+        record = ModelCallRecord(
+            model=self._id,
+            index=index,
+            front_end=front_end,
+            outcome="injected" if step.fault is not None else "served",
+            messages=messages,
+            tools_offered=tools_offered,
+            step=pos + 1,
+            step_description=step.describe(redactor=self._redactor),
+            returned_content=served.content,
+            returned_tool_calls=[
+                {
+                    "id": cid,
+                    "name": c.name,
+                    "args": copy.deepcopy(c.args),
+                    "raw_args": c.raw_args,
+                }
+                for cid, c in calls
+            ],
+            fault=step.fault.kind if step.fault is not None else None,
+            provider=step.fault.provider if step.fault is not None else None,
+            retry_after=step.fault.retry_after if step.fault is not None else None,
+        )
+        self._records.append(record)
+        self._in_flight = True
+        return record, served
+
+    def _resolve(
+        self, step: Step, messages: list[dict[str, Any]], names: dict[str, str]
+    ) -> tuple[ToolCall, ...]:
+        """The step's tool calls with computed arguments filled in. Called *without* the
+        lock (see :meth:`_begin`). Raises :class:`ComputedArgumentsFailed` instead of
+        sending a guess. The arguments kept are exactly the JSON the model sends."""
         seen = Seen(copy.deepcopy(messages), names)
         out = []
         for c in step.calls:
@@ -524,22 +613,30 @@ class ScriptedModel:
             except Exception as exc:  # noqa: BLE001 - any failure means no guessed call
                 raise ComputedArgumentsFailed(
                     f"the arguments for {c.name} couldn't be computed: "
-                    f"{self._redactor.text(exc_text(exc))}"
-                ) from exc
+                    f"{self._redactor.preview(exc_text(exc), _DETAIL_PREVIEW)}"
+                ) from self._cause(exc)
             if not isinstance(args, dict):
                 raise ComputedArgumentsFailed(
                     f"the arguments for {c.name} must be computed as a dict, got "
                     f"{type(args).__name__}"
                 )
             try:
-                json.dumps(args, allow_nan=False)  # strict JSON: no NaN or Infinity
-            except (TypeError, ValueError) as exc:
+                # Strict JSON (no NaN or Infinity), round-tripped so what's recorded is
+                # what's sent: non-string keys become strings, tuples become lists.
+                sent = json.loads(json.dumps(args, allow_nan=False))
+            except Exception as exc:  # noqa: BLE001 - TypeError, ValueError, RecursionError...
                 raise ComputedArgumentsFailed(
                     f"the computed arguments for {c.name} aren't JSON-serializable (a model "
-                    f"can only send JSON): {self._redactor.text(exc_text(exc))}"
-                ) from exc
-            out.append(dataclasses.replace(c, args=copy.deepcopy(args), compute=None))
+                    f"can only send JSON): "
+                    f"{self._redactor.preview(exc_text(exc), _DETAIL_PREVIEW)}"
+                ) from self._cause(exc)
+            out.append(dataclasses.replace(c, args=sent, compute=None))
         return tuple(out)
+
+    def _cause(self, exc: BaseException) -> BaseException | None:
+        """The exception to chain a failure to: none while redacting, since a traceback
+        prints the chained exception's own (unredacted) message."""
+        return None if self._redactor.enabled else exc
 
     def _end(self) -> None:
         with self._lock:

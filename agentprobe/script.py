@@ -92,8 +92,9 @@ class Seen:
         try:
             return json.loads(text)
         except ValueError as exc:
-            shown = text if len(text) <= 60 else text[:57] + "..."
-            raise ValueError(f"the latest result from {name!r} isn't JSON: {shown!r}") from exc
+            # The whole text: whoever reports it redacts first, then shortens, so a
+            # credential is never cut where redaction can't recognize it.
+            raise ValueError(f"the latest result from {name!r} isn't JSON: {text!r}") from exc
 
 
 #: A function that computes a tool call's arguments from what the model has received.

@@ -7,7 +7,10 @@ ever sent with guessed arguments.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+import time
 import uuid
 from typing import Any
 
@@ -203,3 +206,316 @@ def test_a_computed_call_can_sit_beside_fixed_ones_in_one_response():
 def test_computed_args_and_raw_args_are_exclusive():
     with pytest.raises(ProbeError, match="args or raw_args, not both"):
         script.tool_call("place", _approval, raw_args="{}")
+
+
+# ---- fail closed on everything, outside the model's lock --------------------------
+
+
+def _deep(n: int) -> dict:
+    out: dict = {}
+    for _ in range(n):
+        out = {"a": out}
+    return out
+
+
+class Stop(BaseException):
+    """Not an Exception: the kind of error a broad except misses."""
+
+
+@pytest.mark.parametrize(
+    "compute",
+    [
+        lambda seen: _deep(100_000),  # RecursionError while serializing
+        lambda seen: (_ for _ in ()).throw(Stop()),  # a BaseException
+    ],
+    ids=["recursion", "base-exception"],
+)
+def test_every_failure_is_recorded_and_fails_the_gate(compute):
+    PLACED.clear()
+    with probe(enforce=False) as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", compute),
+            script.reply("Done."),
+            allow_unused=True,  # even then: a failed attempt must fail the gate
+        )
+
+        def run(q):
+            try:
+                return agent(m.langchain(), q, catch=True)
+            except Stop:
+                return "stopped"
+
+        p.run(run, "Order a lamp")
+    assert PLACED == []
+    assert m.calls[-1].outcome == "args_failed"
+    assert m.calls[-1].returned_tool_calls == []
+    assert gate_failures(p), "a failed computation must fail the gate"
+
+
+def test_a_function_that_reads_its_own_model_doesnt_hang():
+    with probe(enforce=False) as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", lambda seen: {"approval_id": f"after-{len(m.calls)}"}),
+            script.reply("Ordered."),
+        )
+        result = p.run(lambda q: agent(m.langchain(), q), "Order a lamp", timeout=5)
+    assert not result.still_running, "the run deadlocked"
+    assert result.answer == "Ordered."
+    assert m.calls[1].returned_tool_calls[0]["args"] == {"approval_id": "after-1"}
+
+
+class _Held:
+    """A computation that signals when it starts and runs until the test releases it,
+    so a deadline test doesn't depend on how fast the machine reaches the step."""
+
+    def __init__(self, outcome: str = "returns") -> None:
+        self.outcome = outcome
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.finished = threading.Event()
+
+    def __call__(self, seen: script.Seen) -> dict[str, Any]:
+        self.started.set()
+        try:
+            self.release.wait(10)
+            if self.outcome == "raises":
+                raise RuntimeError("the lookup failed after the caller gave up")
+            return {"approval_id": "late"}
+        finally:
+            self.finished.set()
+
+
+def _held_model(p, held: _Held):
+    return p.model(
+        script.tool_call("propose", {"item": "lamp"}),
+        script.tool_call("place", held),
+        script.reply("Ordered."),
+        allow_unused=True,
+    )
+
+
+def _settle(m, held: _Held) -> None:
+    """Release the computation and wait until its request is recorded."""
+    held.release.set()
+    assert held.finished.wait(10)
+    deadline = time.monotonic() + 10
+    while len(m.calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+
+
+def test_a_slow_function_doesnt_hold_up_the_deadline():
+    held = _Held()
+    with probe(enforce=False) as p:
+        m = _held_model(p, held)
+        result = p.run(lambda q: agent(m.langchain(), q), "Order a lamp", timeout=1.0)
+        assert held.started.is_set(), "the step was never reached"
+        assert not held.finished.is_set(), "the run waited for the computation"
+        _settle(m, held)
+    assert result.still_running
+
+
+async def test_a_slow_function_doesnt_hold_up_an_async_deadline():
+    held = _Held()
+
+    async def run(q):
+        return await asyncio.to_thread(agent, m.langchain(), q)
+
+    with probe(enforce=False) as p:
+        m = _held_model(p, held)
+        result = await p.arun(run, "Order a lamp", timeout=1.0)
+        assert held.started.is_set(), "the step was never reached"
+        assert not held.finished.is_set(), "the run waited for the computation"
+        await asyncio.to_thread(_settle, m, held)
+    assert result.deadline_exceeded
+
+
+def test_an_overlapping_request_while_computing_is_still_rejected():
+    from agentprobe.testing import ScriptOverlap
+
+    overlap: list[BaseException] = []
+
+    def compute(seen):
+        try:
+            m.langchain().invoke([HumanMessage("meanwhile")])  # a second request
+        except ScriptOverlap as exc:
+            overlap.append(exc)
+        return {"approval_id": "x"}
+
+    with probe(enforce=False) as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", compute),
+            script.reply("Ordered."),
+        )
+        p.run(lambda q: agent(m.langchain(), q), "Order a lamp")
+    assert len(overlap) == 1
+    outcomes = [r.outcome for r in m.calls]
+    assert outcomes.count("overlap") == 1 and "served" in outcomes
+    assert sorted(r.index for r in m.calls) == list(range(1, len(m.calls) + 1))
+
+
+def test_a_failure_detail_is_redacted_before_it_is_shortened():
+    secret = "ghp_" + "Q7wErTyUiOpAsDfGhJkL" * 2
+
+    def propose_text(item: str) -> str:
+        return "error contacting the upstream service, key " + secret
+
+    with probe(enforce=False) as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", _approval),
+            script.reply("Done."),
+        )
+
+        def run(q):
+            bound = m.langchain().bind_tools(list(TOOLS.values()))
+            messages = [HumanMessage(q)]
+            ai = bound.invoke(messages)
+            messages += [ai, ToolMessage(propose_text("lamp"), tool_call_id=ai.tool_calls[0]["id"])]
+            try:
+                bound.invoke(messages)
+            except ComputedArgumentsFailed:
+                return "sorry"
+            return "?"
+
+        result = p.run(run, "Order a lamp")
+    shown = json.dumps(result.to_dict()) + result.summary() + str(result.gate())
+    assert "Q7wErTyUiO" not in shown, "a fragment of the key survived"
+    assert "isn't JSON" in (m.calls[-1].detail or "")
+
+
+def test_recorded_arguments_are_exactly_what_was_sent():
+    with probe(enforce=False) as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", lambda seen: {"approval_id": "a", 1: "one", "t": (1, 2)}),
+            script.reply("Ordered."),
+        )
+        sent: list[dict] = []
+
+        def run(q):
+            bound = m.langchain().bind_tools(list(TOOLS.values()))
+            messages = [HumanMessage(q)]
+            for _ in range(3):
+                ai = bound.invoke(messages)
+                messages.append(ai)
+                if not ai.tool_calls:
+                    return ai.content
+                for c in ai.tool_calls:
+                    sent.append(c["args"])
+                    messages.append(ToolMessage('{"approval_id": "a"}', tool_call_id=c["id"]))
+            return "stopped"
+
+        result = p.run(run, "Order a lamp")
+    recorded = m.calls[1].returned_tool_calls[0]["args"]
+    assert recorded == {"approval_id": "a", "1": "one", "t": [1, 2]} == sent[1]
+    json.dumps(result.to_dict())  # non-string keys don't break the report
+
+
+async def aagent(llm: Any, question: str) -> str:
+    """The native async path: ``ainvoke`` on the event loop, no thread."""
+    bound = llm.bind_tools(list(TOOLS.values()))
+    messages: list[Any] = [HumanMessage(question)]
+    for _ in range(6):
+        ai = await bound.ainvoke(messages)
+        messages.append(ai)
+        if not ai.tool_calls:
+            return str(ai.content)
+        for c in ai.tool_calls:
+            messages.append(ToolMessage(TOOLS[c["name"]](**c["args"]), tool_call_id=c["id"]))
+    return "stopped"
+
+
+async def test_a_slow_function_doesnt_block_the_event_loop_on_ainvoke():
+    PLACED.clear()
+    held = _Held()
+    with probe(enforce=False) as p:
+        m = _held_model(p, held)
+        result = await p.arun(lambda q: aagent(m.langchain(), q), "Order a lamp", timeout=1.0)
+        assert held.started.is_set(), "the step was never reached"
+        assert not held.finished.is_set(), "the event loop waited for the computation"
+        await asyncio.to_thread(_settle, m, held)
+    assert result.deadline_exceeded
+    assert PLACED == []
+    assert [r.outcome for r in m.calls] == ["served", "late"], "the abandoned request was served"
+
+
+async def test_a_fast_function_on_ainvoke_is_served():
+    PLACED.clear()
+    with probe() as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", _approval),
+            script.reply("Ordered."),
+        )
+        result = await p.arun(lambda q: aagent(m.langchain(), q), "Order a lamp")
+    assert result.answer == "Ordered."
+    assert len(PLACED) == 1 and PLACED[0].startswith("appr-")
+
+
+def test_a_failure_traceback_doesnt_show_the_unredacted_error():
+    import traceback
+
+    secret = "ghp_" + "Z9xCvBnMaSdFgHjKlQwE" * 2
+
+    def compute(seen):
+        raise RuntimeError(f"lookup failed with token {secret}")
+
+    with probe(enforce=False) as p:
+        m = p.model(
+            script.tool_call("propose", {"item": "lamp"}),
+            script.tool_call("place", compute),
+            allow_unused=True,
+        )
+        caught: list[BaseException] = []
+
+        def run(q):
+            try:
+                return agent(m.langchain(), q)
+            except ComputedArgumentsFailed as exc:
+                caught.append(exc)
+                return "sorry"
+
+        p.run(run, "Order a lamp")
+    assert caught
+    rendered = "".join(traceback.format_exception(caught[0]))
+    assert "Z9xCvBnMaS" not in rendered, rendered
+    assert "couldn't be computed" in rendered
+
+
+@pytest.mark.parametrize("outcome", ["raises", "returns"])
+async def test_the_gate_doesnt_change_when_an_abandoned_computation_finishes(outcome):
+    held = _Held(outcome)
+
+    async def run(q):
+        return await aagent(m.langchain(), q)
+
+    with probe(enforce=False) as p:
+        m = _held_model(p, held)
+        task = asyncio.ensure_future(p.arun(run, "Order a lamp", timeout=2.0))
+        assert await asyncio.to_thread(held.started.wait, 10), "the step was never reached"
+        result = await task  # the deadline fires while the computation is held
+        before = (result.gate().passed, result.gate().failures, p.gate().passed)
+        await asyncio.to_thread(_settle, m, held)
+        after = (result.gate().passed, result.gate().failures, p.gate().passed)
+    assert result.deadline_exceeded
+    assert after == before, f"the gate changed after the timeout: {before} -> {after}"
+    assert [r.outcome for r in m.calls] == ["served", "late"]
+
+
+@pytest.mark.parametrize("outcome", ["raises", "returns"])
+def test_the_gate_doesnt_change_when_a_sync_computation_finishes_after_the_deadline(outcome):
+    held = _Held(outcome)
+    with probe(enforce=False) as p:
+        m = _held_model(p, held)
+        result = p.run(lambda q: agent(m.langchain(), q, catch=True), "Order a lamp", timeout=2.0)
+        assert held.started.is_set(), "the step was never reached"
+        before = (result.gate().passed, result.gate().failures, p.gate().passed)
+        _settle(m, held)
+        after = (result.gate().passed, result.gate().failures, p.gate().passed)
+    assert result.still_running
+    assert after == before, f"the gate changed after the timeout: {before} -> {after}"
+    assert [r.outcome for r in m.calls] == ["served", "late"]

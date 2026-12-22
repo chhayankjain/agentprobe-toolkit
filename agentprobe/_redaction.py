@@ -398,11 +398,11 @@ class Redactor:
         if isinstance(value, list):
             return [self.value(v) for v in value]
         if isinstance(value, dict):
+            # JSON keys are strings: a non-string key (a tool's {1: ...} argument) is
+            # reported as its string, as json.dumps would write it.
+            items = [(k if isinstance(k, str) else str(k), v) for k, v in value.items()]
             return self.mapping(
-                [
-                    (k, self.marker(v) if self.sensitive(k, v) else self.value(v))
-                    for k, v in value.items()
-                ]
+                [(k, self.marker(v) if self.sensitive(k, v) else self.value(v)) for k, v in items]
             )
         return value
 

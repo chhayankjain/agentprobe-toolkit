@@ -212,7 +212,7 @@ def test_the_order_is_placed_with_the_id_the_app_created():
 
 Results are matched to their call by its tool-call ID, so this works over HTTP too, where tool messages carry no name.
 
-It never sends a guess. If the function raises (the result isn't there yet, isn't JSON, lacks the key) or returns something other than a dict that is valid JSON (NaN and Infinity aren't), nothing is sent: the request is recorded as `args_failed`, your agent gets `ComputedArgumentsFailed`, and the gate fails even if the agent catches it. The arguments actually sent are recorded with the request (`m.calls[i].returned_tool_calls`), so the report shows what the model did. Keep the function to reading `seen`: it runs while the scripted model is serving the request.
+It never sends a guess. If the function raises (the result isn't there yet, isn't JSON, lacks the key) or returns something other than a dict that is valid JSON (NaN and Infinity aren't), nothing is sent: the request is recorded as `args_failed`, your agent gets `ComputedArgumentsFailed`, and the gate fails even if the agent catches it. The arguments actually sent are recorded with the request (`m.calls[i].returned_tool_calls`), so the report shows what the model did. The function runs outside the scripted model's lock, so it can read the model (`m.calls`) and a slow one can't hold up the run's deadline; a second request to the same model while it runs is still rejected as an overlap. Any error it raises, including a `BaseException`, is recorded as `args_failed` before it reaches your agent. The arguments recorded are exactly the JSON sent: non-string keys become strings and tuples become lists.
 
 ## Inject provider failures offline
 

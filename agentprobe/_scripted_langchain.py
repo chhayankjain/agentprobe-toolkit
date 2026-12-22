@@ -6,7 +6,9 @@ extra). Not streaming.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any
 
@@ -117,11 +119,18 @@ class ScriptedChatModel(BaseChatModel):
         formatted = [convert_to_openai_tool(t) for t in tools]
         return self.bind(tools=formatted, **kwargs)
 
-    def _serve(self, messages: list[BaseMessage], kwargs: dict[str, Any]) -> ChatResult:
+    def _serve(
+        self,
+        messages: list[BaseMessage],
+        kwargs: dict[str, Any],
+        abandoned: threading.Event | None = None,
+    ) -> ChatResult:
         normalized = [_normalize(m) for m in messages]
         if not normalized:
             raise self._unsupported(messages, kwargs, "the request has no messages")
-        _, served = self.script._begin(normalized, _tool_names(kwargs.get("tools")), "langchain")
+        _, served = self.script._begin(
+            normalized, _tool_names(kwargs.get("tools")), "langchain", abandoned=abandoned
+        )
         try:
             if served.exception is not None:
                 raise served.exception
@@ -262,7 +271,17 @@ class ScriptedChatModel(BaseChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        return self._serve(messages, kwargs)
+        if not self.script._next_step_computes():
+            return self._serve(messages, kwargs)
+        # A step whose arguments are computed runs the user's function, which may block:
+        # run it off the event loop so the run's deadline can still fire. If the caller
+        # stops waiting first, the request is recorded as late, not served.
+        abandoned = threading.Event()
+        try:
+            return await asyncio.to_thread(self._serve, messages, kwargs, abandoned)
+        except asyncio.CancelledError:
+            abandoned.set()
+            raise
 
 
 __all__ = ["ScriptedChatModel"]
