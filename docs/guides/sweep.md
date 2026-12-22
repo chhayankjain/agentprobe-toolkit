@@ -74,6 +74,10 @@ doesn't model partial streams or a stream that fails midway.
 That's a real gap (the user saw nothing), not a flake: make the route return a visible reply,
 such as a fallback message, for that case.
 
+**Upgrading from 1.9:** some exceptions that used to be a *not tested* gap, which `waive=` could
+hide, are now the `crash` cause, a failure it can't. The tool-failure finding is retitled "If a tool
+raises, the request ends" (its key in `report.causes()` is still `tool_failure`). *Since 1.10.*
+
 In the two-call scenario, the sweep tells the calls apart by the model's tool-call ID, which
 LangChain passes to every tool run, so injected arguments and values your app sets itself don't
 matter. Calls without one (plain functions, or a tool your app calls directly) are matched by the
@@ -170,7 +174,7 @@ whether a real model would answer well.
 
 ## Tools that return their own errors
 
-Many tools catch their own failures and return a message instead of raising:
+*Since 1.10.* Many tools catch their own failures and return a message instead of raising:
 
 ```py
 async def web_search(query: str) -> str:

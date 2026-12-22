@@ -148,7 +148,7 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 
 ### Pass a value your app creates during the run
 
-Many agents pass a value from one tool to the next that only exists once the run starts: an order ID, an approval ID, a reservation, an uploaded file. Give `args` a function, and the arguments are computed when the step is served, from what the model has received so far:
+*Since 1.10.* Many agents pass a value from one tool to the next that only exists once the run starts: an order ID, an approval ID, a reservation, an uploaded file. Give `args` a function, and the arguments are computed when the step is served, from what the model has received so far:
 
 ```python
 import json
@@ -265,7 +265,7 @@ The test fails, at the end of the `with` block, if:
 | A step was never used, or a `repeat(times=n)` was delivered fewer than n times. Turn this off with `allow_unused=True`. | none |
 | The agent asked for a response after the last step | `ScriptExhausted` |
 | The agent asked for more than `max_calls` responses | `ModelBudgetExceeded` |
-| A step's computed arguments couldn't be built: the function raised or didn't return a JSON-serializable dict. Nothing is sent. | `ComputedArgumentsFailed` |
+| A step's computed arguments couldn't be built: the function raised or didn't return a dict that is valid JSON. Nothing is sent. *Since 1.10.* | `ComputedArgumentsFailed` |
 | A request arrived while another response was still being built. This catches a request that overlaps a slow response; it does **not** detect every concurrent call (see Limits). | `ScriptOverlap` |
 | A request the front end doesn't support: streaming (`stream`/`astream` through LangChain, `stream: true` over HTTP), a request with no messages, an invalid Chat Completions body, another endpoint or HTTP method | `UnsupportedModelRequest` (HTTP 400, or 501 for methods the server can't dispatch) |
 

@@ -40,7 +40,7 @@ For a probe with a scripted model (`p.model(...)`). See [Script the model](../gu
 
 They are **unassessed**, not passed, when the run ended before the model could have seen the evidence (for example, right after it returned tool calls). They **fail** only when later requests reached the model without it. Called on a probe with no scripted model, they raise `ProbeError`.
 
-To catch results swapped between calls, use `assert_tool_result_delivered`:
+To catch results swapped between calls, use `assert_tool_result_delivered` (*since 1.10*):
 
 ```python
 result.assert_tool_result_delivered("lookup", args={"order": 1}, contains="DENIED")

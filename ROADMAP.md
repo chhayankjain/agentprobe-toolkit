@@ -71,16 +71,18 @@ Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). Ag
 | | Issue |
 |---|---|
 | Check that each tool result reached the call that asked for it | #206 |
-| Check a specific request or call (`request=`, `before_call=`, `occurrence=`), if ready | #210 |
 | Scripted tool-call arguments computed from earlier tool results | #205 |
 | Tools that return their own error messages: realistic error responses and retries | #213 |
 | A README that leads with what `sweep()` finds | #227 |
 | Failure reports that say what happened, from the call log | #72 |
+| An opt-in slow-tool scenario: a slow tool's result must still reach the model | #232 |
+| A dev container and one-command checks (`nox`) for contributors | #82, #83 |
 
 **1.11: CI adoption**
 
 | | Issue |
 |---|---|
+| Check a specific request or call (`request=`, `before_call=`, `occurrence=`) | #210 |
 | Every pull request shows how behaviour under failure changed from main | #224 |
 | Results on the GitHub Actions job page | #228 |
 | Which tools were tested against which failures | #104 |
