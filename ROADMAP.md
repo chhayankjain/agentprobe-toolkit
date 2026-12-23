@@ -58,6 +58,7 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.9.2 (2026-12-20) | Bug fixes: failure output, reports, spans and redaction don't repeat values they shouldn't; sweep keeps `tools_from` stubbed until a timed-out run ends; private report files; release builds with locked tooling and a contents check; dependency minimums raised | #233–#237, #239, #240 |
 | 1.9.3 (2026-12-20) | Sweep follow-up notes and no-model errors show binary answers by type and size | #243 |
 | 1.10.0 (2026-12-22) | Sweep tools that return their own error messages (`tools_catch_errors=`) and an opt-in slow-tool scenario (`slow_tool=`); failure reports that say what happened (`narrative()`); a delivery check for each tool result; scripted tool-call arguments computed during the run; fewer false sweep results; a dev container and `nox` sessions | #213, #232, #72, #206, #205, #82, #83 |
+| 1.10.1 (2026-12-23) | Bug fixes: inside a sweep or `p.intercept()`, model-reply requests to APIs it doesn't intercept are refused, never sent, and one refused endpoint can be waived on its own; tool calls are scripted only where the binding is tied to a stub; fewer false sweep results, and new `echoed_question` and `raw_error` causes | |
 
 ## Now: real agents, real friction
 

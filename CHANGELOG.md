@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-23
+
 > **Upgrading:** inside `p.intercept()` or a sweep, a model-reply request through the OpenAI or Anthropic SDK that the intercept doesn't serve (the Responses API, OpenAI completions, the Anthropic SDK's messages, or a client method captured before the intercept started) now raises `EndpointNotInterceptedError` instead of reaching the real provider; other SDK calls (embeddings, moderation, token counting) pass through as before. Tool scenarios can become not tested when a binding can't be tied to a stub, and a scenario in which the agent asked a refused API is not tested. An app whose side call (a title, say) uses such an API can waive just that endpoint with the key the report prints: `assert_ok(waive=["refused:POST /responses"])`. There is one key per endpoint: a direct call and a captured method share it, the method form (`"refused:client.responses.create()"`) is accepted too, and IDs in a path are placeholders (`"refused:POST /threads/{thread_id}/runs"`), so the waiver can be written ahead of time.
 
 > **Also upgrading:** `tools=` naming a tool the agent didn't offer now raises `ProbeError`. A sweep that passed can fail with the new causes `echoed_question` (the reply is the user's question) and `raw_error` (the reply is the tool's raw error). The report header now reads "Tools: … (not tested: N more past max_tools=…)", with long tool lists cut short.
@@ -460,7 +462,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.0...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.1...main
+[1.10.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.3...v1.10.0
 [1.9.3]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.2...v1.9.3
 [1.9.2]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.1...v1.9.2

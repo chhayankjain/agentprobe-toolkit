@@ -1,6 +1,6 @@
 """Compare two bounded retry policies with a scripted model and a recording fake sleeper.
 
-Install with `pip install "agentprobe-toolkit[langchain]>=1.10.0"`.
+Install with `pip install "agentprobe-toolkit[langchain]>=1.10.1"`.
 Run with `python examples/retry_policies/demo.py`. No model service or real
 sleep is needed. The retried tool is read-only.
 """
