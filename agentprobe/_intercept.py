@@ -48,7 +48,10 @@ import contextvars
 import gc
 import importlib
 import importlib.metadata
+import importlib.util
+import inspect
 import json
+import re
 import threading
 import time
 import uuid
@@ -62,6 +65,184 @@ if TYPE_CHECKING:  # pragma: no cover
     from agentprobe.probe import Probe
 
 _LOCK = threading.RLock()
+
+
+class EndpointNotInterceptedError(ProbeError):
+    """A model request to an API AgentProbe doesn't intercept, made inside an intercept
+    block that scripts the model. It is refused, never sent: letting it through would
+    reach the real provider with the app's credentials, and the app would act on a real
+    reply in the middle of a test."""
+
+
+#: Model APIs an intercept block refuses rather than lets through: (package, module,
+#: classes, methods, what to call it). The sweep serves LangChain chat models and OpenAI
+#: chat completions; these are the other common ways an app asks a model for a reply.
+_NOT_INTERCEPTED = (
+    (
+        "openai",
+        "openai.resources.responses",
+        ("Responses", "AsyncResponses"),
+        ("create", "stream", "parse"),
+        ("the OpenAI Responses API", "client.responses"),
+    ),
+    (
+        "openai",
+        "openai.resources.completions",
+        ("Completions", "AsyncCompletions"),
+        ("create",),
+        ("the OpenAI completions API", "client.completions"),
+    ),
+    (
+        "anthropic",
+        "anthropic.resources.messages",
+        ("Messages", "AsyncMessages"),
+        ("create", "stream", "parse"),
+        ("the Anthropic SDK", "client.messages"),
+    ),
+    (
+        "anthropic",
+        "anthropic.resources.beta.messages",
+        ("Messages", "AsyncMessages"),
+        ("create", "stream", "parse"),
+        ("the Anthropic SDK", "client.beta.messages"),
+    ),
+)
+
+
+def _not_intercepted_hooks() -> list[tuple[type, str, str]]:
+    """(class, method, label) for each model API in ``_NOT_INTERCEPTED`` that is
+    installed. A package that isn't installed has nothing to refuse."""
+    hooks = []
+    for package, module_name, classes, methods, label in _NOT_INTERCEPTED:
+        if importlib.util.find_spec(package) is None:
+            continue
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:  # an SDK version without this API
+            continue
+        for cls_name in classes:
+            cls = getattr(module, cls_name, None)
+            if not isinstance(cls, type):
+                continue
+            for method in methods:
+                if callable(getattr(cls, method, None)):
+                    api, prefix = label
+                    hooks.append((cls, method, f"{api} ({prefix}.{method}())"))
+    return hooks
+
+
+#: The model-reply endpoints, matched against the whole path (after a leading version such
+#: as /v1): the backstop refuses only these. Other SDK calls (moderation, embeddings,
+#: token counting, adding a message to an Assistants thread) pass through as before.
+_REPLY_PATHS = re.compile(
+    r"^/(chat/completions|responses|completions|messages|complete"
+    r"|threads(/[^/]+)?/runs|threads/[^/]+/runs/[^/]+/submit_tool_outputs)$"
+)
+_VERSION = re.compile(r"^/v\d+[a-z0-9]*(?=/)")
+
+#: Transport methods the backstop wraps: (package, module, classes, SDK name).
+_TRANSPORTS = (
+    ("openai", "openai._base_client", ("SyncAPIClient", "AsyncAPIClient"), "OpenAI"),
+    ("anthropic", "anthropic._base_client", ("SyncAPIClient", "AsyncAPIClient"), "Anthropic"),
+)
+
+
+def _transport_hooks() -> list[tuple[type, str]]:
+    """(class, label) for each installed SDK's transport class."""
+    hooks = []
+    for package, module_name, classes, sdk in _TRANSPORTS:
+        if importlib.util.find_spec(package) is None:
+            continue
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        for cls_name in classes:
+            cls = getattr(module, cls_name, None)
+            if isinstance(cls, type) and callable(getattr(cls, "request", None)):
+                hooks.append((cls, sdk))
+    return hooks
+
+
+def _reply_endpoint(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """The endpoint ("POST /chat/completions") when the transport call asks for a model
+    reply, else None. Only a POST to a whole reply path counts (creating an Assistants run
+    or submitting its tool outputs included), so /messages/count_tokens, adding a message
+    to a thread (/threads/{id}/messages) and a GET listing are not reply requests."""
+    options = kwargs.get("options", args[1] if len(args) > 1 else None)
+    url = str(getattr(options, "url", "") or "")
+    path = url.split("?", 1)[0].rstrip("/")
+    method = str(getattr(options, "method", "post") or "post").upper()
+    if method != "POST" or not _REPLY_PATHS.match(_VERSION.sub("", path)):
+        return None  # a GET, or a call that doesn't produce a model reply
+    return f"{method} {path}"
+
+
+def _refusing_transport(original: Any, sdk: str) -> Any:
+    """``original`` (an SDK's transport), refusing model-reply requests the intercept
+    didn't serve: a client method captured before the intercept started reaches here."""
+
+    def check(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        endpoint = _reply_endpoint(args, kwargs)
+        if endpoint is None:
+            return
+        what = f"the {sdk} API ({endpoint})"
+        action, scope = _decide()
+        if action == "refuse":
+            raise _closed(f"a request to {what}")
+        if action == "route" and scope is not None and scope.route is not None:
+            if what not in scope.refused:
+                scope.refused.append(what)
+            raise EndpointNotInterceptedError(
+                f"refused a request to {what}: the intercept didn't serve it (a client "
+                "method captured before the intercept started, or an endpoint it doesn't "
+                "intercept), so it was not sent to the real provider"
+            )
+
+    if inspect.iscoroutinefunction(original):
+
+        async def refuse_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            check(args, kwargs)
+            return await original(self, *args, **kwargs)
+
+        return refuse_async
+
+    def refuse(self: Any, *args: Any, **kwargs: Any) -> Any:
+        check(args, kwargs)
+        return original(self, *args, **kwargs)
+
+    return refuse
+
+
+def _refusing(original: Any, what: str) -> Any:
+    """``original``, refused inside a block that scripts the model."""
+
+    def check() -> None:
+        action, scope = _decide()
+        if action == "refuse":
+            raise _closed(f"a request to {what}")
+        if action == "route" and scope is not None and scope.route is not None:
+            if what not in scope.refused:
+                scope.refused.append(what)
+            raise EndpointNotInterceptedError(
+                f"refused a request to {what}: AgentProbe doesn't intercept this API, so "
+                "the request was not sent to the real provider. It intercepts LangChain chat "
+                "models and OpenAI chat completions (client.chat.completions)."
+            )
+
+    if inspect.iscoroutinefunction(original):
+
+        async def refuse_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            check()
+            return await original(self, *args, **kwargs)
+
+        return refuse_async
+
+    def refuse(self: Any, *args: Any, **kwargs: Any) -> Any:
+        check()
+        return original(self, *args, **kwargs)
+
+    return refuse
 
 
 class InterceptClosedError(ProbeError):
@@ -100,6 +281,9 @@ class _Scope:
         self.tools = tools
         self.stub_result = stub_result
         self.active = True
+        #: Model APIs the block refused because it doesn't intercept them (labels, in
+        #: order, once each).
+        self.refused: list[str] = []
         #: Done-checks for runs that outlived the block (the probe's timed-out runs).
         self.stragglers: list[Callable[[], bool]] = []
         #: Done-checks for threads and thread-pool jobs started from the block's context.
@@ -153,10 +337,24 @@ _SCOPE: contextvars.ContextVar[_Scope | None] = contextvars.ContextVar(
 )
 
 
+#: The structured-output marker of the chat-model request being made in this context
+#: (see the wrapper on langchain-core's _format_ls_structured_output in _install).
+_STRUCTURED_FORMAT: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "agentprobe_structured_format", default=None
+)
+
+
 class _State:
     active: _Scope | None = None
     lingering: list[_Scope] = []
     originals: dict[tuple[type, str], Any] = {}
+    #: Name -> the tool instances instrumented under it (to check a binding against).
+    covered_tools: dict[str, list[Any]] = {}
+    #: Schemas converted from LangChain tool instances while installed, by id (kept, so
+    #: an id isn't reused): a request's tool built from one of these is a stubbed tool.
+    traced: dict[int, Any] = {}
+    #: Module-level functions replaced while installed: (module, name, original).
+    module_originals: list[tuple[Any, str, Any]] = []
     undo_tools: list[Any] = []
     covered: set[str] = set()  # names of the tool instances instrumented so far
     #: Run once everything is restored: work from every block has finished.
@@ -505,6 +703,7 @@ def _instrument(tool: Any) -> None:
     )
     _STATE.undo_tools.append(undo)
     _STATE.covered.add(tool.name)
+    _STATE.covered_tools.setdefault(tool.name, []).append(tool)
 
 
 def _scan_tools() -> None:
@@ -548,6 +747,8 @@ def _install() -> None:
     if error is not None:
         raise error
     sdk = _openai_classes()
+    chat_models = importlib.import_module("langchain_core.language_models.chat_models")
+    format_original = getattr(chat_models, "_format_ls_structured_output", None)
 
     # What each wrapper delegates to, captured now, in the wrappers' closures: cleanup can
     # run in the middle of a call (the call that finds the last piece of work finished),
@@ -564,11 +765,19 @@ def _install() -> None:
 
     def model_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
         """(True, result) when the scripted model or policy answers; else (False, None)."""
+        # The marker belongs to this request only, whichever way it's answered (a scripted
+        # model, a cached reply, a refusal): taken now, so it can't reach the next one.
+        marker = _STRUCTURED_FORMAT.get()
+        _STRUCTURED_FORMAT.set(None)
         action, scope = _decide()
         if action == "refuse":
             raise _closed("a chat model request")
         if action == "route" and scope is not None and scope.route is not None:
             if not isinstance(self, ScriptedChatModel):
+                if marker is not None and "ls_structured_output_format" not in kwargs:
+                    # LangChain removes the structured-output marker before this hook;
+                    # it was kept by the wrapper on _format_ls_structured_output.
+                    kwargs = {**kwargs, "ls_structured_output_format": marker}
                 return True, scope.route.result(self, messages, kwargs)
         return False, None
 
@@ -708,6 +917,17 @@ def _install() -> None:
             if action == "refuse":
                 raise _closed("an OpenAI SDK request")
             if action == "route" and scope is not None and scope.route is not None:
+                headers = kwargs.get("extra_headers") or {}
+                if str(headers.get("X-Stainless-Raw-Response", "")).lower() == "stream":
+                    # Refused before the scripted reply is used: the app may retry another way.
+                    what = "client.chat.completions.with_streaming_response"
+                    if what not in scope.refused:
+                        scope.refused.append(what)
+                    raise EndpointNotInterceptedError(
+                        f"refused {what}: the intercept doesn't serve streaming raw responses "
+                        "yet, so the request was not sent. Use .create(stream=True) or "
+                        ".with_raw_response instead."
+                    )
                 return True, _openai_response(scope.route, self, kwargs, parse=parse)
             return False, None
 
@@ -739,6 +959,50 @@ def _install() -> None:
         if callable(sdk_aparse):
             patched[(async_cls, "parse")] = oa_aparse
 
+    # Model APIs the intercept doesn't serve are refused, not let through (see
+    # EndpointNotInterceptedError).
+    for cls, attr, what in _not_intercepted_hooks():
+        if (cls, attr) not in patched:
+            patched[(cls, attr)] = _refusing(getattr(cls, attr), what)
+    for transport, sdk_name in _transport_hooks():
+        if (transport, "request") not in patched:
+            patched[(transport, "request")] = _refusing_transport(
+                getattr(transport, "request"), sdk_name
+            )
+
+    function_calling = importlib.import_module("langchain_core.utils.function_calling")
+    tool_format = getattr(function_calling, "_format_tool_to_openai_function", None)
+    if callable(tool_format):
+        # Every LangChain tool is converted through this to the schema a request binds:
+        # remembering what it returned ties a request's tool to the tool instance.
+        def format_tool(tool: Any) -> Any:
+            result = tool_format(tool)
+            if isinstance(result, dict):
+                _STATE.traced[id(result)] = result
+                params = result.get("parameters")
+                if isinstance(params, dict):
+                    _STATE.traced[id(params)] = params
+            return result
+
+        _STATE.module_originals.append(
+            (function_calling, "_format_tool_to_openai_function", tool_format)
+        )
+        function_calling._format_tool_to_openai_function = format_tool  # type: ignore[attr-defined]
+
+    if callable(format_original):
+        # with_structured_output marks its requests with ls_structured_output_format, which
+        # LangChain removes before the hook above sees the request: keep it for that
+        # request. Without this function (another langchain-core), nothing is marked, and
+        # the sweep never treats a forced function as an output schema.
+        def format_ls(fmt: Any) -> Any:
+            _STRUCTURED_FORMAT.set(fmt if isinstance(fmt, dict) else None)
+            return format_original(fmt)
+
+        _STATE.module_originals.append(
+            (chat_models, "_format_ls_structured_output", format_original)
+        )
+        chat_models._format_ls_structured_output = format_ls  # type: ignore[attr-defined]
+
     for (cls, attr), fn in patched.items():
         # (had it in its own __dict__, the raw entry to put back)
         _STATE.originals[(cls, attr)] = (attr in cls.__dict__, cls.__dict__.get(attr))
@@ -747,6 +1011,9 @@ def _install() -> None:
 
 
 def _uninstall() -> None:
+    for module, attr, original in reversed(_STATE.module_originals):
+        setattr(module, attr, original)
+    _STATE.module_originals = []
     for (cls, attr), (had, raw) in _STATE.originals.items():
         if had:
             setattr(cls, attr, raw)
@@ -757,6 +1024,8 @@ def _uninstall() -> None:
         undo()
     _STATE.undo_tools = []
     _STATE.covered = set()
+    _STATE.covered_tools = {}
+    _STATE.traced = {}
     cleanups, _STATE.cleanups = _STATE.cleanups, []
     for cleanup in cleanups:
         with contextlib.suppress(Exception):  # one failing cleanup mustn't skip the rest
@@ -785,6 +1054,107 @@ def current_scope() -> Any:
     return _SCOPE.get() or _STATE.active
 
 
+def schema_matches(obj: Any, fn: dict[str, Any]) -> bool:
+    """A request's bound function schema ``fn`` is exactly what ``obj`` (a tool or a
+    plain function) converts to: same description and arguments. A schema bound with
+    ``strict=True`` is compared with the strict conversion (OpenAI's strict mode adds
+    ``additionalProperties: false`` and makes every argument required)."""
+    try:
+        from langchain_core.utils.function_calling import convert_to_openai_function
+    except ImportError:  # pragma: no cover - needs the [langchain] extra
+        return False
+    params = fn.get("parameters", fn.get("input_schema"))
+    for strict in (True, None) if fn.get("strict") else (None,):
+        try:
+            ref = convert_to_openai_function(obj, strict=strict)
+        except Exception:  # noqa: BLE001 - what can't be converted can't match
+            continue
+        if ref.get("description") == fn.get("description") and ref.get("parameters") == params:
+            return True
+    return False
+
+
+def _function_specs(tools: Any) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """(name, function schema, the spec it came in) for each tool a request binds."""
+    out = []
+    for spec in tools if isinstance(tools, (list, tuple)) else []:
+        if not isinstance(spec, dict):
+            continue
+        inner = spec.get("function")
+        fn: dict[str, Any] = inner if isinstance(inner, dict) else spec
+        name = fn.get("name") or spec.get("name")
+        if isinstance(name, str):
+            out.append((name, fn, spec))
+    return out
+
+
+def stubbed_tool_names(tools: Any) -> set[str]:
+    """Names of the tools a request binds whose binding is traced to a stubbed tool
+    instance: the schema was converted from that instance while installed (identity), or
+    it equals what that instance converts to, name, description and arguments. A plain
+    function that only shares a stubbed tool's name is not one of them: its real code
+    would run if the model called it."""
+    out: set[str] = set()
+    for name, fn, spec in _function_specs(tools):
+        if name not in _STATE.covered_tools:
+            continue
+        params = fn.get("parameters", spec.get("input_schema"))
+        if id(fn) in _STATE.traced or id(params) in _STATE.traced:
+            out.add(name)
+        elif any(schema_matches(tool, fn) for tool in _STATE.covered_tools[name]):
+            out.add(name)
+    return out
+
+
+def registry_tool_names(tools: Any, registry: dict[str, Any]) -> set[str]:
+    """Names of the tools a request binds that are the registered functions themselves:
+    the bound schema is exactly what the registered function converts to. Another
+    function that only shares a registered name (in another agent, say) isn't one."""
+    return {
+        name
+        for name, fn, spec in _function_specs(tools)
+        if name in registry
+        and _plain_signature(registry[name])
+        and (
+            schema_matches(registry[name], fn)
+            or _arguments_fit(registry[name], fn.get("parameters", spec.get("input_schema")))
+        )
+    }
+
+
+def _plain_signature(obj: Any) -> bool:
+    """Every parameter of ``obj`` can be named in a schema: none is positional-only,
+    ``*args`` or ``**kwargs``. Those can't be matched to a schema's argument names, so
+    such a registered function vouches for no binding (on either matching path)."""
+    try:
+        sig = inspect.signature(obj)
+    except (TypeError, ValueError):
+        return False
+    return all(p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in sig.parameters.values())
+
+
+def _arguments_fit(obj: Any, params: Any) -> bool:
+    """The bound schema names exactly the registered function's parameters: an app writing
+    its own schema for that function passes, while a different function that shares the
+    name with other arguments (fewer, more, or a catch-all ``**kwargs``) doesn't."""
+    if not isinstance(params, dict):
+        return False
+    props = params.get("properties")
+    if not isinstance(props, dict):
+        return False
+    try:
+        sig = inspect.signature(obj)
+    except (TypeError, ValueError):
+        return False
+    kinds = {p.kind for p in sig.parameters.values()}
+    if inspect.Parameter.VAR_KEYWORD in kinds or inspect.Parameter.VAR_POSITIONAL in kinds:
+        return False  # a catch-all fits any arguments, so it vouches for nothing
+    named = {
+        n for n, p in sig.parameters.items() if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    }
+    return set(props) == named
+
+
 def covered_tool_names() -> set[str]:
     """Names of the LangChain tool instances instrumented so far (while installed)."""
     return set(_STATE.covered)
@@ -808,7 +1178,9 @@ def intercept(
         import langchain_core  # noqa: F401
     except ImportError as exc:  # pragma: no cover - needs the [langchain] extra
         raise ProbeError(
-            "intercept() needs langchain-core: pip install 'agentprobe-toolkit[langchain]'"
+            "intercept() and sweep() need langchain-core, even for an app that only calls "
+            "the OpenAI SDK (the interception is built on it): pip install "
+            "'agentprobe-toolkit[langchain]'"
         ) from exc
 
     route = _Route(model) if model is not None else None

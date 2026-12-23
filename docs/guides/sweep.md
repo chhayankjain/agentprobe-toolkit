@@ -119,7 +119,9 @@ of these gaps, and when no tool was found. Waive a gap explicitly when it's expe
 sweep(chat, "Reply to this email").assert_ok(waive=["Done"])  # Done ends the turn by design
 ```
 
-`waive` takes tool names, scenario names or scenario kinds; `allow_no_tools=True` accepts an agent
+`waive` takes tool names, scenario names or scenario kinds, or `"refused:<endpoint>"` for a
+scenario whose only gap is a refused request to that endpoint (see [Limits](#limits));
+`allow_no_tools=True` accepts an agent
 without tools. `waive` never hides a failure: an exception where the sweep made nothing fail and
 before the stub ran (a normal call, a fault scenario, or two tool calls at once, that crash
 before the tool is called) is a failure with the cause `crash`, not a gap. In a
@@ -415,6 +417,19 @@ hard isolation, run the sweep in its own process.
 
 - LangChain and LangGraph models and tools, and the OpenAI SDK's chat completions. The Anthropic
   SDK, LiteLLM, the OpenAI Responses API, embeddings and non-chat LLMs aren't intercepted.
+  While the sweep runs, a request to the Responses API, the OpenAI completions API or the
+  Anthropic SDK is refused, never sent to the provider, and the sweep's error names the API.
+  A model-reply request through those two SDKs that the sweep didn't serve, such as one through a
+  client method captured before the sweep started, is refused too; embeddings, moderation and token
+  counting pass through. *Since 1.10.1.* A scenario in which the agent asked a refused API is
+  *not tested*; if a side call (a title, say) is the only reason, waive just that endpoint with
+  the key the report prints, `assert_ok(waive=["refused:POST /responses"])`. Each endpoint has
+  one key, whether the call was direct or through a captured method; the method form
+  (`"refused:client.responses.create()"`) works too, and IDs in a path are placeholders
+  (`"refused:POST /threads/{thread_id}/runs"`). Batch
+  jobs (OpenAI's `/batches`, Anthropic's `/messages/batches`) aren't blocked: they reach the
+  provider and start real, billed work. Other clients aren't covered: LiteLLM's own HTTP calls,
+  Google's SDK, Bedrock and websocket APIs still reach the network, so keep it blocked in tests.
 - Infrastructure your app needs at runtime (a database checkpointer, a memory service) still
   needs a test stand-in; see [Use AgentProbe with an existing app](existing-app.md).
 - Model-provider errors (a 429 from the model) aren't swept: interception skips the provider

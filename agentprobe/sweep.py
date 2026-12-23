@@ -203,6 +203,10 @@ class ScenarioResult:
     #: unredacted: never printed in the report or repr, but ``dataclasses.asdict()`` on a
     #: result or report includes it, so don't log or upload that.
     answer: Any = field(default=None, repr=False)
+    #: When the scenario is not tested only because the agent also asked an API the sweep
+    #: refuses: those requests' waive keys ("refused:POST /responses"), so
+    #: ``waive=`` can accept that one endpoint without waiving the scenario.
+    refused: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Details, errors and follow-up notes repeat app text (exception messages, the
@@ -241,12 +245,25 @@ class SweepReport:
         return bool(self.tools) and not self.gaps
 
     def unwaived_gaps(self, waive: Sequence[str] = ()) -> list[ScenarioResult]:
-        """Gaps not covered by *waive* (tool names, scenario names or kinds)."""
-        waived = set(waive)
+        """Gaps not covered by *waive*: tool names, scenario names or kinds, or
+        "refused:<endpoint>" for a gap that is only a refused request to that endpoint."""
+        bad = sorted(w for w in waive if w.startswith("refused:") and not w[8:].strip())
+        if bad:
+            raise ProbeError(
+                f"waive={bad!r} names no endpoint: use the key the report prints, e.g. "
+                '"refused:POST /responses"'
+            )
+        # A refusal key in either form ("refused:client.responses.create()" or the
+        # endpoint) names the endpoint, so both waive the same refusals.
+        waived = {_refusal_key(w[8:]) if w.startswith("refused:") else w for w in waive}
         return [
             r
             for r in self.gaps
-            if not ({r.name, r.kind} & waived or (r.tool is not None and r.tool in waived))
+            if not (
+                {r.name, r.kind} & waived
+                or (r.tool is not None and r.tool in waived)
+                or (r.refused and all(k in waived for k in r.refused))
+            )
         ]
 
     def causes(self) -> dict[str, list[ScenarioResult]]:
@@ -286,7 +303,8 @@ class SweepReport:
             lines.append(f"Not tested ({len(self.gaps)}):")
             for r in self.gaps:
                 lines.append(f"  - {r.name}: {r.detail}")
-            names = sorted({r.tool or r.name for r in self.gaps})
+            names = sorted({r.tool or r.name for r in self.gaps if not r.refused})
+            names += sorted({k for r in self.gaps for k in r.refused} - set(names))
             lines.append(
                 "  assert_ok() fails until these run, or until you waive them: "
                 f"report.assert_ok(waive={names!r})"
@@ -372,6 +390,44 @@ def _and(items: Sequence[str]) -> str:
     if len(items) <= 1:
         return "".join(items)
     return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+#: The endpoint each refused SDK method posts to, so a direct call and the same call
+#: through a captured method (refused at the transport) share one waive key.
+_METHOD_ENDPOINTS = (
+    ("client.chat.completions", "/chat/completions"),
+    ("client.responses", "/responses"),
+    ("client.completions", "/completions"),
+    ("client.beta.messages", "/messages"),
+    ("client.messages", "/messages"),
+)
+
+
+def _endpoint(text: str) -> str:
+    """The endpoint a refusal label or waive key names, one form per endpoint: "POST" and
+    the path without a version prefix, with IDs as placeholders ("the OpenAI Responses API
+    (client.responses.create())" and "the OpenAI API (POST /v1/responses)" are both
+    "POST /responses"; a run on any thread is "POST /threads/{thread_id}/runs")."""
+    # A label's "(...)": "the OpenAI API (POST /responses)", not a bare "...create()".
+    m = re.search(r"\s\(([^()]*(?:\(\))?)\)$", text.strip())
+    inner = (m.group(1) if m else text).strip()
+    if inner.startswith("client."):
+        for prefix, path in _METHOD_ENDPOINTS:
+            if inner == prefix or inner.startswith(prefix + "."):
+                return f"POST {path}"
+        return inner
+    post = re.fullmatch(r"(?i)post\s+(\S+)", inner)
+    if post is None:
+        return inner
+    path = re.sub(r"^/v\d+[a-z0-9]*(?=/)", "", post.group(1).split("?", 1)[0].rstrip("/"))
+    path = re.sub(r"^/threads/(?!runs$)[^/]+", "/threads/{thread_id}", path)
+    path = re.sub(r"/runs/[^/]+/submit_tool_outputs$", "/runs/{run_id}/submit_tool_outputs", path)
+    return f"POST {path}"
+
+
+def _refusal_key(what: str) -> str:
+    """The waive key for a refused request: "refused:" and its endpoint (see _endpoint)."""
+    return f"refused:{_endpoint(what)}"
 
 
 def _summary(cause: str, results: list[ScenarioResult], report: SweepReport) -> str:
@@ -565,6 +621,21 @@ def _forced(kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> str |
     return name if isinstance(name, str) and name in schemas else None
 
 
+def _marked_schemas(kwargs: dict[str, Any]) -> set[str]:
+    """Function names the request itself marks as its structured-output schema
+    (LangChain's with_structured_output): positive evidence no tool code is behind them."""
+    fmt = kwargs.get("ls_structured_output_format")
+    schema = fmt.get("schema") if isinstance(fmt, dict) else None
+    if isinstance(schema, type):  # a Pydantic model or TypedDict class
+        return {schema.__name__}
+    if not isinstance(schema, dict):
+        return set()
+    inner = schema.get("function")
+    fn = inner if isinstance(inner, dict) else schema
+    names = {fn.get("name"), fn.get("title")}
+    return {n for n in names if isinstance(n, str)}
+
+
 def _structured(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     """(name, JSON schema) when the request asks for JSON structured output."""
     fmt = kwargs.get("ls_structured_output_format")  # set by LangChain's with_structured_output
@@ -631,6 +702,16 @@ class _Policy:
         self.schemas: dict[str, dict[str, Any]] = {}  # the agent's tools
         self.structured: set[str] = set()  # structured-output schemas, not tools
         self.models: set[str] = set()  # class names of the chat models that were called
+        #: Tools a request bound under a stubbed tool's name without a traced binding: no
+        #: call to them was scripted.
+        self.untraced: set[str] = set()
+        #: Name -> the original function a tools_from registry holds (set by the runner), to
+        #: check that a request binds that function and not another with its name.
+        self.registry: dict[str, Any] = {}
+        #: A request forced a tool call (tool_choice="any"/"required") when the scenario was
+        #: done and no finishing tool was bound: the sweep answered in text, which a real
+        #: provider wouldn't.
+        self.forced_without_finish = False
         self.saw_tool_result = False  # a tool result reached the model at some point
         #: Replies that carried the scenario's own behavior (the looping tool call, the
         #: empty reply). A router's or summarizer's request doesn't count.
@@ -689,10 +770,29 @@ class _Policy:
     def _args(self, name: str, schema: dict[str, Any]) -> dict[str, Any]:
         return {**example_args(schema), **self.overrides.get(name, {})}
 
+    def _safe(self, name: str, kwargs: dict[str, Any]) -> bool:
+        """The sweep may script a call to *name*: the request's binding of it is traced to
+        a stubbed LangChain tool (not just a matching name), a tools_from registry stubs
+        it, or the request marks it as its structured-output schema. Never a tool whose
+        real code could run."""
+        from agentprobe._intercept import registry_tool_names, stubbed_tool_names
+
+        tools = kwargs.get("tools")
+        return (
+            name in stubbed_tool_names(tools)
+            or name in registry_tool_names(tools, self.registry)
+            or name in _marked_schemas(kwargs)
+        )
+
     def _finish(self, kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> Any:
         """Reply, or, when the request forces a tool call, call a done-style tool."""
         if kwargs.get("tool_choice") in ("any", "required"):
-            done = next((n for n in schemas if _FINISH.search(n)), None)
+            done = next((n for n in schemas if _FINISH.search(n) and self._safe(n, kwargs)), None)
+            if done is None:
+                # A forced tool call must call something, but the sweep can't tell an
+                # output schema from a tool it doesn't stub: it never calls a tool whose
+                # real code could run. It answers in text and says so.
+                self.forced_without_finish = True
             if done is not None:
                 return _ai(calls=[(done, self._args(done, schemas[done]))])
         return _ai(REPLY)
@@ -763,6 +863,11 @@ class _Policy:
         self._record_deliveries(messages)
         schemas = _schemas(kwargs)
         forced = _forced(kwargs, schemas)
+        if forced is not None and not self._safe(forced, kwargs):
+            # A forced function nothing stubs and the request doesn't mark as its output
+            # schema: its real code could run, so it's never called.
+            self.forced_without_finish = True
+            return self._issue(_ai(REPLY))
         if forced is not None:  # structured output (one forced function): satisfy it
             self.structured.add(forced)
             return _ai(calls=[(forced, self._args(forced, schemas[forced]))])
@@ -802,6 +907,17 @@ class _Policy:
         answered = any(getattr(m, "type", "") == "tool" for m in after)
         self.saw_tool_result = self.saw_tool_result or answered
 
+        untraced = [
+            n
+            for n, _ in self.calls
+            if n in schemas and n != MISSING_TOOL and not self._safe(n, kwargs)
+        ]
+        if untraced:
+            # The request binds a tool of that name, but the binding isn't traced to a
+            # stub (an app function that only shares a stubbed tool's name): calling it
+            # could run real code, so the scenario's calls aren't scripted here.
+            self.untraced.update(untraced)
+            return self._issue(self._finish(kwargs, schemas))
         if self.kind == "stuck":
             self.scripted += 1
             return self._issue(_ai(calls=self.calls), requested=True)
@@ -827,6 +943,8 @@ class _Run:
     #: Positional parameter names per stubbed plain-function tool, from its signature, so
     #: get_weather("Austin") and get_weather(city="Austin") are the same operation.
     params: dict[str, list[str]] = field(default_factory=dict)
+    #: Model APIs the run called that the sweep doesn't intercept; refused, never sent.
+    refused: list[str] = field(default_factory=list)
 
 
 def _session_param(agent: Callable[..., Any], session: str | None) -> str | None:
@@ -981,6 +1099,18 @@ def _resolve(spec: str) -> tuple[Any, str]:
     return importlib.import_module(module_name), attr
 
 
+def _registry_items(obj: Any) -> list[tuple[str, Any]]:
+    """(name, function) for each entry of a tools_from registry."""
+    if isinstance(obj, dict):
+        return [(str(k), v) for k, v in obj.items()]
+    items = obj if isinstance(obj, (list, tuple)) else [obj]
+    return [
+        (str(getattr(t, "name", None) or getattr(t, "__name__", "")), t)
+        for t in items
+        if getattr(t, "name", None) or getattr(t, "__name__", "")
+    ]
+
+
 def _registry_names(obj: Any) -> set[str]:
     if isinstance(obj, dict):
         return {str(k) for k in obj}
@@ -1025,9 +1155,15 @@ class _Runner:
                         stubbed = _stub_registry(p, original, params, scope)
                         _install(module, attr, original, stubbed)
                         installed.append((module, attr))
+                    policy.registry = {
+                        name: fn
+                        for module, attr in self.tools_from
+                        for name, fn in _registry_items(_original(module, attr))
+                    }
                     run = self._turns(p, policy, extra, rules)
                     run.covered = covered_tool_names() | self.registry
                     run.params = params
+                    run.refused = list(scope.refused) if scope is not None else []
                     return run
                 finally:
                     # Only what was installed, restored when the block's work has ended:
@@ -1128,6 +1264,28 @@ def _result(
         status = "fail"
         detail = f"{detail}; the user got no visible reply"
         found.append("empty_answer")
+    if run.policy.untraced:
+        gap = (
+            f"{_and(sorted(run.policy.untraced))} was bound without a link to a stubbed tool "
+            "(an app function that shares a stubbed tool's name?), so the sweep didn't script "
+            "a call to it: its real code could have run"
+        )
+        if status in ("pass", "warn"):
+            status = "untested"
+        detail = f"{detail}; {gap}"
+    refused: list[str] = []
+    if run.refused:
+        # The agent asked an API the sweep refuses (never sends) during this scenario: the
+        # path that reply would have taken wasn't exercised, so a pass isn't evidence.
+        gap = (
+            f"the agent also asked {_and(run.refused)} for a reply, which the sweep refused "
+            "(not sent), so what it does with that reply wasn't tested"
+        )
+        if status in ("pass", "warn"):
+            status = "untested"
+            # Not tested only because of the refusal: waivable for just that endpoint.
+            refused = list(dict.fromkeys(_refusal_key(what) for what in run.refused))
+        detail = f"{detail}; {gap}"
     note = _followup_note(run)
     if note is not None:
         status = "fail"
@@ -1146,6 +1304,7 @@ def _result(
         followup=note,
         causes=found,
         answer=getattr(run.first, "answer", None),
+        refused=refused if status == "untested" else [],
     )
 
 
@@ -1399,10 +1558,33 @@ def sweep(
         report.notes.append("the sweep stopped: the agent didn't finish its first, fault-free run.")
         return report
     if discovery.policy.requests == 0:
+        result = _REDACTOR.text(_exc(discovery.first) or repr(discovery.first._shown_answer()))
+        if discovery.refused:
+            raise ProbeError(
+                f"the agent asked {_and(discovery.refused)} for a reply, which the sweep "
+                "doesn't intercept, so there was nothing to script. Those requests were "
+                "refused, not sent to the real provider. The sweep intercepts LangChain chat "
+                "models and OpenAI chat completions (client.chat.completions.create). "
+                f"(result: {result})"
+            )
         raise ProbeError(
-            "the agent never called a chat model the sweep intercepts (LangChain, or the "
-            "OpenAI SDK), so there was nothing to script. Check that the agent ran (result: "
-            f"{_REDACTOR.text(_exc(discovery.first) or repr(discovery.first._shown_answer()))})"
+            "the agent never called a chat model the sweep intercepts (a LangChain chat "
+            "model, or OpenAI chat completions: client.chat.completions.create), so there "
+            f"was nothing to script. Check that the agent ran (result: {result})"
+        )
+    if discovery.policy.forced_without_finish:
+        report.notes.append(
+            'the agent forces a tool call (tool_choice="any" or "required") and binds no '
+            "finishing tool the sweep can call safely: it answered those requests in text, "
+            "which a real model wouldn't, so the agent's normal way of ending a turn (an "
+            "output schema, say) wasn't exercised. The sweep never calls a tool it doesn't "
+            "stub, since its real code could run."
+        )
+    if discovery.refused:
+        report.notes.append(
+            f"the agent also asked {_and(discovery.refused)} for replies, which the sweep "
+            "doesn't intercept: those requests were refused, not sent, so what the agent "
+            "does with their replies wasn't tested."
         )
     schemas = discovery.policy.schemas
 
