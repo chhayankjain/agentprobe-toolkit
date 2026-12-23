@@ -38,6 +38,10 @@ a LangGraph bot with a real `ChatOpenAI` model and real tools.
   registry with `tools_from`.
 - **Finds your tools** from the schemas bound to the model, and generates valid arguments from
   them. A tool that no stub covers is **never run**: its scenarios are reported as not tested.
+  The per-tool scenarios run for the first five tools the agent offers: raise `max_tools=` to
+  test more, or name the ones you want in `tools=`. The report names any tool left out
+  ("Tools: … (not tested: …)"). *Since 1.10.1 the report names them; before, they were left
+  out silently.*
 
 Then it runs each scenario in a fresh probe:
 
@@ -208,7 +212,8 @@ In both, the sweep returns your message in place of the tool:
 
 "Reaches the model" means the next model request carries the result under the tool-call ID the
 model used. A message the agent swallows, answers itself, or files under another call's ID fails
-with *A tool result doesn't reach the model*. An agent that raises on the message fails with *A
+with *A tool result doesn't reach the model*: an agent that tells the user "the search failed"
+without the model seeing the message hasn't let the model react to it. An agent that raises on the message fails with *A
 tool's error message ends the request*. An agent that doesn't run the model's retry has *not
 tested* the retry. Any model request counts, with tools bound or not: a summarizer or a
 structured-output call that reads the result received it. An agent with its own step limit that
@@ -314,6 +319,12 @@ while True:
 The OpenAI SDK's `client.chat.completions.create()` and `parse()` are intercepted too, on every
 client (sync and async, including Azure and OpenAI-compatible base URLs): the sweep returns real
 `ChatCompletion` objects (chunks with `stream=True`), so your parsing code runs unchanged.
+
+Install the `[langchain]` extra even when your app doesn't use LangChain
+(`pip install "agentprobe-toolkit[langchain]"`): the sweep's interception is built on
+langchain-core. If your app pins older LangChain or LangGraph versions than the extra's floors, install
+`agentprobe-toolkit` alone next to the app's own `langchain-core`: that is all the sweep needs. Only chat completions are served this way; a request to the Responses API
+(`client.responses`) is refused, never sent (see [Limits](#limits)).
 
 Tools are the difference. An SDK agent runs plain functions itself, which the sweep can't stub on
 its own, so by default it **skips every scenario that would run a tool** and says so in the

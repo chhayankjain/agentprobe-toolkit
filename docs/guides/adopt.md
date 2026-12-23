@@ -104,11 +104,11 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
    Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
 
 2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
-   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls
+   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls (the sweep's limit; raise loop_cap= if the agent has a higher one)
    Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
 
 3. The user gets an empty reply (1 scenario)
-   e.g. model returns an empty reply: handled; the user got no visible reply
+   e.g. model returns an empty reply: the request ended without an error, but the user got no visible reply
    Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 ```
 

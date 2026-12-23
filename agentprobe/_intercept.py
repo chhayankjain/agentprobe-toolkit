@@ -400,7 +400,13 @@ def _chunk(message: Any) -> Any:
         tool_call_chunk(name=c["name"], args=json.dumps(c["args"]), id=c["id"], index=i)
         for i, c in enumerate(getattr(message, "tool_calls", None) or [])
     ]
-    return AIMessageChunk(content=message.content, tool_call_chunks=chunks)
+    # The stream's last (here, only) chunk carries the finish reason, as from a real
+    # provider: an app that refuses a stream without one would fail every turn.
+    metadata = dict(getattr(message, "response_metadata", None) or {})
+    metadata.setdefault("finish_reason", "tool_calls" if chunks else "stop")
+    return AIMessageChunk(
+        content=message.content, tool_call_chunks=chunks, response_metadata=metadata
+    )
 
 
 def _streams(model: Any, run_manager: Any, *, async_api: bool, kwargs: dict[str, Any]) -> bool:
@@ -601,6 +607,46 @@ def _chunks(payload: dict[str, Any]) -> list[Any]:
     return [types.ChatCompletionChunk.model_validate(c) for c in (first, last)]
 
 
+class _RawResponse:
+    """Enough of the SDK's ``LegacyAPIResponse`` for ``with_raw_response`` callers."""
+
+    status_code = 200
+    request_id = None
+    retries_taken = 0
+
+    def __init__(self, parsed: Any) -> None:
+        import httpx
+
+        self._parsed = parsed
+        # What a real response carries, with rate limits nowhere near reached, so an app
+        # that reads them (to pace itself) gets numbers, not None.
+        self.headers = httpx.Headers(
+            {
+                "content-type": "application/json",
+                "x-request-id": f"req_agentprobe_{uuid.uuid4().hex[:12]}",
+                "x-ratelimit-limit-requests": "10000",
+                "x-ratelimit-remaining-requests": "9999",
+                "x-ratelimit-reset-requests": "6ms",
+                "x-ratelimit-limit-tokens": "10000000",
+                "x-ratelimit-remaining-tokens": "9999000",
+                "x-ratelimit-reset-tokens": "6ms",
+            }
+        )
+
+    def parse(self, *args: Any, **kwargs: Any) -> Any:
+        return self._parsed
+
+
+def _raw_if_asked(kwargs: dict[str, Any], result: Any) -> Any:
+    """``result``, or the SDK's raw response around it for a
+    ``client.chat.completions.with_raw_response.create(...)`` call, which the app reads
+    with ``.parse()``."""
+    headers = kwargs.get("extra_headers") or {}
+    if str(headers.get("X-Stainless-Raw-Response", "")).lower() == "true":
+        return _RawResponse(result)
+    return result
+
+
 class _Stream:
     """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers."""
 
@@ -633,7 +679,9 @@ class _Stream:
 def _openai_response(route: _Route, owner: Any, kwargs: dict[str, Any], *, parse: bool) -> Any:
     types = importlib.import_module("openai.types.chat")
     request = {
-        k: kwargs[k] for k in ("tools", "tool_choice", "response_format") if _given(kwargs.get(k))
+        k: kwargs[k]
+        for k in ("tools", "tool_choice", "response_format", "parallel_tool_calls")
+        if _given(kwargs.get(k))
     }
     result = route.result(owner, _lc_messages(kwargs.get("messages")), request)
     message = result.generations[0].message
@@ -933,22 +981,22 @@ def _install() -> None:
 
         def oa_create(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, False)
-            return result if handled else sdk_create(self, *args, **kwargs)
+            return _raw_if_asked(kwargs, result) if handled else sdk_create(self, *args, **kwargs)
 
         async def oa_acreate(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, False)
             if handled:
-                return result
+                return _raw_if_asked(kwargs, result)
             return await sdk_acreate(self, *args, **kwargs)
 
         def oa_parse(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, True)
-            return result if handled else sdk_parse(self, *args, **kwargs)
+            return _raw_if_asked(kwargs, result) if handled else sdk_parse(self, *args, **kwargs)
 
         async def oa_aparse(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, True)
             if handled:
-                return result
+                return _raw_if_asked(kwargs, result)
             return await sdk_aparse(self, *args, **kwargs)
 
         patched.update({(sync_cls, "create"): oa_create, (async_cls, "create"): oa_acreate})
