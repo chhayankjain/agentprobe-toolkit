@@ -40,7 +40,9 @@ failure sweep.
 
 ## What it installs
 
-The core package has **no required dependencies**. The sweep uses the `[langchain]` extra, which
+The core package has **no required dependencies**. For an app that calls the OpenAI SDK
+directly, that's all the sweep needs: install `agentprobe-toolkit` with no extras *(since 1.11)*.
+For a LangChain or LangGraph app, the sweep uses the `[langchain]` extra, which
 needs langchain-core 1.4.6, langchain 1.3.9 and langgraph 1.2.4 or later (see
 [Framework versions](../reference/compatibility.md#framework-versions)). A project that's already
 on those gets **one new package**: adding `agentprobe-toolkit[langchain]` to one open-source app's

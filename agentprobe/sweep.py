@@ -828,12 +828,14 @@ def _variant(params: dict[str, Any], args: dict[str, Any]) -> dict[str, Any] | N
 def _ai(
     content: str = "", calls: Sequence[tuple[str, dict[str, Any]]] = (), parsed: Any = None
 ) -> Any:
-    from langchain_core.messages import AIMessage
+    """A scripted reply, as a framework-neutral message: LangChain apps get it as an
+    ``AIMessage``, OpenAI SDK apps as a ``ChatCompletion`` (see agentprobe._messages)."""
+    from agentprobe._messages import ai
 
     tool_calls, raw = [], []
     for name, args in calls:
         cid = f"call_{uuid.uuid4().hex[:16]}"
-        tool_calls.append({"name": name, "args": args, "id": cid, "type": "tool_call"})
+        tool_calls.append({"name": name, "args": args, "id": cid})
         raw.append(
             {
                 "id": cid,
@@ -844,14 +846,9 @@ def _ai(
     extra: dict[str, Any] = {"tool_calls": raw} if raw else {}
     if parsed is not None:
         extra["parsed"] = parsed  # what OpenAI's structured-output parser reads
-    return AIMessage(
-        content=content,
-        tool_calls=tool_calls,
-        additional_kwargs=extra,
-        # As a real provider reports it: apps check it to tell a finished reply from one
-        # cut off at the token limit.
-        response_metadata={"finish_reason": "tool_calls" if tool_calls else "stop"},
-    )
+    # finish_reason as a real provider reports it: apps check it to tell a finished reply
+    # from one cut off at the token limit.
+    return ai(content, tool_calls, extra=extra)
 
 
 def _forced(kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> str | None:

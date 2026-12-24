@@ -84,7 +84,7 @@ Works with LangChain and LangGraph agents and apps that call the OpenAI Python S
 pip install "agentprobe-toolkit[langchain]>=1.10.1" pytest
 ```
 
-The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+. The sweep needs the `[langchain]` extra; the fault-test API below (`agentprobe.testing`) has no required dependencies.
+The package installs as `agentprobe-toolkit` and imports as `agentprobe`. Requires Python 3.11+. The sweep needs the `[langchain]` extra for LangChain and LangGraph apps, and no extra for apps that call the OpenAI SDK directly; the fault-test API below (`agentprobe.testing`) has no required dependencies.
 
 | Extra | Adds |
 |---|---|

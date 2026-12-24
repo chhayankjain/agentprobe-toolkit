@@ -45,6 +45,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import functools
 import gc
 import importlib
 import importlib.metadata
@@ -59,6 +60,14 @@ import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
+from agentprobe._messages import (
+    Message,
+    from_openai,
+    from_served,
+    normalize,
+    to_langchain,
+    tool_names,
+)
 from agentprobe.errors import ProbeError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -371,9 +380,13 @@ class _Route:
         from agentprobe.scripted_model import ScriptedModel
 
         self._chat: Any = None
+        self._script: ScriptedModel | None = None
         self._respond: Callable[..., Any] | None = None
         if isinstance(model, ScriptedModel):
-            self._chat = model.langchain()
+            if _langchain() is not None:
+                self._chat = model.langchain()
+            else:  # no LangChain installed: the script serves through its own core
+                self._script = model
         elif callable(getattr(model, "respond", None)):
             self._respond = model.respond
         else:
@@ -383,13 +396,49 @@ class _Route:
             )
 
     def result(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
-        from langchain_core.outputs import ChatGeneration, ChatResult
-
+        """The reply message: a LangChain ``AIMessage`` or a :class:`Message`, which
+        each front end turns into its own response."""
         if self._chat is not None:
-            return self._chat._serve(list(messages), kwargs)
+            return self._chat._serve(list(messages), kwargs).generations[0].message
+        if self._script is not None:
+            return _serve_script(self._script, list(messages), kwargs)
         assert self._respond is not None
-        message = self._respond(owner, list(messages), kwargs)
-        return ChatResult(generations=[ChatGeneration(message=message)])
+        return self._respond(owner, list(messages), kwargs)
+
+
+def _serve_script(script: Any, messages: list[Any], kwargs: dict[str, Any]) -> Message:
+    """A scripted model's reply without LangChain: the same core its LangChain model and
+    its server use."""
+    normalized = [normalize(m) for m in messages]
+    tools = tool_names(kwargs.get("tools"))
+    if not normalized:
+        raise script._reject_unsupported([], tools, "langchain", "the request has no messages")
+    _, served = script._begin(normalized, tools, "langchain")
+    try:
+        if served.exception is not None:
+            raise served.exception
+        return from_served(served)
+    finally:
+        script._end()
+
+
+def _chat_result(message: Any) -> Any:
+    """A reply message as the ChatResult LangChain's chat-model hooks return."""
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    return ChatResult(generations=[ChatGeneration(message=to_langchain(message))])
+
+
+@functools.cache
+def _langchain() -> Any:
+    """``langchain_core``, or None when it isn't installed: then there are no LangChain
+    models or tools to intercept, and only the SDK hooks are installed. Looked up once per
+    process: without LangChain, retrying the import on every request costs a failed
+    import each time."""
+    try:
+        return importlib.import_module("langchain_core")
+    except ImportError:
+        return None
 
 
 def _chunk(message: Any) -> Any:
@@ -420,11 +469,11 @@ def _streams(model: Any, run_manager: Any, *, async_api: bool, kwargs: dict[str,
         return False
 
 
-def _token(result: Any) -> tuple[str, Any]:
+def _token(message: Any) -> tuple[str, Any]:
     """The scripted response as one streamed token: its text and chunk."""
     from langchain_core.outputs import ChatGenerationChunk
 
-    chunk = _chunk(result.generations[0].message)
+    chunk = _chunk(message)
     text = chunk.content if isinstance(chunk.content, str) else ""
     return text, ChatGenerationChunk(message=chunk)
 
@@ -509,41 +558,6 @@ def _text(content: Any) -> str:
             for part in content
         )
     return str(content)
-
-
-def _lc_messages(raw: Any) -> list[Any]:
-    """OpenAI chat messages (dicts or SDK objects) as LangChain messages."""
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
-    out: list[Any] = []
-    for m in raw or []:
-        d = m if isinstance(m, dict) else (m.model_dump() if hasattr(m, "model_dump") else dict(m))
-        role = d.get("role")
-        text = _text(d.get("content"))
-        if role in ("system", "developer"):
-            out.append(SystemMessage(text))
-        elif role == "user":
-            out.append(HumanMessage(text))
-        elif role == "assistant":
-            calls = []
-            for tc in d.get("tool_calls") or []:
-                fn = tc.get("function") or {}
-                try:
-                    args = json.loads(fn.get("arguments") or "{}")
-                except ValueError:
-                    args = {}
-                calls.append(
-                    {
-                        "name": fn.get("name") or "",
-                        "args": args if isinstance(args, dict) else {},
-                        "id": tc.get("id") or "",
-                        "type": "tool_call",
-                    }
-                )
-            out.append(AIMessage(content=text, tool_calls=calls))
-        elif role in ("tool", "function"):
-            out.append(ToolMessage(text, tool_call_id=d.get("tool_call_id") or d.get("name") or ""))
-    return out
 
 
 def _payload(message: Any, model: Any) -> dict[str, Any]:
@@ -676,15 +690,19 @@ class _Stream:
         return None
 
 
-def _openai_response(route: _Route, owner: Any, kwargs: dict[str, Any], *, parse: bool) -> Any:
-    types = importlib.import_module("openai.types.chat")
+def _openai_request(kwargs: dict[str, Any]) -> tuple[list[Message], dict[str, Any]]:
+    """An OpenAI SDK request's messages, and the options the route reads."""
     request = {
         k: kwargs[k]
         for k in ("tools", "tool_choice", "response_format", "parallel_tool_calls")
         if _given(kwargs.get(k))
     }
-    result = route.result(owner, _lc_messages(kwargs.get("messages")), request)
-    message = result.generations[0].message
+    return from_openai(kwargs.get("messages")), request
+
+
+def _openai_response(message: Any, kwargs: dict[str, Any], *, parse: bool) -> Any:
+    """The SDK's response object for the reply *message*."""
+    types = importlib.import_module("openai.types.chat")
     payload = _payload(message, kwargs.get("model"))
     if _given(kwargs.get("stream")) and kwargs.get("stream"):
         return _Stream(_chunks(payload))
@@ -774,124 +792,9 @@ def _scan_tools() -> None:
 def _install() -> None:
     if _STATE.originals:
         return
-    from langchain_core.language_models.chat_models import BaseChatModel
-    from langchain_core.tools import BaseTool
-
-    from agentprobe._scripted_langchain import ScriptedChatModel
-    from agentprobe.probe import _TOOL_CALL_ID
-
-    # Check every hook before patching any: a half-installed intercept would let some
-    # model requests or tool calls through.
-    error = _missing_hooks(
-        "langchain-core",
-        [
-            (
-                BaseChatModel,
-                ("_generate_with_cache", "_agenerate_with_cache", "stream", "astream"),
-            ),
-            (BaseTool, ("run", "arun")),
-        ],
-    )
-    if error is not None:
-        raise error
     sdk = _openai_classes()
-    chat_models = importlib.import_module("langchain_core.language_models.chat_models")
-    format_original = getattr(chat_models, "_format_ls_structured_output", None)
-
-    # What each wrapper delegates to, captured now, in the wrappers' closures: cleanup can
-    # run in the middle of a call (the call that finds the last piece of work finished),
-    # and that call must still reach the original.
-    generate = BaseChatModel._generate_with_cache
-    agenerate = BaseChatModel._agenerate_with_cache
-    stream_original = BaseChatModel.stream
-    astream_original = BaseChatModel.astream
-    tool_run = BaseTool.run
-    tool_arun = BaseTool.arun
-    tool_init_original = BaseTool.__init__
     thread_start_original = threading.Thread.start
     pool_submit = concurrent.futures.ThreadPoolExecutor.submit
-
-    def model_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
-        """(True, result) when the scripted model or policy answers; else (False, None)."""
-        # The marker belongs to this request only, whichever way it's answered (a scripted
-        # model, a cached reply, a refusal): taken now, so it can't reach the next one.
-        marker = _STRUCTURED_FORMAT.get()
-        _STRUCTURED_FORMAT.set(None)
-        action, scope = _decide()
-        if action == "refuse":
-            raise _closed("a chat model request")
-        if action == "route" and scope is not None and scope.route is not None:
-            if not isinstance(self, ScriptedChatModel):
-                if marker is not None and "ls_structured_output_format" not in kwargs:
-                    # LangChain removes the structured-output marker before this hook;
-                    # it was kept by the wrapper on _format_ls_structured_output.
-                    kwargs = {**kwargs, "ls_structured_output_format": marker}
-                return True, scope.route.result(self, messages, kwargs)
-        return False, None
-
-    def _generate_with_cache(
-        self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
-    ) -> Any:
-        handled, result = model_call(self, messages, kwargs)
-        if handled:
-            if _streams(self, run_manager, async_api=False, kwargs=kwargs):
-                text, chunk = _token(result)
-                run_manager.on_llm_new_token(text, chunk=chunk)
-            return result
-        return generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
-
-    async def _agenerate_with_cache(
-        self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
-    ) -> Any:
-        handled, result = model_call(self, messages, kwargs)
-        if handled:
-            if _streams(self, run_manager, async_api=True, kwargs=kwargs):
-                text, chunk = _token(result)
-                await run_manager.on_llm_new_token(text, chunk=chunk)
-            return result
-        return await agenerate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
-
-    def stream(
-        self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
-    ) -> Any:
-        messages = self._convert_input(input).to_messages()
-        handled, result = model_call(self, messages, kwargs)
-        if handled:
-            yield _chunk(result.generations[0].message)
-            return
-        yield from stream_original(self, input, config, stop=stop, **kwargs)
-
-    async def astream(
-        self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
-    ) -> AsyncIterator[Any]:
-        messages = self._convert_input(input).to_messages()
-        handled, result = model_call(self, messages, kwargs)
-        if handled:
-            yield _chunk(result.generations[0].message)
-            return
-        async for item in astream_original(self, input, config, stop=stop, **kwargs):
-            yield item
-
-    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
-        _instrument(self)  # a tool the scan missed: instrument before it runs
-        # Which of the model's tool calls this run answers, for the call record.
-        token = _TOOL_CALL_ID.set(kwargs.get("tool_call_id"))
-        try:
-            return tool_run(self, *args, **kwargs)
-        finally:
-            _TOOL_CALL_ID.reset(token)
-
-    async def arun(self: Any, *args: Any, **kwargs: Any) -> Any:
-        _instrument(self)
-        token = _TOOL_CALL_ID.set(kwargs.get("tool_call_id"))
-        try:
-            return await tool_arun(self, *args, **kwargs)
-        finally:
-            _TOOL_CALL_ID.reset(token)
-
-    def tool_init(self: Any, *args: Any, **kwargs: Any) -> None:
-        tool_init_original(self, *args, **kwargs)
-        _instrument(self)  # a tool created during the block
 
     def thread_start(self: Any, *args: Any, **kwargs: Any) -> Any:
         """A thread started from a block's context carries the block's scope, and the
@@ -942,16 +845,185 @@ def _install() -> None:
         return future
 
     patched: dict[tuple[type, str], Any] = {
-        (BaseChatModel, "_generate_with_cache"): _generate_with_cache,
-        (BaseChatModel, "_agenerate_with_cache"): _agenerate_with_cache,
-        (BaseChatModel, "stream"): stream,
-        (BaseChatModel, "astream"): astream,
-        (BaseTool, "run"): run,
-        (BaseTool, "arun"): arun,
-        (BaseTool, "__init__"): tool_init,
         (threading.Thread, "start"): thread_start,
         (concurrent.futures.ThreadPoolExecutor, "submit"): submit,
     }
+
+    # LangChain's chat models and tools, when langchain-core is installed. Without it
+    # there are none to intercept, and the sweep serves the OpenAI SDK alone.
+    if _langchain() is not None:
+        from langchain_core.language_models.chat_models import BaseChatModel
+        from langchain_core.tools import BaseTool
+
+        from agentprobe._scripted_langchain import ScriptedChatModel
+        from agentprobe.probe import _TOOL_CALL_ID
+
+        # Check every hook before patching any: a half-installed intercept would let some
+        # model requests or tool calls through.
+        error = _missing_hooks(
+            "langchain-core",
+            [
+                (
+                    BaseChatModel,
+                    ("_generate_with_cache", "_agenerate_with_cache", "stream", "astream"),
+                ),
+                (BaseTool, ("run", "arun")),
+            ],
+        )
+        if error is not None:
+            raise error
+        chat_models = importlib.import_module("langchain_core.language_models.chat_models")
+        format_original = getattr(chat_models, "_format_ls_structured_output", None)
+
+        # What each wrapper delegates to, captured now, in the wrappers' closures: cleanup can
+        # run in the middle of a call (the call that finds the last piece of work finished),
+        # and that call must still reach the original.
+        generate = BaseChatModel._generate_with_cache
+        agenerate = BaseChatModel._agenerate_with_cache
+        stream_original = BaseChatModel.stream
+        astream_original = BaseChatModel.astream
+        tool_run = BaseTool.run
+        tool_arun = BaseTool.arun
+        tool_init_original = BaseTool.__init__
+
+        def model_target(self: Any, kwargs: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+            """(route, kwargs) when the scripted model or policy answers; else (None, ...)."""
+            # The marker belongs to this request only, whichever way it's answered (a scripted
+            # model, a cached reply, a refusal): taken now, so it can't reach the next one.
+            marker = _STRUCTURED_FORMAT.get()
+            _STRUCTURED_FORMAT.set(None)
+            action, scope = _decide()
+            if action == "refuse":
+                raise _closed("a chat model request")
+            if action == "route" and scope is not None and scope.route is not None:
+                if not isinstance(self, ScriptedChatModel):
+                    if marker is not None and "ls_structured_output_format" not in kwargs:
+                        # LangChain removes the structured-output marker before this hook;
+                        # it was kept by the wrapper on _format_ls_structured_output.
+                        kwargs = {**kwargs, "ls_structured_output_format": marker}
+                    return scope.route, kwargs
+            return None, kwargs
+
+        def model_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
+            """(True, reply) when the scripted model or policy answers; else (False, None)."""
+            route, kwargs = model_target(self, kwargs)
+            if route is None:
+                return False, None
+            return True, route.result(self, messages, kwargs)
+
+        async def amodel_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
+            route, kwargs = model_target(self, kwargs)
+            if route is None:
+                return False, None
+            return True, route.result(self, messages, kwargs)
+
+        def _generate_with_cache(
+            self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
+        ) -> Any:
+            handled, message = model_call(self, messages, kwargs)
+            if handled:
+                if _streams(self, run_manager, async_api=False, kwargs=kwargs):
+                    text, chunk = _token(message)
+                    run_manager.on_llm_new_token(text, chunk=chunk)
+                return _chat_result(message)
+            return generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+
+        async def _agenerate_with_cache(
+            self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
+        ) -> Any:
+            handled, message = await amodel_call(self, messages, kwargs)
+            if handled:
+                if _streams(self, run_manager, async_api=True, kwargs=kwargs):
+                    text, chunk = _token(message)
+                    await run_manager.on_llm_new_token(text, chunk=chunk)
+                return _chat_result(message)
+            return await agenerate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+
+        def stream(
+            self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
+        ) -> Any:
+            messages = self._convert_input(input).to_messages()
+            handled, message = model_call(self, messages, kwargs)
+            if handled:
+                yield _chunk(message)
+                return
+            yield from stream_original(self, input, config, stop=stop, **kwargs)
+
+        async def astream(
+            self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
+        ) -> AsyncIterator[Any]:
+            messages = self._convert_input(input).to_messages()
+            handled, message = await amodel_call(self, messages, kwargs)
+            if handled:
+                yield _chunk(message)
+                return
+            async for item in astream_original(self, input, config, stop=stop, **kwargs):
+                yield item
+
+        def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+            _instrument(self)  # a tool the scan missed: instrument before it runs
+            # Which of the model's tool calls this run answers, for the call record.
+            token = _TOOL_CALL_ID.set(kwargs.get("tool_call_id"))
+            try:
+                return tool_run(self, *args, **kwargs)
+            finally:
+                _TOOL_CALL_ID.reset(token)
+
+        async def arun(self: Any, *args: Any, **kwargs: Any) -> Any:
+            _instrument(self)
+            token = _TOOL_CALL_ID.set(kwargs.get("tool_call_id"))
+            try:
+                return await tool_arun(self, *args, **kwargs)
+            finally:
+                _TOOL_CALL_ID.reset(token)
+
+        def tool_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            tool_init_original(self, *args, **kwargs)
+            _instrument(self)  # a tool created during the block
+
+        lc_hooks: dict[tuple[type, str], Any] = {
+            (BaseChatModel, "_generate_with_cache"): _generate_with_cache,
+            (BaseChatModel, "_agenerate_with_cache"): _agenerate_with_cache,
+            (BaseChatModel, "stream"): stream,
+            (BaseChatModel, "astream"): astream,
+            (BaseTool, "run"): run,
+            (BaseTool, "arun"): arun,
+            (BaseTool, "__init__"): tool_init,
+        }
+        patched.update(lc_hooks)
+
+        function_calling = importlib.import_module("langchain_core.utils.function_calling")
+        tool_format = getattr(function_calling, "_format_tool_to_openai_function", None)
+        if callable(tool_format):
+            # Every LangChain tool is converted through this to the schema a request binds:
+            # remembering what it returned ties a request's tool to the tool instance.
+            def format_tool(tool: Any) -> Any:
+                result = tool_format(tool)
+                if isinstance(result, dict):
+                    _STATE.traced[id(result)] = result
+                    params = result.get("parameters")
+                    if isinstance(params, dict):
+                        _STATE.traced[id(params)] = params
+                return result
+
+            _STATE.module_originals.append(
+                (function_calling, "_format_tool_to_openai_function", tool_format)
+            )
+            function_calling._format_tool_to_openai_function = format_tool  # type: ignore[attr-defined]
+
+        if callable(format_original):
+            # with_structured_output marks its requests with ls_structured_output_format, which
+            # LangChain removes before the hook above sees the request: keep it for that
+            # request. Without this function (another langchain-core), nothing is marked, and
+            # the sweep never treats a forced function as an output schema.
+            def format_ls(fmt: Any) -> Any:
+                _STRUCTURED_FORMAT.set(fmt if isinstance(fmt, dict) else None)
+                return format_original(fmt)
+
+            _STATE.module_originals.append(
+                (chat_models, "_format_ls_structured_output", format_original)
+            )
+            chat_models._format_ls_structured_output = format_ls  # type: ignore[attr-defined]
 
     if sdk is not None:
         sync_cls, async_cls = sdk
@@ -960,7 +1032,8 @@ def _install() -> None:
         sdk_parse: Any = getattr(sync_cls, "parse", None)
         sdk_aparse: Any = getattr(async_cls, "parse", None)
 
-        def sdk_call(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
+        def sdk_target(kwargs: dict[str, Any]) -> Any:
+            """The route answering this request, or None to send it on unchanged."""
             action, scope = _decide()
             if action == "refuse":
                 raise _closed("an OpenAI SDK request")
@@ -976,15 +1049,29 @@ def _install() -> None:
                         "yet, so the request was not sent. Use .create(stream=True) or "
                         ".with_raw_response instead."
                     )
-                return True, _openai_response(scope.route, self, kwargs, parse=parse)
-            return False, None
+                return scope.route
+            return None
+
+        def sdk_call(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
+            route = sdk_target(kwargs)
+            if route is None:
+                return False, None
+            message = route.result(self, *_openai_request(kwargs))
+            return True, _openai_response(message, kwargs, parse=parse)
+
+        async def sdk_acall(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
+            route = sdk_target(kwargs)
+            if route is None:
+                return False, None
+            message = route.result(self, *_openai_request(kwargs))
+            return True, _openai_response(message, kwargs, parse=parse)
 
         def oa_create(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, False)
             return _raw_if_asked(kwargs, result) if handled else sdk_create(self, *args, **kwargs)
 
         async def oa_acreate(self: Any, *args: Any, **kwargs: Any) -> Any:
-            handled, result = sdk_call(self, kwargs, False)
+            handled, result = await sdk_acall(self, kwargs, False)
             if handled:
                 return _raw_if_asked(kwargs, result)
             return await sdk_acreate(self, *args, **kwargs)
@@ -994,7 +1081,7 @@ def _install() -> None:
             return _raw_if_asked(kwargs, result) if handled else sdk_parse(self, *args, **kwargs)
 
         async def oa_aparse(self: Any, *args: Any, **kwargs: Any) -> Any:
-            handled, result = sdk_call(self, kwargs, True)
+            handled, result = await sdk_acall(self, kwargs, True)
             if handled:
                 return _raw_if_asked(kwargs, result)
             return await sdk_aparse(self, *args, **kwargs)
@@ -1017,39 +1104,6 @@ def _install() -> None:
             patched[(transport, "request")] = _refusing_transport(
                 getattr(transport, "request"), sdk_name
             )
-
-    function_calling = importlib.import_module("langchain_core.utils.function_calling")
-    tool_format = getattr(function_calling, "_format_tool_to_openai_function", None)
-    if callable(tool_format):
-        # Every LangChain tool is converted through this to the schema a request binds:
-        # remembering what it returned ties a request's tool to the tool instance.
-        def format_tool(tool: Any) -> Any:
-            result = tool_format(tool)
-            if isinstance(result, dict):
-                _STATE.traced[id(result)] = result
-                params = result.get("parameters")
-                if isinstance(params, dict):
-                    _STATE.traced[id(params)] = params
-            return result
-
-        _STATE.module_originals.append(
-            (function_calling, "_format_tool_to_openai_function", tool_format)
-        )
-        function_calling._format_tool_to_openai_function = format_tool  # type: ignore[attr-defined]
-
-    if callable(format_original):
-        # with_structured_output marks its requests with ls_structured_output_format, which
-        # LangChain removes before the hook above sees the request: keep it for that
-        # request. Without this function (another langchain-core), nothing is marked, and
-        # the sweep never treats a forced function as an output schema.
-        def format_ls(fmt: Any) -> Any:
-            _STRUCTURED_FORMAT.set(fmt if isinstance(fmt, dict) else None)
-            return format_original(fmt)
-
-        _STATE.module_originals.append(
-            (chat_models, "_format_ls_structured_output", format_original)
-        )
-        chat_models._format_ls_structured_output = format_ls  # type: ignore[attr-defined]
 
     for (cls, attr), fn in patched.items():
         # (had it in its own __dict__, the raw entry to put back)
@@ -1222,15 +1276,6 @@ def intercept(
         raise ProbeError(f"tools must be 'probe', 'stub' or 'off', got {tools!r}")
     if not probe.active:
         raise ProbeError("intercept() needs an entered probe: use it inside `with probe() as p:`")
-    try:
-        import langchain_core  # noqa: F401
-    except ImportError as exc:  # pragma: no cover - needs the [langchain] extra
-        raise ProbeError(
-            "intercept() and sweep() need langchain-core, even for an app that only calls "
-            "the OpenAI SDK (the interception is built on it): pip install "
-            "'agentprobe-toolkit[langchain]'"
-        ) from exc
-
     route = _Route(model) if model is not None else None
     with _LOCK:
         _prune()
@@ -1241,7 +1286,7 @@ def intercept(
         _STATE.active = scope
     token = _SCOPE.set(scope)
     try:
-        if tools != "off":
+        if tools != "off" and _langchain() is not None:
             _scan_tools()
         yield
     finally:
