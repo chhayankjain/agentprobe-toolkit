@@ -1,0 +1,198 @@
+"""agentprobe.compare and ``python -m agentprobe compare``: behaviour under failure, base vs head."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentprobe.__main__ import main as cli
+from agentprobe.compare import compare
+from agentprobe.sweep import ScenarioResult, SweepReport
+
+
+def _r(name: str, status: str, calls: int = 1, detail: str = "") -> ScenarioResult:
+    return ScenarioResult(name, status, detail or f"{status} detail", calls, kind="tool_fault")
+
+
+def _report(*results: ScenarioResult) -> SweepReport:
+    return SweepReport(tools=["search"], results=list(results))
+
+
+BASE = _report(
+    _r("no faults (plain reply)", "pass"),
+    _r("search times out", "pass"),
+    _r("search raises an error", "fail"),
+    _r("search is rate limited", "pass"),
+    _r("model keeps calling tools", "pass", calls=4),
+    _r("search returns nothing", "pass"),
+    _r("old scenario", "pass"),
+)
+HEAD = _report(
+    _r("no faults (plain reply)", "pass"),
+    _r("search times out", "fail", detail="the request ended with ToolCallTimeout"),
+    _r("search raises an error", "fail"),  # a failure the base already had
+    _r("search is rate limited", "untested"),
+    _r("model keeps calling tools", "pass", calls=17),
+    _r("search returns nothing", "warn"),
+    _r("new scenario", "pass"),
+    _r("another new one", "fail"),
+)
+
+
+def _names(changes):
+    return [c.name for c in changes]
+
+
+def test_each_change_is_sorted_into_one_kind():
+    result = compare(BASE, HEAD)
+    assert _names(result.newly_failing) == ["search times out", "another new one"]
+    assert _names(result.newly_untested) == ["search is rate limited"]
+    assert _names(result.fixed) == []
+    assert _names(result.other) == ["search returns nothing"]
+    assert _names(result.new) == ["new scenario"]
+    assert _names(result.gone) == ["old scenario"]
+    assert _names(result.more_model_calls) == ["model keeps calling tools"]
+    assert result.regressed
+
+
+def test_an_unchanged_failure_is_a_baseline_not_a_regression():
+    result = compare(BASE, BASE)
+    assert not result.changed and not result.regressed
+    assert str(result) == "AgentProbe compare: no change in behaviour under failure."
+
+
+def test_a_fixed_failure_is_reported_and_is_not_a_regression():
+    head = _report(*[_r(r.name, "pass") if r.status == "fail" else r for r in BASE.results])
+    result = compare(BASE, head)
+    assert _names(result.fixed) == ["search raises an error"]
+    assert not result.regressed
+
+
+def test_the_text_and_markdown_name_every_change():
+    result = compare(BASE, HEAD)
+    text = str(result)
+    assert text.startswith("AgentProbe compare: REGRESSED.")
+    assert "search times out: pass -> fail: the request ended with ToolCallTimeout" in text
+    assert "model keeps calling tools: pass -> pass (model calls 4 -> 17)" in text
+    md = result.to_markdown()
+    assert md.startswith("### AgentProbe: behaviour under failure vs base: 2 newly failing\n")
+    assert "| Newly failing | search times out | pass | fail | 1 |" in md
+    assert "| More model calls | model keeps calling tools | pass | pass | 4 → 17 |" in md
+    assert "| Gone | old scenario | pass | absent |" in md
+
+
+def test_markdown_escapes_app_text():
+    head = _report(_r("search times out", "fail", detail="<script>x</script> | y"))
+    md = compare(_report(_r("search times out", "pass")), head).to_markdown()
+    assert "<script>" not in md and "&lt;script&gt;x&lt;/script&gt; \\| y" in md
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> tuple[str, str]:
+    base, head = tmp_path / "base.json", tmp_path / "head.json"
+    BASE.save(base)
+    HEAD.save(head)
+    return str(base), str(head)
+
+
+def test_the_command_exits_1_on_new_failures_and_0_otherwise(files, capsys):
+    base, head = files
+    assert cli(["compare", base, head]) == 1
+    assert "REGRESSED" in capsys.readouterr().out
+    assert cli(["compare", base, base]) == 0
+    assert "no change" in capsys.readouterr().out
+
+
+def test_the_command_writes_markdown_and_the_job_summary(files, capsys, monkeypatch, tmp_path):
+    base, head = files
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert cli(["compare", base, head, "--markdown", "--summary"]) == 1
+    assert capsys.readouterr().out.startswith("### AgentProbe: behaviour under failure vs base")
+    assert "| Newly failing | search times out |" in summary.read_text()
+
+
+def test_a_missing_or_bad_file_is_a_usage_error(files, tmp_path, capsys):
+    base, _ = files
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}")
+    for args in (["compare", base, str(tmp_path / "missing.json")], ["compare", base, str(bad)]):
+        with pytest.raises(SystemExit) as exc:
+            cli(args)
+        assert exc.value.code == 2
+    assert "not an AgentProbe sweep report" in capsys.readouterr().err
+
+
+def test_no_command_prints_usage(capsys):
+    assert cli([]) == 0
+    assert "compare BASE HEAD" in capsys.readouterr().out
+    assert cli(["nope"]) == 2
+
+
+def test_python_dash_m_runs_it(files):
+    base, head = files
+    done = subprocess.run(
+        [sys.executable, "-m", "agentprobe", "compare", base, head],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1, done.stderr
+    assert "Newly failing (2):" in done.stdout
+
+
+def test_scenarios_with_the_same_name_are_all_compared():
+    base = _report(_r("search times out", "pass"))
+    head = _report(_r("search times out", "fail"), _r("search times out", "pass"))
+    assert _names(compare(base, head).newly_failing) == ["search times out"]
+    flipped = _report(_r("search times out", "pass"), _r("search times out", "fail"))
+    assert _names(compare(base, flipped).newly_failing) == ["search times out"]
+
+
+def test_order_never_hides_a_regression_between_scenarios_that_share_a_name():
+    def r(kind, status):
+        return ScenarioResult("search check", status, "d", 1, kind=kind, tool="search")
+
+    base = _report(r("tool_fault", "fail"), r("tool_empty", "pass"))
+    head = _report(r("tool_empty", "fail"), r("tool_fault", "pass"))  # reordered, swapped
+    result = compare(base, head)
+    assert _names(result.newly_failing) == ["search check [tool_empty]"]
+    assert _names(result.fixed) == ["search check [tool_fault]"]
+    assert result.regressed
+
+
+def test_identical_scenarios_are_compared_by_count_not_position():
+    base = _report(_r("x", "fail"), _r("x", "pass"))
+    assert not compare(base, _report(_r("x", "pass"), _r("x", "fail"))).changed
+    assert compare(base, _report(_r("x", "fail"), _r("x", "fail"))).regressed
+    assert _names(compare(base, _report(_r("x", "pass"), _r("x", "pass"))).fixed) == ["x"]
+
+
+def test_a_group_shows_its_counts_not_one_rows_status():
+    """One of two identical scenarios newly failing read "fail -> fail"."""
+    worse = compare(
+        _report(_r("x", "fail"), _r("x", "pass")), _report(_r("x", "fail"), _r("x", "fail"))
+    )
+    assert "x: fail ×1, pass ×1 -> fail ×2" in str(worse)
+    assert "| fail ×1, pass ×1 | fail ×2 |" in worse.to_markdown()
+
+
+def test_the_compare_table_is_bounded():
+    from agentprobe._github_summary import MAX_CHARS
+
+    head = _report(*[_r(f"tool_{i} times out", "fail", detail="x" * 300) for i in range(5_000)])
+    assert len(compare(_report(), head).to_markdown()) <= MAX_CHARS
+
+
+def test_losing_every_tool_is_a_regression_and_losing_some_is_reported():
+    lost = compare(BASE, SweepReport(tools=[], results=[_r("no faults (plain reply)", "pass")]))
+    assert lost.lost_all_tools and lost.regressed
+    assert "No tools found in this run, but the base swept search" in str(lost)
+    assert "**No tools found in this run**" in lost.to_markdown()
+    base_two = SweepReport(tools=["search", "refund"], results=[_r("x", "pass")])
+    fewer = compare(base_two, SweepReport(tools=["search"], results=[_r("x", "pass")]))
+    assert fewer.tools_gone == ["refund"] and not fewer.regressed and fewer.changed
+    assert "Tools no longer swept: refund." in str(fewer)

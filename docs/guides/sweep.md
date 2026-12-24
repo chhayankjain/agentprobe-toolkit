@@ -155,6 +155,50 @@ published as a [JSON Schema](../schemas/sweep-1.0.json), also in the package as
 tool and fault stay the same between runs with the same tools: match scenarios on all four, since
 two scenarios can share a name.
 
+### Compare a pull request with main
+
+`python -m agentprobe compare base.json head.json` compares two saved reports, scenario by
+scenario: what newly fails, what is no longer tested, what was fixed, what's new or gone, and
+which scenarios now take more model calls. It exits 1 when a scenario newly fails, or when the
+newer report finds no tools where the older one found some (every tool's scenarios gone, so
+nothing could fail). Failures the base branch already has don't block a pull request. `--markdown` prints a table, and
+`--summary` also adds it to the GitHub Actions job page. *Experimental since 1.11.*
+
+```text
+AgentProbe compare: REGRESSED.
+Newly failing (1):
+  - search times out: pass -> fail: the request ended with ToolCallTimeout: Tool call timed out
+More model calls (1):
+  - model keeps calling tools: pass -> pass (model calls 4 -> 17)
+```
+
+In Python, `agentprobe.compare.compare(base_report, head_report)` returns the same comparison:
+`.newly_failing`, `.newly_untested`, `.fixed`, `.new`, `.gone`, `.more_model_calls`, `.regressed`
+and `.to_markdown()`.
+
+In a pull request job, have the sweep test save its report to a path from the environment, run it
+on the pull request and on the base branch, then compare:
+
+```py
+def test_chat_survives_standard_agent_failures():
+    report = sweep(chat, "Where is order 42?")
+    report.save(os.environ.get("AGENTPROBE_SWEEP_REPORT", "agentprobe-sweep.json"))
+    report.assert_ok()
+```
+
+```yaml
+      - run: AGENTPROBE_SWEEP_REPORT=$RUNNER_TEMP/head.json pytest tests/agent_failures || true
+      - run: |
+          git fetch --depth=1 origin "$GITHUB_BASE_REF"
+          git worktree add "$RUNNER_TEMP/base" FETCH_HEAD
+          cd "$RUNNER_TEMP/base"
+          AGENTPROBE_SWEEP_REPORT=$RUNNER_TEMP/base.json pytest tests/agent_failures || true
+      - run: python -m agentprobe compare "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" --summary
+```
+
+The base run uses the base branch's code with this job's installed dependencies; install the
+project from the base worktree first if they differ.
+
 ## Keep a finding as a regression test
 
 *Since 1.9.* Once a sweep has found a problem and you've fixed it, keep that scenario running in CI with
