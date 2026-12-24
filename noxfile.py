@@ -7,6 +7,7 @@ locally runs the same command as the lint job on a pull request.
     nox -s tests --python 3.13
     nox -s docs              # the MkDocs build the docs workflow runs
     nox -s sdist_tests       # the suites, run from a built sdist like CI does
+    nox -s previous_release  # the last release's tests against this code
 """
 
 import glob
@@ -67,6 +68,21 @@ def tests(session: nox.Session) -> None:
         *Path("examples/third_party_agent").glob("*.py"),
     ]
     session.run("python", "-m", "py_compile", *map(str, sorted(keyed)))
+
+
+@nox.session(python="3.12")
+def previous_release(session: nox.Session) -> None:
+    """The previous release's tests against this code: a failure is a regression, or an
+    intended change listed in .github/compat/expected_changes.txt."""
+    session.install(
+        "-e",
+        ".[dev,plotting]",
+        "langchain-openai",
+        "pydantic-ai-slim[openai]",
+        "anthropic",
+        "litellm==1.115.0",
+    )
+    session.run("python", ".github/scripts/previous_release_tests.py", *session.posargs)
     session.run(
         "pytest",
         "examples/real_model_agent",

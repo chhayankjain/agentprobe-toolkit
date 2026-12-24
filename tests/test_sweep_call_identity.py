@@ -132,8 +132,8 @@ def test_rerunning_the_same_tool_calls_after_a_failure_is_a_repeat():
     tool-call IDs, and the call that had already succeeded runs a second time."""
 
     def run_batch(calls):
-        # server_date first: it succeeds before server_time (the call set to fail) runs.
-        ordered = sorted(calls, key=lambda c: c["name"] != "server_date")
+        # server_time first: it succeeds before server_date (the call set to fail) runs.
+        ordered = sorted(calls, key=lambda c: c["name"] != "server_time")
         return [_CLOCK_TOOLS[c["name"]].invoke({**c, "type": "tool_call"}) for c in ordered]
 
     def agent(question: str) -> str:
@@ -149,7 +149,7 @@ def test_rerunning_the_same_tool_calls_after_a_failure_is_a_repeat():
         return _CLOCK_MODEL.invoke(messages).content
 
     result = sweep(agent, "What's the date and time?", include=["batch"]).result("batch")
-    assert result.status == "fail" and "server_date" in result.detail, result
+    assert result.status == "fail" and "server_time" in result.detail, result
     assert "ran again" in result.detail
 
 

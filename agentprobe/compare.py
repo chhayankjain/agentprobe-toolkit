@@ -13,6 +13,9 @@ Failures the base branch already had are accepted as a baseline.
 
 Scenarios are matched by name, kind, tool and fault together, which stay the same between
 runs with the same tools; several identical scenarios are compared by how many of them fail.
+The scenarios the sweep runs once on a tool it picks (two calls with one failing, a model that
+keeps calling tools, invalid arguments) are matched by kind alone, so adding or reordering a
+tool doesn't turn an unchanged result into a new failure.
 """
 
 from __future__ import annotations
@@ -127,27 +130,27 @@ class Comparison:
 
     def to_markdown(self, title: str = "AgentProbe: behaviour under failure vs base") -> str:
         """The comparison as Markdown, for the GitHub Actions job summary or a PR comment."""
-        from agentprobe._github_summary import bounded, cell
+        from agentprobe._github_summary import bounded, cell, code, heading
 
         if not self.changed:
-            return f"### {cell(title, 120)}: no change\n"
+            return f"### {heading(title)}: no change\n"
         if self.newly_failing:
             verdict = f"{len(self.newly_failing)} newly failing"
         elif self.lost_all_tools:
             verdict = "no tools found"
         else:
             verdict = "changed, no new failures"
-        lines = [f"### {cell(title, 120)}: {verdict}", ""]
+        lines = [f"### {heading(title)}: {verdict}", ""]
         if self.lost_all_tools:
             lines += [
                 "**No tools found in this run**, but the base swept "
-                + ", ".join(f"`{cell(t, 80)}`" for t in self.tools_gone)
+                + ", ".join(code(t) for t in self.tools_gone)
                 + ": the sweep no longer reaches the agent's tools.",
                 "",
             ]
         elif self.tools_gone:
             lines += [
-                "Tools no longer swept: " + ", ".join(f"`{cell(t, 80)}`" for t in self.tools_gone),
+                "Tools no longer swept: " + ", ".join(code(t) for t in self.tools_gone),
                 "",
             ]
         lines += [
@@ -168,9 +171,9 @@ class Comparison:
 def compare(base: SweepReport, head: SweepReport) -> Comparison:
     """How *head* differs from *base*, scenario by scenario. A scenario's identity is its
     name, kind, tool and fault together, so two scenarios that only share a name are never
-    confused. When a report has several scenarios with the same identity, they're compared
-    by how many of them fail or go untested, not by their order, so reordering can't hide a
-    regression."""
+    confused; the scenarios run once on a tool the sweep picks are matched by kind. When a
+    report has several scenarios with the same identity, they're compared by how many of
+    them fail or go untested, not by their order, so reordering can't hide a regression."""
     old = _grouped(base)
     new = _grouped(head)
     shared = _shared_names(list(old) + list(new))
@@ -192,11 +195,23 @@ def compare(base: SweepReport, head: SweepReport) -> Comparison:
 
 _Key = tuple[str, str, "str | None", "str | None"]
 
+# Scenarios the sweep runs once, on a tool it picks: adding, removing or reordering the
+# app's tools can change the pick, so they're matched by kind, not by the tool they used.
+_ONE_PER_SWEEP = frozenset({"batch", "stuck", "invalid_args"})
+_INVALID_ARGS = "model sends invalid arguments"
+
+
+def _key(r: ScenarioResult) -> _Key:
+    if r.kind in _ONE_PER_SWEEP:
+        name = _INVALID_ARGS if r.kind == "invalid_args" else r.name
+        return (name, r.kind, None, r.fault)
+    return (r.name, r.kind, r.tool, r.fault)
+
 
 def _grouped(report: SweepReport) -> dict[_Key, list[ScenarioResult]]:
     groups: dict[_Key, list[ScenarioResult]] = {}
     for r in report.results:
-        groups.setdefault((r.name, r.kind, r.tool, r.fault), []).append(r)
+        groups.setdefault(_key(r), []).append(r)
     return groups
 
 
@@ -328,18 +343,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 for name in names
             ]
+            # By label, not by file name (a hash), so the cases read in order.
+            pairs.sort(key=lambda p: ((p[2] or p[1]).label or p[0], p[0]))  # type: ignore[union-attr]
         else:
             pairs = [("", SweepReport.load(base), SweepReport.load(head))]
     except (OSError, ProbeError) as e:
         parser.exit(2, f"python -m agentprobe compare: error: {e}\n")
     if base.is_dir() and head.is_dir():
-        unmatched = [r for _, *reports in pairs for r in reports if r and not r.test_id]
+        unmatched = [
+            (folder, name, r)
+            for name, *reports in pairs
+            for folder, r in zip((base.name, head.name), reports)
+            if r and not r.test_id
+        ]
         if unmatched:
             parser.exit(
                 2,
                 "python -m agentprobe compare: error: these reports can't be matched across runs "
                 "safely, so nothing was compared:\n"
-                + "".join(f"  - {_why_unmatched(r)}\n" for r in unmatched[:10]),
+                + "".join(
+                    f"  - {folder}/{name}.json: {_why_unmatched(r)}\n"
+                    for folder, name, r in unmatched[:10]
+                ),
             )
     if base.is_dir() and head.is_dir():
         only_base = {o.label for _, o, n in pairs if o and not n and o.label}
@@ -372,7 +397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             write_step_summary(f"*{text}*\n")
     if not pairs:
         # Nothing to compare (a project whose tests run no sweeps): say so, not silence.
-        text = f"no sweep reports in {base} or {head}: nothing to compare"
+        text = f"no sweep reports in {base.name or base} or {head.name or head}: nothing to compare"
         print(text)
         if args.summary:
             write_step_summary(f"*{text}*\n")

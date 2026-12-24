@@ -838,9 +838,11 @@ def _has_opaque(frozen: Any) -> bool:
 
 def _signature_of(tool: Any) -> inspect.Signature | None:
     """Parameters of a wrapped tool, so ``f("42")`` and ``f(order_id="42")`` match."""
-    try:
+    from agentprobe._intercept import _langchain
+
+    if _langchain() is not None:  # cached: no failed import per call
         from langchain_core.tools import BaseTool
-    except ImportError:  # pragma: no cover
+    else:
         BaseTool = None  # type: ignore[assignment,misc]  # noqa: N806
     try:
         if BaseTool is not None and isinstance(tool, BaseTool):
@@ -1631,19 +1633,29 @@ class ProbeResult:
         ``tool`` message with the same tool-call ID, in a later request.
 
         The model only sees tool results when the agent makes its next request, so
-        a call with no later request is unassessed, not passed. This checks tool-call
-        completion only, not whether the task was done correctly."""
+        a call with no later request is unassessed, not passed. On a follow-up turn, the
+        tool calls the thread brings from earlier turns are checked too: the requests this
+        run sent carry them, so each must carry its tool result as well. This checks
+        tool-call completion only, not whether the task was done correctly."""
         requests = self._model_requests()
         name = "every tool call answered"
         issued = [
             (r, c["id"]) for r in requests if r.outcome == "served" for c in r.returned_tool_calls
         ]
-        if not issued:
+        carried = self._carried_tool_calls(requests, {cid for _, cid in issued})
+        if not issued and not carried:
             why = self._ended_before_next_request(requests) or "no tool calls were returned"
             self._record(name, "unassessed", f"nothing to check: {why}", required)
             return self
         missing: list[str] = []
         unobservable: list[str] = []
+        for (model, cid), sent in carried.items():
+            if not any(
+                m["role"] == "tool" and m["tool_call_id"] == cid for x in sent for m in x.messages
+            ):
+                missing.append(
+                    f"{cid} (from an earlier turn, in the thread sent in request {sent[0].index})"
+                )
         for r, cid in issued:
             later = [x for x in requests if x.model == r.model and x.index > r.index]
             answered = any(
@@ -1664,8 +1676,29 @@ class ProbeResult:
             ids = ", ".join(unobservable) if unobservable else "later calls"
             self._record(name, "unassessed", f"{ids}: {why}", required)
         else:
-            self._record(name, "pass", f"{len(issued)} tool call(s) answered", required)
+            self._record(
+                name, "pass", f"{len(issued) + len(carried)} tool call(s) answered", required
+            )
         return self
+
+    @staticmethod
+    def _carried_tool_calls(
+        requests: list[ModelCallRecord], issued: set[str]
+    ) -> dict[tuple[int, str], list[ModelCallRecord]]:
+        """Tool calls from earlier turns that this run's requests carry in their history
+        (an assistant message's tool-call IDs that no request of this run returned),
+        with the requests that carried each one, in order."""
+        carried: dict[tuple[int, str], list[ModelCallRecord]] = {}
+        for x in requests:
+            for m in x.messages:
+                if m["role"] != "assistant":
+                    continue
+                for cid in m.get("tool_call_ids") or ():
+                    if cid not in issued:
+                        sent = carried.setdefault((x.model, cid), [])
+                        if not sent or sent[-1] is not x:
+                            sent.append(x)
+        return carried
 
     def assert_scenarios_exercised(self) -> ProbeResult:
         """Every required scenario fired (also enforced when the probe closes)."""

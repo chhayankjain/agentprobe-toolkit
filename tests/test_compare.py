@@ -318,3 +318,35 @@ def test_losing_every_tool_is_a_regression_and_losing_some_is_reported():
     fewer = compare(base_two, SweepReport(tools=["search"], results=[_r("x", "pass")]))
     assert fewer.tools_gone == ["refund"] and not fewer.regressed and fewer.changed
     assert "Tools no longer swept: refund." in str(fewer)
+
+
+def _picked(tool: str, stuck: str = "fail") -> SweepReport:
+    """The scenarios the sweep runs once, on a tool it picks."""
+    return SweepReport(
+        tools=["alpha", "beta", tool],
+        results=[
+            ScenarioResult("model keeps calling tools", stuck, "d", 3, kind="stuck", tool=tool),
+            ScenarioResult("two tool calls, one fails", "pass", "d", 2, kind="batch", tool=tool),
+            ScenarioResult(
+                f"model sends invalid arguments to {tool}",
+                "pass",
+                "d",
+                2,
+                kind="invalid_args",
+                tool=tool,
+            ),
+        ],
+    )
+
+
+def test_a_different_picked_tool_is_not_a_new_failure():
+    """A PR that adds or reorders a tool can change which tool those scenarios use: an
+    unchanged failure there is still the base's failure, not a regression."""
+    result = compare(_picked("alpha"), _picked("aardvark"))
+    assert not result.regressed and not result.changed, str(result)
+
+
+def test_a_picked_scenario_that_newly_fails_is_still_a_regression():
+    result = compare(_picked("alpha", stuck="pass"), _picked("aardvark", stuck="fail"))
+    assert _names(result.newly_failing) == ["model keeps calling tools"]
+    assert result.regressed

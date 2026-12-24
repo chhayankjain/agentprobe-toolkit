@@ -139,7 +139,7 @@ def test_long_details_are_cut_and_the_summary_is_bounded():
     assert len(text) < MAX_CHARS + 1_000
     assert "and 1970 more" in text
     assert "x" * 300 not in text
-    assert "more: see the full report*" in text
+    assert "more: see the full report (the saved JSON report" in text
 
 
 def test_nothing_is_written_outside_github_actions(monkeypatch, tmp_path: Path):

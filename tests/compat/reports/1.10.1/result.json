@@ -1,0 +1,148 @@
+{
+  "asserted": [
+    {
+      "message": "1 tool call(s) answered",
+      "name": "every tool call answered",
+      "required": true,
+      "status": "pass"
+    },
+    {
+      "message": "found",
+      "name": "answer contains 'shipped'",
+      "required": true,
+      "status": "pass"
+    }
+  ],
+  "gate": {
+    "assertions_passed": 2,
+    "assertions_required": 2,
+    "failures": [],
+    "passed": true,
+    "scenarios_exercised": 0,
+    "scenarios_required": 0
+  },
+  "inferred": {
+    "fallbacks": [],
+    "retries": {},
+    "rule": "retry = same tool called next after it had raised; fallback = different tool called next after a tool had raised; calls that overlapped in time are never paired"
+  },
+  "input": "Where is order 7?",
+  "narrative": "lookup returned.\nThe model was asked twice.\nThen the agent answered: 'Order 7 shipped.'",
+  "observed": {
+    "answer": "Order 7 shipped.",
+    "calls": [
+      {
+        "after_probe_end": false,
+        "args": [],
+        "completed_after_close": false,
+        "completed_seq": 2,
+        "duration_ms": 0.023082946427166462,
+        "exception_message": null,
+        "exception_type": null,
+        "fault": null,
+        "index": 1,
+        "injected": false,
+        "kwargs": {
+          "order_id": "7"
+        },
+        "outcome": "returned",
+        "rule_id": null,
+        "span_id": "0000000000000000",
+        "started_seq": 1,
+        "status": "completed",
+        "tool": "lookup",
+        "tool_call_index": 1,
+        "trace_id": "00000000000000000000000000000000",
+        "unsupported": null,
+        "value": "'order 7: shipped'"
+      }
+    ],
+    "cancel_requested": false,
+    "cancelled": false,
+    "deadline_exceeded": false,
+    "deadline_seconds": null,
+    "elapsed_ms": 7.44,
+    "exception": null,
+    "model_calls": [
+      {
+        "after_probe_end": false,
+        "detail": null,
+        "fault": null,
+        "front_end": "server",
+        "index": 1,
+        "messages": [
+          {
+            "content": "Where is order 7?",
+            "name": null,
+            "role": "user",
+            "tool_call_id": null,
+            "tool_call_ids": []
+          }
+        ],
+        "model": 1,
+        "outcome": "served",
+        "provider": null,
+        "retry_after": null,
+        "returned_content": "",
+        "returned_tool_calls": [
+          {
+            "args": {
+              "order_id": "7"
+            },
+            "id": "agentprobe_call_1_1_1",
+            "name": "lookup",
+            "raw_args": null
+          }
+        ],
+        "step": 1,
+        "step_description": "tool call lookup({\"order_id\": \"7\"})",
+        "tools_offered": []
+      },
+      {
+        "after_probe_end": false,
+        "detail": null,
+        "fault": null,
+        "front_end": "server",
+        "index": 2,
+        "messages": [
+          {
+            "content": "Where is order 7?",
+            "name": null,
+            "role": "user",
+            "tool_call_id": null,
+            "tool_call_ids": []
+          },
+          {
+            "content": "",
+            "name": null,
+            "role": "assistant",
+            "tool_call_id": null,
+            "tool_call_ids": [
+              "agentprobe_call_1_1_1"
+            ]
+          },
+          {
+            "content": "order 7: shipped",
+            "name": null,
+            "role": "tool",
+            "tool_call_id": "agentprobe_call_1_1_1",
+            "tool_call_ids": []
+          }
+        ],
+        "model": 1,
+        "outcome": "served",
+        "provider": null,
+        "retry_after": null,
+        "returned_content": "Order 7 shipped.",
+        "returned_tool_calls": [],
+        "step": 2,
+        "step_description": "reply 'Order 7 shipped.'",
+        "tools_offered": []
+      }
+    ],
+    "model_problems": [],
+    "scenarios": [],
+    "still_running": false
+  },
+  "schema_version": "1.5"
+}

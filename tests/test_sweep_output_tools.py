@@ -145,3 +145,37 @@ def test_pydantic_ai_structured_output_is_swept_with_output_tools():
     )
     assert report.tools == ["web_search"]
     assert len(report.results) > 5
+
+
+def test_a_langchain_toolstrategy_schema_can_be_declared():
+    """create_agent(response_format=ToolStrategy(S)) binds S as a StructuredTool with no
+    function behind it: it's an output schema, not a tool with code."""
+    pytest.importorskip("langchain.agents.structured_output")
+    pytest.importorskip("langchain_openai")
+    from langchain.agents import create_agent
+    from langchain.agents.structured_output import ToolStrategy
+    from langchain_core.tools import tool
+    from langchain_openai import ChatOpenAI
+    from pydantic import BaseModel
+
+    class ScopeResult(BaseModel):
+        names: list[str]
+
+    @tool
+    def read_file(path: str) -> str:
+        """Read a file."""
+        raise AssertionError("the real tool ran")
+
+    def chat(question: str) -> str:
+        agent = create_agent(
+            ChatOpenAI(model="gpt-4o", api_key="sk-dummy", base_url="http://127.0.0.1:9/v1"),
+            tools=[read_file],
+            response_format=ToolStrategy(ScopeResult),
+        )
+        result = agent.invoke({"messages": [("user", question)]}).get("structured_response")
+        return result.model_dump_json() if result else "[no structured answer]"
+
+    report = sweep(chat, "Name the components.", followup=False, output_tools=["ScopeResult"])
+    assert report.tools == ["read_file"], report.table()
+    baseline = next(r for r in report.results if r.kind == "baseline")
+    assert baseline.status == "pass", report.table()

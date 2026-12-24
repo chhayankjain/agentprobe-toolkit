@@ -1,0 +1,13 @@
+# Tests of the previous release that are allowed to fail against this code, because the
+# behaviour they check changed on purpose. Checked by .github/scripts/previous_release_tests.py
+# (CI job "previous release's tests"). One line each:
+#   <release tag> <test id> <why it changed: the changelog entry>
+# Only lines for the release being checked apply, so this list starts over after a release.
+
+v1.10.1 tests/test_sweep_error_replies.py::test_an_agent_that_never_runs_the_retry_has_not_exercised_it An agent that replies without running the model's next call is a warning, naming the call that didn't run (it was a pass)
+v1.10.1 tests/test_sweep_include.py::test_a_retry_of_the_failed_call_does_not_stand_in_for_the_other_call The batch scenario picks its tool by sorted name, not the app's tool order, so the test's roles swap
+v1.10.1 tests/test_sweep_include.py::test_a_call_that_runs_again_after_a_successful_retry_fails The batch scenario picks its tool by sorted name, not the app's tool order, so the test's roles swap
+v1.10.1 tests/test_sweep_call_identity.py::test_rerunning_the_same_tool_calls_after_a_failure_is_a_repeat The batch scenario picks its tool by sorted name, not the app's tool order, so the test's roles swap
+v1.10.1 tests/test_sweep_review_fixes.py::test_a_longer_number_isnt_the_declared_message A tool result the app changed or replaced is its own cause, result_replaced (it was not_delivered)
+v1.10.1 tests/test_sweep_review_fixes.py::test_a_changed_error_message_isnt_taken_as_delivered A tool result the app changed or replaced is its own cause, result_replaced (it was not_delivered)
+v1.10.1 tests/test_sweep_review_fixes.py::test_a_decimal_isnt_the_declared_message A tool result the app changed or replaced is its own cause, result_replaced (it was not_delivered)

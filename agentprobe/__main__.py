@@ -57,12 +57,16 @@ def _summary(paths: Sequence[str]) -> int:
             file=sys.stderr,
         )
         return 2
+    loaded = []
     for path in files:
         try:
-            report = SweepReport.load(path)
+            loaded.append((path, SweepReport.load(path)))
         except (OSError, ProbeError) as e:
             print(f"python -m agentprobe summary: error: {e}", file=sys.stderr)
             return 2
+    # By label, not by file name (a hash): a parametrized test's cases come in order.
+    loaded.sort(key=lambda pr: (pr[1].label or pr[0].stem, str(pr[0])))
+    for path, report in loaded:
         name = report.label or path.stem
         title = f"AgentProbe sweep: {name}" if len(files) > 1 else "AgentProbe sweep"
         print(report.to_markdown(title))

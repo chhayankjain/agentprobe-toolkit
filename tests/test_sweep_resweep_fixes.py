@@ -518,4 +518,4 @@ def test_a_targeted_invalid_arguments_sweep_skips_a_dead_end_tool():
     )
     row = next(r for r in report.results if r.kind == "invalid_args")
     assert row.tool == "search" and row.status == "pass", (row.name, row.detail)
-    assert "ask_user didn't exercise it" in row.detail
+    assert "tried first, not exercised: ask_user: no result" in row.detail

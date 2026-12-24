@@ -112,7 +112,8 @@ CAUSES: dict[str, tuple[str, str]] = {
     "hang": (
         "The agent didn't finish in time",
         "a request that never returns ties up a worker and the user; give the agent a "
-        "deadline. The sweep stopped, and refuses the stuck run's later calls.",
+        "deadline. The sweep stopped there: it refuses a stuck thread's later calls and "
+        "cancels a stuck async run.",
     ),
     "baseline": (
         "The agent fails even without faults",
@@ -141,6 +142,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "A tool result doesn't reach the model",
         "send each tool result back to the model under its own tool-call ID, in the next "
         "request; a retry needs its own result too.",
+    ),
+    "result_replaced": (
+        "The app changes or replaces a tool's result before the model sees it",
+        "the model got the app's own text under the tool-call ID instead of the tool's "
+        "message (an edited copy, or a loop guard's own text). If that's on purpose, check "
+        "the model is still told what happened; otherwise send the tool's own result back.",
     ),
     "slow_dropped": (
         "A slow tool's result never reaches the model",
@@ -349,7 +356,7 @@ class SweepReport:
             if counts[s]
         ]
         lines = [
-            f"AgentProbe sweep: {len(self.results)} scenarios ({', '.join(parts)}). "
+            f"AgentProbe sweep: {_count(len(self.results), 'scenario')} ({', '.join(parts)}). "
             f"{self._tools_header('none found')}"
         ]
         groups = self.causes()
@@ -603,6 +610,19 @@ _STATUS_WORDS = (
     ("n/a", "not applicable"),
 )
 _STATUSES = frozenset(status for status, _ in _STATUS_WORDS)
+
+
+def _some(items: Sequence[str], limit: int = 5) -> list[str]:
+    """At most *limit* items, the rest counted: a note that lists 20 names reads as noise."""
+    items = list(items)
+    if len(items) <= limit:
+        return items
+    return [*items[:limit], f"{len(items) - limit} more"]
+
+
+def _count(n: int, noun: str) -> str:
+    """``1 scenario``, ``2 scenarios``."""
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def _and(items: Sequence[str]) -> str:
@@ -972,6 +992,23 @@ def _last_human_text(messages: list[Any]) -> str:
     return ""
 
 
+def _turn_human_text(messages: list[Any]) -> str:
+    """The text of the last human message and of every human message since the model last
+    spoke: the user's question, any note the app adds after it (a host notice, a status
+    line), which can come last, and the question when the app puts an assistant message
+    of its own after it."""
+    texts: list[str] = []
+    for m in reversed(messages):
+        kind = getattr(m, "type", "")
+        if kind == "ai":
+            break
+        if kind == "human":
+            texts.append(message_text(m))
+    if not texts:
+        texts = [_last_human_text(messages)]
+    return "\n".join(reversed(texts))
+
+
 class _Policy:
     """Answers every intercepted model request for one scenario."""
 
@@ -1020,6 +1057,8 @@ class _Policy:
         #: (model calls, capped) when the scenario's own turn ended, before any follow-up.
         self.first_turn: tuple[int, bool] | None = None
         self.followup_seen = False
+        #: the follow-up turn was answered with a forced finishing call (its output is the app's)
+        self.followup_finished = False
         #: The follow-up question reached the model inside a tool result, not as the user's
         #: message (an app that answers a pending tool call with the next question).
         self.followup_as_tool_result = False
@@ -1196,6 +1235,18 @@ class _Policy:
             if self._has_code(n):
                 self.forced_code.add(n)
 
+    def _followup(self, kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> Any:
+        """The follow-up question's reply. A request that forces a tool call gets the same
+        finishing call as the first turn would (a real model can't answer it in text); its
+        output is the app's to shape, so the reply text isn't expected in the answer then."""
+        self.followup_seen = True
+        if kwargs.get("tool_choice") in ("any", "required"):
+            message = self._finish(kwargs, schemas)
+            if getattr(message, "tool_calls", None):
+                self.followup_finished = True
+                return self._issue(message)
+        return _ai(FOLLOWUP_REPLY)
+
     def _finish(self, kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> Any:
         """Reply, or, when the request forces a tool call, call a done-style tool."""
         if kwargs.get("tool_choice") in ("any", "required"):
@@ -1348,10 +1399,8 @@ class _Policy:
             ),
             None,
         )
-        human_text = message_text(messages[last_human]) if last_human is not None else ""
-        if self.followup_question in human_text:
-            self.followup_seen = True
-            return _ai(FOLLOWUP_REPLY)
+        if self.followup_question in _turn_human_text(messages):
+            return self._followup(kwargs, schemas)
         after = messages[last_human + 1 :] if last_human is not None else messages
         answered = any(getattr(m, "type", "") == "tool" for m in after)
         if not answered and self.issued:
@@ -1411,6 +1460,7 @@ class _Run:
     #: The scenario's question, to tell a reply from the question echoed back.
     question: str = ""
     covered: set[str] = field(default_factory=set)  # tool names a stub covered in this run
+    code: set[str] = field(default_factory=set)  # of those, the ones with code behind them
     #: Positional parameter names per stubbed plain-function tool, from its signature, so
     #: get_weather("Austin") and get_weather(city="Austin") are the same operation.
     params: dict[str, list[str]] = field(default_factory=dict)
@@ -1446,9 +1496,11 @@ def _stub_one(
     TypeError. A call from work that outlived an intercept block (a timed-out run, a
     thread it left running) is refused; a call from code outside any block runs the
     real tool."""
-    try:
+    from agentprobe._intercept import _langchain
+
+    if _langchain() is not None:  # cached: no failed import per tool
         from langchain_core.tools import BaseTool
-    except ImportError:  # pragma: no cover
+    else:
         BaseTool = None  # type: ignore[assignment,misc]  # noqa: N806
     if BaseTool is not None and isinstance(fn, BaseTool):
         clone = fn.model_copy()
@@ -1610,7 +1662,7 @@ class _Runner:
         )
 
     def run(self, policy: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
-        from agentprobe._intercept import covered_tool_names, current_scope
+        from agentprobe._intercept import code_tool_names, covered_tool_names, current_scope
         from agentprobe.probe import Probe
 
         sid = f"agentprobe-sweep-{uuid.uuid4().hex[:8]}"
@@ -1633,6 +1685,7 @@ class _Runner:
                     }
                     run = self._turns(p, policy, extra, rules)
                     run.covered = covered_tool_names() | self.registry
+                    run.code = code_tool_names() | set(self.registry)
                     run.params = params
                     run.refused = list(scope.refused) if scope is not None else []
                     return run
@@ -1691,11 +1744,16 @@ def _exc(result: Any) -> str | None:
     # redactor can't recognize it.
     raw = exc_text(e).strip()
     # Every line, joined: a message whose first line ends "last error:" has its reason on
-    # the next one.
-    lines = [line.strip() for line in _REDACTOR.text(raw).splitlines() if line.strip()]
+    # the next one. A traceback's ^^^^ / ~~~~ marker lines say nothing on their own.
+    lines = [
+        line.strip()
+        for line in _REDACTOR.text(raw).splitlines()
+        if line.strip() and line.strip().strip("^~ ")
+    ]
     text = " ".join(lines)
-    if len(text) > 160:  # cut at a word, and say so
-        text = text[:160].rsplit(" ", 1)[0] + "…"
+    if len(text) > 160:  # cut at a word, and say so; mid-word if a word would take it all
+        cut = text[:160].rsplit(" ", 1)[0]
+        text = (cut if len(cut) >= 120 else text[:160]) + "…"
     return f"{type(e).__name__}: {text}" if text else type(e).__name__
 
 
@@ -1728,6 +1786,8 @@ def _followup_note(run: _Run) -> str | None:
         )
     if exc:
         return f"the next question reached the model, but that turn ended with {exc}"
+    if run.policy.followup_finished:
+        return None  # a forced finishing call's output: the app shapes it
     if FOLLOWUP_REPLY not in str(getattr(run.followup, "answer", "")):
         return "the next question reached the model, but its reply wasn't returned"
     return None
@@ -1983,7 +2043,7 @@ def _forced_hint(names: set[str], code: set[str] = frozenset()) -> str:  # type:
     parts = []
     if unknown:
         one = len(unknown) == 1
-        which = repr(unknown[0]) if one else "one of " + _and([repr(n) for n in unknown])
+        which = repr(unknown[0]) if one else "one of " + _and(_some([repr(n) for n in unknown]))
         parts.append(
             f"If {which} is an output schema with no code behind it (pydantic-ai's structured "
             "output calls one 'final_result'; LangChain's ToolStrategy names it after its "
@@ -1994,7 +2054,8 @@ def _forced_hint(names: set[str], code: set[str] = frozenset()) -> str:  # type:
         )
     if known:
         parts.append(
-            f"{_and([repr(n) for n in known])} {'is a tool' if len(known) == 1 else 'are tools'} "
+            f"{_and(_some([repr(n) for n in known]))} "
+            f"{'is a tool' if len(known) == 1 else 'are tools'} "
             "with code (a tools_from entry or a LangChain tool the sweep found), so the sweep "
             "never calls it as an output schema."
         )
@@ -2005,8 +2066,9 @@ def _no_tools_note(policy: _Policy) -> str:
     if policy.forced_names and not policy.structured:
         return (
             "no tools were bound to any model request the sweep answered, so no tool scenarios "
-            f"ran. The agent forced a call to {_and(sorted(policy.forced_names))}, which no "
-            "stub covers, so the sweep answered in text (it never calls a function whose real "
+            "ran. The agent forced a call to "
+            f"{_and(_some(sorted(policy.forced_names)))}, which no stub covers, so the sweep "
+            "answered in text (it never calls a function whose real "
             "code could run), and the agent likely stopped there. "
             + _forced_hint(policy.forced_names, policy.forced_code)
         )
@@ -2045,6 +2107,19 @@ _NOT_ASKED = (
     "the model was never asked to act during this turn (a cached or canned reply, or "
     "only a router call?), so this scenario wasn't exercised"
 )
+
+
+def _not_asked(run: Any) -> str:
+    """Why nothing was scripted: the model wasn't called, or it was but no request bound a
+    tool the sweep could call (a binding not tied to its stub: see the normal-call rows)."""
+    n = run.policy.first_requests
+    if not n:
+        return _NOT_ASKED
+    return (
+        f"the model was asked {_count(n, 'time')}, but no request bound a tool the sweep can "
+        "call (see the tools' normal-call rows), so this scenario wasn't exercised"
+    )
+
 
 _UNVERIFIED = (
     "recovery unverified: the app replied without asking the model again after the tool "
@@ -2517,7 +2592,7 @@ def sweep(
     offered = [n for n in schemas if (tools is None or n in tools) and n not in output_tools]
     # A declared name with code behind it, whether or not a request forced it: refused, so
     # declaring a real tool can never quietly drop it from the tools that are tested.
-    conflicts = sorted(discovery.policy.output_conflicts | (set(output_tools) & discovery.covered))
+    conflicts = sorted(discovery.policy.output_conflicts | (set(output_tools) & discovery.code))
     if conflicts:
         raise ProbeError(
             f"output_tools names {_and([repr(n) for n in conflicts])}, which "
@@ -2527,10 +2602,12 @@ def sweep(
         )
     unbound = [n for n in output_tools if n not in discovery.policy.output_seen]
     if unbound:
+        bound = list(dict.fromkeys([*schemas, *sorted(discovery.policy.forced_names)]))
         report.notes.append(
             f"output_tools names {_and([repr(n) for n in unbound])}, which no request in the "
             "fault-free run bound, so it had no effect (check the name: the schema the "
-            f"agent binds is named in the request; it bound {_and(list(schemas)) or 'none'})."
+            "agent binds is named in the request; it bound "
+            f"{_and(_some(bound)) or 'none'})."
         )
     missing = [n for n in (tools or []) if n not in schemas]
     if missing and offered:
@@ -2646,12 +2723,13 @@ def sweep(
                 f"{tool}: all tool scenarios",
                 "untested",
                 "not run: no stub covers this tool (it isn't a LangChain tool instance the "
-                "sweep found). Register it with tools_from=['module:REGISTRY'] to test it",
+                "sweep found). Register it with tools_from=['module:REGISTRY'] to test it, or, "
+                "if it's an output schema with no code behind it, declare it in output_tools=",
                 kind="normal_call",
                 tool=tool,
             )
         )
-    if uncovered and (discovery.policy.models <= _SDK_MODELS):
+    if uncovered and not tools_from and (discovery.policy.models <= _SDK_MODELS):
         report.notes.append(
             "the agent calls the OpenAI SDK directly, so its tools are plain functions. Tools "
             "no stub covers were not run. Pass tools_from=['my_app.tools:TOOLS'] (the dict or "
@@ -3459,7 +3537,7 @@ def _judge_error_reply(
             f"under the tool-call ID of call {calls} the model got {shown!r}, not the tool's "
             "error message: the app changed the result or replaced it with its own text (a "
             "loop guard, say)",
-            ["not_delivered"],
+            ["result_replaced"],
         )
     if missing:
         if retry and missing == [1]:
@@ -3575,12 +3653,11 @@ def _model_scenarios(
                 status, detail, causes = _exercised(run, _crash(run, "invalid_args"))
                 if status != "untested" or target in passed or target == ranked[:3][-1]:
                     break
-                skipped.append(target)
+                # Its own reason (never offered, ended the turn, no result came back...).
+                why = detail.split(";")[0].removesuffix(", so this wasn't exercised")
+                skipped.append(f"{target}: {why}")
             if skipped:
-                detail = (
-                    f"{detail} ({_and(skipped)} didn't exercise it: no result for the call "
-                    "reached the model, so the next tool was used)"
-                )
+                detail = f"{detail} (tried first, not exercised: {'; '.join(skipped)})"
             report.results.append(
                 _result(
                     f"model sends invalid arguments to {target}",
@@ -3608,8 +3685,10 @@ def _model_scenarios(
                 )
             )
     else:
-        working = [t for t in covered if t not in unusable]
-        usable = working or covered
+        # By name, not the app's order: an app that keeps its tools in a set lists them in a
+        # different order each run, and the same app should get the same report.
+        working = sorted(t for t in covered if t not in unusable)
+        usable = working or sorted(covered)
         first = usable[0]
         args = args_for(first)
         if "batch" in wanted and not working:
@@ -3633,7 +3712,7 @@ def _model_scenarios(
             # Don't claim a reply the user never saw (an empty one fails in _result).
             stopped = "stopped" if _empty_answer(run.first) else "stopped with a reply"
             if run.policy.first_scripted == 0 and not _exc(run.first):
-                status, detail, causes = "untested", _NOT_ASKED, []
+                status, detail, causes = "untested", _not_asked(run), []
             elif run.policy.first_capped:
                 status, detail = (
                     "fail",
@@ -3686,7 +3765,7 @@ def _model_scenarios(
         status, detail, causes = _crash(run, "empty_reply", ok="handled")
         if status == "pass" and run.policy.first_scripted == 0:
             if names:
-                status, detail, causes = "untested", _NOT_ASKED, []
+                status, detail, causes = "untested", _not_asked(run), []
             else:
                 status, detail, causes = (
                     "n/a",

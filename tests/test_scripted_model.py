@@ -849,6 +849,44 @@ class TestEveryToolCallAnswered:
                 r.assert_every_tool_call_answered()
         assert r.assertions[-1].status == "unassessed"
 
+    @staticmethod
+    def _two_turns(*, answer_first: bool) -> Any:
+        """Turn 1 makes a tool call; turn 2 is a plain question on the same thread. When
+        the tool crashed in turn 1, the saved thread keeps the call with no result."""
+        steps = [script.tool_call("lookup", {"order_id": "1"}, id="a")]
+        steps += [script.reply("shipped")] if answer_first else []
+        with probe(enforce=False) as p:
+            bound = p.model(*steps, script.reply("Hello again."), max_calls=5)
+            llm = bound.langchain().bind_tools([lookup])
+            thread: list[Any] = []
+
+            def turn(q: str) -> str:
+                thread.append(HumanMessage(q))
+                ai = llm.invoke(thread)
+                thread.append(ai)
+                for c in ai.tool_calls:
+                    if not answer_first:
+                        raise RuntimeError("the tool crashed")
+                    thread.append(ToolMessage("shipped", tool_call_id=c["id"]))
+                    thread.append(llm.invoke(thread))
+                return str(thread[-1].content)
+
+            p.run(turn, "Where is order 1?")
+            r = p.run(turn, "Are you there?")
+            try:
+                r.assert_every_tool_call_answered()
+            except AssertionError:
+                pass
+        return r
+
+    def test_a_follow_up_turn_checks_the_calls_its_thread_carries(self):
+        assert self._two_turns(answer_first=True).assertions[-1].status == "pass"
+
+    def test_broken_control_a_follow_up_thread_with_an_unanswered_call(self):
+        record = self._two_turns(answer_first=False).assertions[-1]
+        assert record.status == "fail"
+        assert "a (from an earlier turn" in record.message
+
 
 class TestModelReceived:
     def _run(self, p: Any, *, bad_args: bool = True) -> Any:

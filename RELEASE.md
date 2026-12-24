@@ -114,6 +114,17 @@ Add a new section at the top with the release date and changes:
 - ...
 ```
 
+Check what changes for people upgrading:
+- The CI job **previous release's tests** (`nox -s previous_release`) runs the last
+  release's tests against this code. Every line for that release in
+  `.github/compat/expected_changes.txt` (a test allowed to fail, and why) must match a
+  changelog entry; a behaviour change that isn't listed fails the job.
+- `tests/test_saved_reports.py` loads the reports every earlier release saved, and sweeps
+  the same apps with this code: a scenario that newly fails against a saved sweep report
+  would fail users' `compare` gate after they upgrade.
+- If you keep real-app sweeps, run them with the last release and with this code, and
+  compare the saved reports with `python -m agentprobe compare OLD NEW`.
+
 ### 4. Open a PR, merge, tag
 
 ```bash
@@ -176,7 +187,21 @@ Don't re-run the release workflow for a tag after editing its notes: with
 `generate_release_notes: true`, a re-run replaces the existing notes, manual edits included. If a
 re-run is unavoidable (for example, an asset upload failed), redo the edits afterwards.
 
-### 6. Sync a maintenance release to main
+### 6. Save the release's reports
+
+Later versions are tested against the reports this release writes
+(`tests/test_saved_reports.py`). Write them with the published package, in a fresh
+environment, and open a PR adding the folder:
+
+```bash
+python -m venv /tmp/freeze && /tmp/freeze/bin/pip install "agentprobe-toolkit[langchain]==X.Y.Z" openai pytest
+/tmp/freeze/bin/python .github/scripts/freeze_reports.py tests/compat/reports
+```
+
+In the same PR, remove the previous release's lines from `.github/compat/expected_changes.txt`:
+the "previous release's tests" job now runs this release's tests.
+
+### 7. Sync a maintenance release to main
 
 For a patch published from a maintenance branch, prepare one PR from current
 `origin/main` for the entire release. Include any missing fixes and regression

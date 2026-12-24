@@ -379,7 +379,7 @@ def test_a_retry_of_the_failed_call_does_not_stand_in_for_the_other_call():
     report = sweep(retrying_agent, "What's the date and time?", include=["batch"])
     result = by_name(report.results)["two tool calls, one fails"]
     assert result.status == "untested", result
-    assert "server_date" in result.detail and "never returned" in result.detail
+    assert "server_time" in result.detail and "never returned" in result.detail
     with pytest.raises(AssertionError):
         report.assert_ok()
 
@@ -489,7 +489,7 @@ def test_a_call_that_runs_again_after_a_successful_retry_fails():
     report = sweep(retry_then_repeat, "What's the date and time?", include=["batch"])
     result = by_name(report.results)["two tool calls, one fails"]
     assert result.status == "fail", result
-    assert "ran again" in result.detail and "server_time" in result.detail
+    assert "ran again" in result.detail and "server_date" in result.detail
 
 
 def test_a_batch_run_in_reverse_order_still_passes():

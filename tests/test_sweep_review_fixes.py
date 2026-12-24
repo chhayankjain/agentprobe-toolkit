@@ -593,7 +593,9 @@ def test_a_rewrapped_error_message_still_counts_as_delivered():
         followup=False,
     )
     results = _results(report, "tool_error_reply")
-    assert results and not any("not_delivered" in r.causes for r in results), report.table()
+    assert results and not any(
+        {"not_delivered", "result_replaced"} & set(r.causes) for r in results
+    ), report.table()
 
 
 # ---- tools_catch_errors: the app retries a failed call itself --------------
@@ -1116,7 +1118,9 @@ def test_rewritten_tool_call_ids_still_count_as_delivered():
         tools_catch_errors={"lookup": "Error: temporarily unavailable"},
         followup=False,
     )
-    assert not [r for r in errors.results if "not_delivered" in r.causes], errors.table()
+    assert not [
+        r for r in errors.results if {"not_delivered", "result_replaced"} & set(r.causes)
+    ], errors.table()
 
 
 # ---- the follow-up question sent as a pending call's result ----------------
@@ -1196,7 +1200,7 @@ def test_a_longer_number_isnt_the_declared_message():
         followup=False,
     )
     results = _results(report, "tool_error_reply")
-    assert results and all("not_delivered" in r.causes for r in results), report.table()
+    assert results and all("result_replaced" in r.causes for r in results), report.table()
 
 
 # ---- the app replaces the model's answer with a canned message ---------------
@@ -1260,7 +1264,7 @@ def test_a_changed_error_message_isnt_taken_as_delivered():
         followup=False,
     )
     results = _results(report, "tool_error_reply")
-    assert results and all("not_delivered" in r.causes for r in results), report.table()
+    assert results and all("result_replaced" in r.causes for r in results), report.table()
 
 
 def test_a_message_inside_a_json_wrapper_is_delivered():
@@ -1274,7 +1278,11 @@ def test_a_message_inside_a_json_wrapper_is_delivered():
         tools_catch_errors={"lookup": "Error: line one\nline two"},
         followup=False,
     )
-    assert not [r for r in _results(report, "tool_error_reply") if "not_delivered" in r.causes]
+    assert not [
+        r
+        for r in _results(report, "tool_error_reply")
+        if {"not_delivered", "result_replaced"} & set(r.causes)
+    ]
 
 
 def _parallel_lookup_with_serial_planner(question: str) -> str:
@@ -1332,7 +1340,7 @@ def test_a_decimal_isnt_the_declared_message():
         followup=False,
     )
     results = _results(report, "tool_error_reply")
-    assert results and all("not_delivered" in r.causes for r in results), report.table()
+    assert results and all("result_replaced" in r.causes for r in results), report.table()
 
 
 # ---- a plain function that only shares a stubbed tool's name never runs ----------------

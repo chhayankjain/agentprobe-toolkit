@@ -112,7 +112,8 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
     lines = [
         f"### {heading(title)}: {verdict}",
         "",
-        f"**{len(results)} scenarios:** {', '.join(parts) or 'none ran'}. **Tools:** {tools}",
+        f"**{_count(len(results), 'scenarios')}:** {', '.join(parts) or 'none ran'}. "
+        f"**Tools:** {tools}",
     ]
     if report.untested_tools:
         n = len(report.untested_tools)
@@ -170,7 +171,7 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
     passed = s._passed_summary(results)
     if passed:
         lines += ["", f"Passed: {cell(passed, 1000)}."]
-    lines += ["", f"<details><summary>All {len(results)} scenarios</summary>", ""]
+    lines += ["", f"<details><summary>All {_count(len(results), 'scenarios')}</summary>", ""]
     used = sum(len(line) + 1 for line in lines)
     lines += _table(results, MAX_CHARS - used - 200)
     lines += ["", "</details>"]
@@ -191,7 +192,10 @@ def _table(results: Sequence[ScenarioResult], budget: int) -> list[str]:
             f"{cell(r.detail)} | {r.model_calls} | {r.tool_calls} |"
         )
         if used + len(row) + 1 > budget:
-            rows.append(f"| | *and {len(results) - n} more: see the full report* | | | |")
+            rows.append(
+                f"| | *and {len(results) - n} more: see the full report (the saved JSON report, "
+                "or the sweep's printed table in the job log)* | | | |"
+            )
             break
         rows.append(row)
         used += len(row) + 1
@@ -199,7 +203,8 @@ def _table(results: Sequence[ScenarioResult], budget: int) -> list[str]:
 
 
 def _count(n: int, word: str) -> str:
-    return f"{n} {word[:-1] if n == 1 and word == 'warnings' else word}"
+    """``1 warning``, ``2 warnings``; status words that aren't nouns (``passed``) as given."""
+    return f"{n} {word[:-1] if n == 1 and word in ('warnings', 'scenarios') else word}"
 
 
 def write_step_summary(markdown: str) -> bool:

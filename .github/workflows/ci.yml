@@ -98,6 +98,32 @@ jobs:
           AGENTPROBE_REQUIRE_AUTOGEN: "1"
         run: pytest tests/ --tb=short -m "not slow and not integration" -rs
 
+  previous-release:
+    # The last release's tests against this code, so a change that breaks what users
+    # already rely on shows up in the PR. An intended change is listed, with the reason,
+    # in .github/compat/expected_changes.txt.
+    name: previous release's tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the release tags
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install nox
+        run: |
+          python -m pip install --upgrade pip
+          pip install nox
+
+      - name: Run the previous release's tests
+        env:
+          AGENTPROBE_REQUIRE_CLIENTS: "1"
+        run: nox -s previous_release
+
   old-pytest:
     # pytest loads the plugin automatically, so installing AgentProbe must not
     # break a suite on pytest older than the plugin supports (8).

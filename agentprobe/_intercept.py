@@ -240,7 +240,8 @@ def _refusing(original: Any, what: str) -> Any:
             raise EndpointNotInterceptedError(
                 f"refused a request to {what}: AgentProbe doesn't intercept this API, so "
                 "the request was not sent to the real provider. It intercepts LangChain chat "
-                "models and OpenAI chat completions (client.chat.completions)."
+                "models, OpenAI chat completions (client.chat.completions) and LiteLLM's "
+                "completion()/acompletion()."
             )
 
     if inspect.iscoroutinefunction(original):
@@ -1406,10 +1407,10 @@ def schema_matches(obj: Any, fn: dict[str, Any]) -> bool:
     plain function) converts to: same description and arguments. A schema bound with
     ``strict=True`` is compared with the strict conversion (OpenAI's strict mode adds
     ``additionalProperties: false`` and makes every argument required)."""
-    try:
-        from langchain_core.utils.function_calling import convert_to_openai_function
-    except ImportError:  # pragma: no cover - needs the [langchain] extra
+    if _langchain() is None:  # cached: no failed import per request
         return False
+    from langchain_core.utils.function_calling import convert_to_openai_function
+
     params = fn.get("parameters", fn.get("input_schema"))
     for strict in (True, None) if fn.get("strict") else (None,):
         try:
@@ -1436,9 +1437,19 @@ def _function_specs(tools: Any) -> list[tuple[str, dict[str, Any], dict[str, Any
 
 
 def code_tool_names() -> set[str]:
-    """Names of the LangChain tool instances the sweep found and stubbed in this block:
-    tools with code behind them, whatever a request binds under that name."""
-    return set(_STATE.covered_tools)
+    """Names of the LangChain tool instances the sweep found and stubbed in this block that
+    have code behind them, whatever a request binds under that name. A tool built from a
+    schema alone (a ``StructuredTool`` with neither ``func`` nor ``coroutine``, as
+    LangChain's ``ToolStrategy`` binds a response format) has none: it's an output schema."""
+    return {
+        name for name, tools in _STATE.covered_tools.items() if any(_has_code(t) for t in tools)
+    }
+
+
+def _has_code(tool: Any) -> bool:
+    if hasattr(tool, "func") and hasattr(tool, "coroutine"):
+        return tool.func is not None or tool.coroutine is not None
+    return True  # a BaseTool subclass: its code is in _run / _arun
 
 
 def stubbed_tool_names(tools: Any) -> set[str]:
