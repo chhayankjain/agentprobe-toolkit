@@ -1,0 +1,215 @@
+name: AgentProbe failure sweep
+description: >-
+  Run your agent's AgentProbe tests offline, show which failure scenarios broke on the job
+  page, and on pull requests fail only on scenarios that newly fail compared with the base branch.
+author: AgentProbe contributors
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  tests:
+    description: pytest arguments that select the AgentProbe tests (a folder, file or -k expression).
+    default: tests
+  install:
+    description: >-
+      Command that installs your project and its test dependencies, run in the repository
+      (and, on pull requests, in the base branch's copy).
+    default: pip install -e .
+  python-version:
+    description: Python version to run the tests on (3.11 or later).
+    default: "3.12"
+  compare:
+    description: >-
+      On pull requests, also run the tests on the base branch and fail only on scenarios that
+      newly fail ("true"), or fail on any failure ("false").
+    default: "true"
+
+outputs:
+  regressed:
+    description: '"true" when the run failed: a scenario newly failed, or (without a comparison) any test failed.'
+    value: ${{ steps.verdict.outputs.regressed }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install AgentProbe and the project
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INSTALL: ${{ inputs.install }}
+      run: |
+        # The project first, then this action's AgentProbe over whatever version the
+        # project pins (a pin would otherwise bring an older AgentProbe back). The same
+        # version number can hold different code, so it's reinstalled, not skipped.
+        bash -c "$INSTALL"
+        python -m pip install "${ACTION_PATH}" pytest
+        python -m pip install --no-deps --force-reinstall "${ACTION_PATH}"
+
+    - name: Check the tests use this action's AgentProbe
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python - <<'PY'
+        import hashlib, os, pathlib, sys
+
+        def digest(root):
+            h = hashlib.sha256()
+            for f in sorted(root.rglob("*.py")):
+                h.update(str(f.relative_to(root)).encode() + b"\0" + f.read_bytes())
+            return h.hexdigest()
+
+        try:
+            import agentprobe
+        except ImportError:
+            sys.exit("::error::AgentProbe isn't importable after the install step")
+        used = pathlib.Path(agentprobe.__file__).parent
+        ours = pathlib.Path(os.environ["ACTION_PATH"]) / "agentprobe"
+        if digest(used) != digest(ours):
+            sys.exit(
+                f"::error::the tests would import the AgentProbe at {used} "
+                f"({agentprobe.__version__}), not this action's: another copy comes first "
+                "(one in the project or on PYTHONPATH, or a version something installed "
+                "after this action's). Results would come from another "
+                "version, so the tests weren't run."
+            )
+        PY
+
+    - name: Make this job's report key
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/agentprobe
+      run: |
+        # Reports name each test case by a hash keyed with this, so a case matches itself on
+        # the base branch even when parameters are reordered, and the hash says nothing
+        # about a parameter value outside this job.
+        mkdir -p "$DIR"
+        key=$(python -c "import secrets; print(secrets.token_hex(32))")
+        echo "::add-mask::$key"
+        (umask 077 && printf %s "$key" > "$DIR/key")
+
+    - name: Run the tests on this change
+      id: head
+      shell: bash
+      env:
+        AGENTPROBE_REPORT_DIR: ${{ runner.temp }}/agentprobe/head
+        JUNIT: ${{ runner.temp }}/agentprobe/head.xml
+        KEYFILE: ${{ runner.temp }}/agentprobe/key
+        TESTS: ${{ inputs.tests }}
+      run: |
+        set +e
+        AGENTPROBE_REPORT_KEY=$(cat "$KEYFILE") && export AGENTPROBE_REPORT_KEY
+        # TESTS is split the way a shell would (shlex), so quoted arguments such as
+        # -k "chat and not slow" stay one argument; then pytest runs as python -m pytest.
+        python -c 'import os, shlex, sys; os.execv(sys.executable, [sys.executable, "-m", "pytest", *shlex.split(os.environ["TESTS"]), "--junitxml=" + os.environ["JUNIT"]])'
+        echo "exit=$?" >> "$GITHUB_OUTPUT"
+
+    - name: Show the sweeps on the job page
+      shell: bash
+      env:
+        REPORTS: ${{ runner.temp }}/agentprobe/head
+      run: |
+        if compgen -G "$REPORTS/*.json" > /dev/null; then
+          python -m agentprobe summary "$REPORTS" > /dev/null
+        fi
+
+    - name: Run the tests on the base branch
+      id: base
+      if: github.event_name == 'pull_request' && inputs.compare == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        AGENTPROBE_REPORT_DIR: ${{ runner.temp }}/agentprobe/base
+        JUNIT: ${{ runner.temp }}/agentprobe/base.xml
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_DIR: ${{ runner.temp }}/agentprobe/base-src
+        BASE_VENV: ${{ runner.temp }}/agentprobe/base-venv
+        KEYFILE: ${{ runner.temp }}/agentprobe/key
+        INSTALL: ${{ inputs.install }}
+        TESTS: ${{ inputs.tests }}
+        GITHUB_STEP_SUMMARY: "" # the base run's results go into the comparison, not the page
+      run: |
+        set +e
+        # Without a valid run of the base branch there is no baseline: the verdict then
+        # fails on any failure, as on a push.
+        nobase() { echo "::warning::no comparison with the base branch: $1"; exit 0; }
+        git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+          || git fetch --no-tags --depth=1 origin "$BASE_SHA" \
+          || nobase "the base commit could not be fetched"
+        git worktree add --detach "$BASE_DIR" "$BASE_SHA" || nobase "git worktree add failed"
+        # Its own environment, so the base branch's install can't change this change's run.
+        python -m venv "$BASE_VENV" || nobase "could not create an environment"
+        export VIRTUAL_ENV="$BASE_VENV" PATH="$BASE_VENV/bin:$PATH"
+        cd "$BASE_DIR" || nobase "no base checkout"
+        bash -c "$INSTALL" || nobase "the install command failed on the base branch"
+        # This action's AgentProbe over any version the base branch pins, as for the change.
+        python -m pip install "${ACTION_PATH}" pytest \
+          && python -m pip install --no-deps --force-reinstall "${ACTION_PATH}" \
+          || nobase "could not install AgentProbe"
+        python -c 'import agentprobe' || nobase "AgentProbe isn't importable on the base branch"
+        AGENTPROBE_REPORT_KEY=$(cat "$KEYFILE") && export AGENTPROBE_REPORT_KEY
+        # TESTS is split the way a shell would (shlex), so quoted arguments such as
+        # -k "chat and not slow" stay one argument; then pytest runs as python -m pytest.
+        python -c 'import os, shlex, sys; os.execv(sys.executable, [sys.executable, "-m", "pytest", *shlex.split(os.environ["TESTS"]), "--junitxml=" + os.environ["JUNIT"]])'
+        code=$?
+        echo "exit=$code" >> "$GITHUB_OUTPUT"
+        # 0: passed, 1: some tests failed. Anything else (interrupted, a collection or
+        # usage error, no tests) leaves no baseline to compare with.
+        case "$code" in 0|1) ;; *) nobase "pytest exited $code on the base branch" ;; esac
+        [ -f "$JUNIT" ] || nobase "no test results from the base branch"
+        echo "ok=true" >> "$GITHUB_OUTPUT"
+
+    - name: Compare with the base branch
+      id: compare
+      if: steps.base.outputs.ok == 'true'
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/agentprobe
+      run: |
+        set +e
+        mkdir -p "$DIR/base" "$DIR/head"
+        python -m agentprobe compare "$DIR/base" "$DIR/head" --summary
+        echo "sweeps=$?" >> "$GITHUB_OUTPUT"
+        python -m agentprobe compare-tests "$DIR/base.xml" "$DIR/head.xml" --summary
+        echo "tests=$?" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: agentprobe-reports
+        path: ${{ runner.temp }}/agentprobe/*/*.json
+        if-no-files-found: ignore
+
+    - name: Verdict
+      id: verdict
+      shell: bash
+      env:
+        HEAD_EXIT: ${{ steps.head.outputs.exit }}
+        HEAD_JUNIT: ${{ runner.temp }}/agentprobe/head.xml
+        COMPARED: ${{ steps.base.outputs.ok == 'true' }}
+        SWEEPS: ${{ steps.compare.outputs.sweeps }}
+        TESTS_CHANGED: ${{ steps.compare.outputs.tests }}
+      run: |
+        fail() { echo "regressed=true" >> "$GITHUB_OUTPUT"; echo "::error::$1"; exit 1; }
+        case "$HEAD_EXIT" in
+          0|1) ;;
+          5) fail "pytest collected no tests: check the action's tests input" ;;
+          *) fail "pytest could not run the tests (exit $HEAD_EXIT)" ;;
+        esac
+        [ -f "$HEAD_JUNIT" ] || fail "pytest wrote no test results"
+        if [ "$COMPARED" = "true" ]; then
+          case "$SWEEPS:$TESTS_CHANGED" in
+            0:0) ;;
+            1:*) fail "a failure scenario newly fails: see the job summary" ;;
+            *:1) fail "a test newly fails compared with the base branch: see the job summary" ;;
+            *) fail "the comparison with the base branch could not run" ;;
+          esac
+        elif [ "$HEAD_EXIT" != "0" ]; then
+          fail "AgentProbe tests failed: see the job summary"
+        fi
+        echo "regressed=false" >> "$GITHUB_OUTPUT"

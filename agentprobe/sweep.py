@@ -38,11 +38,12 @@ import json
 import os
 import pathlib
 import re
+import sys
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ParamSpec
 
 from agentprobe._redaction import Redactor
 from agentprobe._text import exc_text, message_text
@@ -262,6 +263,16 @@ class SweepReport:
     notes: list[str] = field(default_factory=list)
     #: Tools the agent offered that weren't swept because of ``max_tools=``.
     untested_tools: list[str] = field(default_factory=list)
+    #: What ran the sweep: the pytest test's node ID with each parameter replaced by its
+    #: position, never a parameter value, when the report was saved through
+    #: ``AGENTPROBE_REPORT_DIR``. Empty otherwise.
+    label: str = ""
+    #: Which test case saved the report, for matching it across runs (see
+    #: ``AGENTPROBE_REPORT_KEY``): an opaque hash, empty when there's no safe one.
+    test_id: str = ""
+    #: Which key the ``test_id`` was made with: a hash of the key that reveals nothing
+    #: about it, empty without a key. Two reports with different ones can't be matched.
+    key_id: str = ""
 
     def _tools_header(self, empty: str) -> str:
         shown = (
@@ -468,6 +479,9 @@ class SweepReport:
             "complete": self.complete,
             "results": [{k: _copy(getattr(r, k)) for k in _RESULT_FIELDS} for r in self.results],
             "notes": [_REDACTOR.text(n) for n in self.notes],
+            "label": _REDACTOR.text(self.label),
+            "test_id": self.test_id,
+            "key_id": self.key_id,
         }
 
     @classmethod
@@ -482,6 +496,7 @@ class SweepReport:
             )
         _check(data, "report", {"tools": _STRS, "results": list})
         _check(data, "report", {"notes": _STRS, "untested_tools": _STRS}, optional=True)
+        _check(data, "report", {"label": str, "test_id": str, "key_id": str}, optional=True)
         results = []
         for i, r in enumerate(data["results"]):
             if not isinstance(r, Mapping):
@@ -502,6 +517,9 @@ class SweepReport:
             results=results,
             notes=list(data.get("notes", [])),
             untested_tools=list(data.get("untested_tools", [])),
+            label=data.get("label", ""),
+            test_id=data.get("test_id", ""),
+            key_id=data.get("key_id", ""),
         )
 
     def save(self, path: str | os.PathLike[str]) -> None:
@@ -2120,6 +2138,205 @@ def _wanted_kinds(include: Sequence[str] | None) -> frozenset[str]:
     return frozenset(kinds)
 
 
+_P = ParamSpec("_P")
+
+
+def _autosave(fn: Callable[_P, SweepReport]) -> Callable[_P, SweepReport]:
+    """Save each report to the directory in ``AGENTPROBE_REPORT_DIR``, when it's set (the
+    GitHub Action sets it), named after the pytest test that ran the sweep."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> SweepReport:
+        report = fn(*args, **kwargs)
+        folder = os.environ.get("AGENTPROBE_REPORT_DIR")
+        if folder:
+            question = args[1] if len(args) > 1 else kwargs.get("question", "")
+            _save_in(report, folder, _sweep_signature(str(question), kwargs))
+        return report
+
+    return wrapper
+
+
+#: ``AGENTPROBE_REPORT_KEY`` when this module was imported, usually before the app's code
+#: ran, in case the app scrubs ``*_KEY`` variables (see :func:`_report_key`).
+_KEY_AT_IMPORT = os.environ.get("AGENTPROBE_REPORT_KEY", "")
+
+
+def _report_key() -> str:
+    """The report key: from the environment, else as the pytest plugin saw it when pytest
+    started, else as it was when this module was imported."""
+    plugin = sys.modules.get("agentprobe.pytest_plugin")
+    return (
+        os.environ.get("AGENTPROBE_REPORT_KEY")
+        or getattr(plugin, "report_key", lambda: "")()
+        or _KEY_AT_IMPORT
+    )
+
+
+def _current_test() -> tuple[str, str | None]:
+    """What ran the sweep: (an identity safe to show; the full ID or None). A pytest test,
+    from the pytest plugin when it's loaded, otherwise from ``PYTEST_CURRENT_TEST`` (whose
+    display drops the parameters); outside pytest, the script (see :func:`_script_name`)."""
+    plugin = sys.modules.get("agentprobe.pytest_plugin")
+    shown = getattr(plugin, "current_test", lambda: None)()
+    if isinstance(shown, str):
+        return shown, getattr(plugin, "current_test_nodeid", lambda: None)()
+    # Only when this process is pytest: a script started from a test inherits the
+    # variable, and must be named as itself, not as that test.
+    test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0] if _is_pytest() else ""
+    if test:
+        return _without_params(test), test
+    script = _script_name()
+    return script, script or None
+
+
+def _is_pytest() -> bool:
+    """This process was started as pytest (``pytest`` or ``python -m pytest``)."""
+    path = pathlib.Path(sys.argv[0] if sys.argv else "")
+    return path.name in ("pytest", "py.test") or (
+        path.name == "__main__.py" and path.parent.name == "pytest"
+    )
+
+
+def _script_name() -> str:
+    """The script running outside pytest (``python tests/manual/sweep.py``): its path
+    relative to the working directory, or its file name when it's elsewhere, so the same
+    script has the same name on every run and no home folder is written. Empty for
+    ``python -c`` and an interactive session."""
+    argv0 = sys.argv[0] if sys.argv else ""
+    if not argv0 or argv0 == "-c" or argv0.startswith("-"):
+        return ""
+    path = pathlib.Path(argv0)
+    try:
+        return str(path.resolve().relative_to(pathlib.Path.cwd().resolve()))
+    except ValueError:
+        return path.name
+
+
+#: The sweep options that make two sweeps in one test different sweeps.
+_IDENTITY_OPTIONS = (
+    "tools",
+    "max_tools",
+    "include",
+    "tools_from",
+    "tools_catch_errors",
+    "output_tools",
+    "slow_tool",
+    "loop_cap",
+    "max_model_calls",
+    "over_budget",
+    "followup",
+    "text_reply",
+    "overrides",
+)
+
+
+def _sweep_signature(question: str, kwargs: Mapping[str, Any]) -> tuple[str, str]:
+    """(the question, the options that tell sweeps apart, as stable text)."""
+    options: dict[str, Any] = {}
+    for name in _IDENTITY_OPTIONS:
+        if name not in kwargs:
+            continue
+        value = kwargs[name]
+        if isinstance(value, Mapping):
+            value = sorted(str(k) for k in value)  # names only: values may be functions
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            value = sorted(str(v) for v in value)
+        elif not isinstance(value, (str, int, float, bool, type(None))):
+            value = type(value).__name__
+        options[name] = value
+    return question, json.dumps(options, sort_keys=True)
+
+
+#: Where a pytest node ID's parameters start: a ``[`` right after the test's name (the
+#: part after the first ``::``). Parameter IDs may themselves contain ``::`` or ``[``,
+#: so the ID is never split on ``::`` first; a ``[`` in a file path doesn't count.
+_PARAMS = re.compile(r"::[^\[\]:]+\[")
+
+
+def _parametrized(nodeid: str | None) -> bool:
+    return bool(nodeid) and _PARAMS.search(str(nodeid)) is not None
+
+
+def _without_params(nodeid: str) -> str:
+    m = _PARAMS.search(nodeid)
+    return nodeid[: m.end() - 1] if m else nodeid
+
+
+def _test_id(shown: str, nodeid: str | None, signature: tuple[str, str] = ("", "")) -> str:
+    """An opaque identity for one sweep in one test case, the same on every run, so its
+    report is matched with itself across runs: never by order or position.
+
+    With ``AGENTPROBE_REPORT_KEY`` set (the GitHub Action sets a random one per job), it's a
+    hash of the full test ID, the sweep's question and its options, keyed with it: stable
+    when parameters or sweeps are reordered, and meaningless outside that job. Without a
+    key, a parametrized test has none (positions shift when cases are reordered, and an
+    unkeyed hash of a parameter value could be guessed); another test is identified by its
+    name and the sweep's options (not the question, which may be private). Empty means the
+    report can't be matched safely, and ``compare`` refuses it."""
+    import hashlib
+    import hmac
+
+    question, options = signature
+    key = _report_key()
+    if key and nodeid:
+        text = "\x00".join((nodeid, question, options))
+        return hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()[:32]
+    if not shown or _parametrized(nodeid) or "[" in shown:
+        return ""
+    return hashlib.sha256("\x00".join((shown, options)).encode()).hexdigest()[:32]
+
+
+def _key_id() -> str:
+    """A fingerprint of ``AGENTPROBE_REPORT_KEY`` (empty without one): equal for reports
+    made with the same key, and useless for finding the key."""
+    import hashlib
+    import hmac
+
+    key = _report_key()
+    if not key:
+        return ""
+    return hmac.new(key.encode(), b"agentprobe report key id", hashlib.sha256).hexdigest()[:12]
+
+
+def _save_in(
+    report: SweepReport, folder: str, signature: tuple[str, str] = ("", "")
+) -> pathlib.Path:
+    """Save *report* in *folder*. No parameter value of the test is written anywhere: the
+    ``label`` shows parameters as positions (``test_chat[customer#0]``), and the file is
+    named by the report's ``test_id`` (see :func:`_test_id`). A second report with the same
+    identity (two sweeps in one test with the same question and options) can't be told
+    apart from the first: it's saved with ``-2``, ``-3`` and an empty ``test_id``, so
+    ``compare`` refuses it rather than pairing by order. Files are created exclusively, so
+    none is overwritten."""
+    import hashlib
+
+    shown, nodeid = _current_test()
+    report.label = shown
+    report.test_id = _test_id(shown, nodeid, signature)
+    report.key_id = _key_id()
+    stem = report.test_id[:16] or (
+        "p" + hashlib.sha256(shown.encode()).hexdigest()[:15] if shown else "sweep"
+    )
+    try:
+        pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+        for n in range(1, 10_000):
+            path = pathlib.Path(folder) / (f"{stem}.json" if n == 1 else f"{stem}-{n}.json")
+            if n > 1:
+                report.test_id = ""  # same identity as an earlier report: can't be matched
+            text = json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n"
+            try:
+                with path.open("x", encoding="utf-8") as f:
+                    f.write(text)
+                return path
+            except FileExistsError:
+                continue
+        raise ProbeError(f"AGENTPROBE_REPORT_DIR: too many reports named {stem}")
+    except OSError as e:
+        raise ProbeError(f"AGENTPROBE_REPORT_DIR: can't save the report: {exc_text(e)}") from e
+
+
+@_autosave
 def sweep(
     agent: Callable[..., Any],
     question: str,

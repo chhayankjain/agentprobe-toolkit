@@ -1,0 +1,25 @@
+name: Action
+
+# Runs this repository's GitHub Action (action.yml) on the sweep example, so a change to
+# the action, or to what it calls, is tried the way projects use it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the base commit, for the comparison on pull requests
+
+      - uses: ./
+        with:
+          tests: examples/sweep/test_sweep_support_bot.py -k hardened
+          install: pip install "langchain-openai>=1.1.14" "langgraph>=1.2.4"

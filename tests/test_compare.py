@@ -171,6 +171,50 @@ def test_identical_scenarios_are_compared_by_count_not_position():
     assert _names(compare(base, _report(_r("x", "pass"), _r("x", "pass"))).fixed) == ["x"]
 
 
+def _junit(path: Path, **cases: str) -> str:
+    body = "".join(
+        f'<testcase classname="tests.test_a" name="{name}">'
+        + ("" if outcome == "pass" else f"<{outcome} message='x'/>")
+        + "</testcase>"
+        for name, outcome in cases.items()
+    )
+    path.write_text(f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>')
+    return str(path)
+
+
+def test_compare_tests_finds_tests_that_newly_fail(tmp_path, capsys):
+    from agentprobe.compare import newly_failing_tests
+
+    base = _junit(tmp_path / "b.xml", test_x="failure", test_y="pass", test_z="skipped")
+    head = _junit(tmp_path / "h.xml", test_x="failure", test_y="error", test_new="failure")
+    assert newly_failing_tests(base, head) == ["tests.test_a::test_new", "tests.test_a::test_y"]
+    assert cli(["compare-tests", base, head]) == 1
+    assert "tests.test_a::test_y" in capsys.readouterr().out
+    assert cli(["compare-tests", base, base]) == 0
+
+
+def test_compare_tests_rejects_an_unreadable_file(tmp_path):
+    bad = tmp_path / "bad.xml"
+    bad.write_text("<testsuites")
+    with pytest.raises(SystemExit) as exc:
+        cli(["compare-tests", str(bad), str(bad)])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "xml", ["<report><result/></report>", "<testsuites></testsuites>", "<html><body/></html>"]
+)
+def test_compare_tests_rejects_xml_that_is_not_a_junit_report(tmp_path, xml, capsys):
+    good = _junit(tmp_path / "good.xml", test_x="pass")
+    other = tmp_path / "other.xml"
+    other.write_text(xml)
+    for args in (["compare-tests", good, str(other)], ["compare-tests", str(other), good]):
+        with pytest.raises(SystemExit) as exc:
+            cli(args)
+        assert exc.value.code == 2
+    assert "not a JUnit report" in capsys.readouterr().err
+
+
 def test_a_group_shows_its_counts_not_one_rows_status():
     """One of two identical scenarios newly failing read "fail -> fail"."""
     worse = compare(
@@ -185,6 +229,84 @@ def test_the_compare_table_is_bounded():
 
     head = _report(*[_r(f"tool_{i} times out", "fail", detail="x" * 300) for i in range(5_000)])
     assert len(compare(_report(), head).to_markdown()) <= MAX_CHARS
+
+
+def test_compare_tests_never_prints_a_parameter_value(tmp_path, capsys, monkeypatch):
+    private = "jane.doe-4111-1111-1111-1111"
+    base = _junit(tmp_path / "b.xml", test_x="pass")
+    head = tmp_path / "h.xml"
+    head.write_text(
+        '<testsuites><testsuite name="pytest" tests="3" failures="2">'
+        f'<testcase classname="tests.test_a" name="test_chat[{private}]"><failure/></testcase>'
+        '<testcase classname="tests.test_a" name="test_chat[other]"><failure/></testcase>'
+        '<testcase classname="tests.test_a" name="test_x"/>'
+        "</testsuite></testsuites>"
+    )
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert cli(["compare-tests", base, str(head), "--summary"]) == 1
+    out = capsys.readouterr().out
+    assert private not in out and private not in summary.read_text()
+    assert "tests.test_a::test_chat[…] (2 cases)" in out
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        '<testsuite name="pytest" tests="1" failures="1"></testsuite>',
+        '<testsuite name="pytest" tests="2" errors="1">'
+        '<testcase classname="a" name="b"/><testcase classname="a" name="c"/></testsuite>',
+        '<testsuite name="pytest" tests="x"><testcase classname="a" name="b"/></testsuite>',
+        # declares two failures, lists one failing case
+        '<testsuite name="pytest" tests="2" failures="2">'
+        '<testcase classname="a" name="b"><failure/></testcase></testsuite>',
+    ],
+)
+def test_compare_tests_rejects_a_report_whose_counts_disagree(tmp_path, suite):
+    bad = tmp_path / "bad.xml"
+    bad.write_text(f"<testsuites>{suite}</testsuites>")
+    good = _junit(tmp_path / "good.xml", test_x="pass")
+    with pytest.raises(SystemExit) as exc:
+        cli(["compare-tests", good, str(bad)])
+    assert exc.value.code == 2
+
+
+def test_a_real_pytest_report_with_every_outcome_is_accepted(tmp_path):
+    """pytest's own totals match its records for every outcome, teardown errors included."""
+    import subprocess
+    import sys
+
+    (tmp_path / "test_mix.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture\ndef bad_teardown():\n    yield\n    raise RuntimeError('x')\n\n"
+        "def test_pass(): pass\n"
+        "def test_fail(): assert False\n"
+        "def test_skip(): pytest.skip('no')\n"
+        "@pytest.mark.xfail\ndef test_xfail(): assert False\n"
+        "@pytest.mark.xfail(strict=True)\ndef test_xpass_strict(): pass\n"
+        "def test_teardown_after_fail(bad_teardown): assert False\n"
+    )
+    xml = tmp_path / "out.xml"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:agentprobe",
+            f"--junitxml={xml}",
+            str(tmp_path / "test_mix.py"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+    )
+    from agentprobe.compare import failed_tests
+
+    assert len(failed_tests(xml)) == 3  # test_fail, test_xpass_strict, test_teardown_after_fail
 
 
 def test_losing_every_tool_is_a_regression_and_losing_some_is_reported():

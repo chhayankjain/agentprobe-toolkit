@@ -167,6 +167,91 @@ them when it runs `tests/`. If the regular job shouldn't run them, have it skip 
 Every scenario is scripted, so there are no secrets to configure and no model output to vary: the
 same code gives the same result on every run.
 
+### Or use the GitHub Action
+
+The AgentProbe GitHub Action runs your AgentProbe tests, puts every sweep's report on the job page,
+and on a pull request runs the same tests on the base branch and fails only on scenarios that
+**newly** fail, so failures `main` already has don't block anyone. Your tests need no changes:
+`sweep(...).assert_ok()` is enough.
+
+```yaml
+# .github/workflows/agent-failures.yml
+name: Agent failure sweep
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the base commit, for the comparison
+      - uses: chhayankjain/agentprobe-toolkit@vX.Y.Z # pin to a release (or its commit)
+        with:
+          tests: tests/agent_failures # pytest arguments
+          install: pip install -e . # installs your project and its test dependencies
+```
+
+| Input | Default | |
+|---|---|---|
+| `tests` | `tests` | pytest arguments that select the AgentProbe tests, split like a shell command line: quote a multiword value (`tests -k "chat and not slow"`) |
+| `install` | `pip install -e .` | the command that installs your project, run in the repository and, on pull requests, in the base branch's copy |
+| `python-version` | `3.12` | 3.11 or later |
+| `compare` | `true` | on pull requests, compare with the base branch and fail only on new failures; `false` fails on any failure |
+
+It installs the AgentProbe version of the action's own release after your `install` command
+(LangChain, if your app uses it, comes from that command), so a version your project pins doesn't replace it; if the tests
+would still import another copy, it stops before running them. It needs only `contents: read`: it posts no comments, so it works on pull requests from forks. Each
+sweep's report is saved (`AGENTPROBE_REPORT_DIR`, below) and uploaded as the `agentprobe-reports`
+artifact. It runs on Linux and macOS runners.
+
+How it decides:
+
+- **On a push**, any test failure fails the job.
+- **On a pull request**, it also runs the tests on the base branch, in a separate checkout and a
+  separate Python environment, so neither install affects the other. The job fails when a sweep
+  scenario newly fails, or when any test fails on the pull request that didn't fail on the base
+  branch (compared test by test, so a new failure isn't hidden by a different failure the base
+  branch had). Failures the base branch already has don't fail it.
+- **Without a valid baseline**, it compares nothing and fails on any failure, as on a push: when
+  the base commit can't be fetched or installed, or when pytest on the base branch doesn't finish
+  with results (a collection error, an interrupted run, no tests).
+- pytest collecting no tests on the pull request, or a comparison that can't run, fails the job.
+
+The output `regressed` is `"true"` when it failed. *Since 1.11.*
+
+Without the action, set `AGENTPROBE_REPORT_DIR` to a folder: every `sweep()` then saves its report
+there. A report never holds a parameter value of the test, which may be private. Its `label`
+shows the test with each parameter replaced by its position
+(`tests/test_chat.py::test_chat[customer#0]`), for reading only. To match a test case across runs,
+each report has a `test_id`: with `AGENTPROBE_REPORT_KEY` set, a hash of the full test ID and the
+sweep's question and options, keyed with it, so each sweep is matched with itself even when
+parameters or sweeps are reordered, and the hash means nothing without the key. The action sets a
+random key per job for both runs. Without a key, a test without parameters is identified by its
+name and the sweep's options, and a parametrized test has no identity. A sweep run from a script
+outside pytest (`python tests/manual/agentprobe_sweep.py`) is identified by the script's path
+relative to the working directory. A report without an identity (a parametrized test without a key,
+a second sweep in the same test or script with the same question and options, or a sweep run from
+`python -c` or a notebook) can't be matched, so `compare` refuses the folders and says which and
+why, rather than pairing reports by order. Each report also records `key_id`, a fingerprint of the
+key that reveals nothing about it: folders made with different keys are refused, while a sweep
+whose question or options changed is compared as a new sweep (its failures count as new), and the
+output says so. The key is read when pytest starts and when AgentProbe
+is imported, so an app that clears `*_KEY` variables later doesn't lose it. A pull request whose
+sweep finds no tools at all, where the base branch found some, counts as a regression: the sweep no
+longer reaches the agent's tools. A second sweep in the same test gets
+`-2`, and an existing file is never overwritten. `python -m agentprobe summary FOLDER` adds the
+reports to the job page, `python -m agentprobe compare BASE_FOLDER HEAD_FOLDER` compares two runs
+report by report, and `python -m agentprobe compare-tests BASE.xml HEAD.xml` compares two pytest
+`--junitxml` files test by test.
+
 ### See the results on the job page
 
 In GitHub Actions, `report.write_github_summary()` adds the report to the job's summary page, so a
