@@ -74,6 +74,7 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
 - **No scenarios to write.** Every tool errors, times out, is rate limited and returns nothing; the model calls an unknown tool, sends invalid arguments, loops and replies with nothing.
 - **Nothing passes by accident.** A scenario the sweep couldn't exercise is reported as *not tested*, never as passed.
 - **Findings stay fixed.** Keep the scenario you fixed as a regression test ([below](#keep-what-it-finds-fixed)).
+- **It tests your code, not the model.** The sweep scripts the model's replies, so every run gives the same result and needs no key. What it checks is your app's own handling: whether a tool's error reaches the model, whether a loop is stopped, whether the user gets a reply. How a real model reasons about an error is a separate question, for tests that call a real model ([Real models in CI](https://agentprobe-toolkit.pages.dev/guides/ci/#real-models-in-ci)).
 
 Works with LangChain and LangGraph agents and apps that call the OpenAI Python SDK directly; plain-function tools are named once with `tools_from=` ([guide](https://agentprobe-toolkit.pages.dev/guides/sweep/)). *Experimental since 1.8: names, checks and output may change.*
 
