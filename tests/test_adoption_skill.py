@@ -65,3 +65,13 @@ def test_the_guard_and_test_run_offline_on_the_example(tmp_path: Path):
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "3 passed" in done.stdout
+
+
+def test_the_ci_example_runs_the_folder_the_skill_writes():
+    """The Action example must select the test the skill has people write, with the
+    conftest.py that blocks the network, or CI runs something else (or nothing)."""
+    text = SKILL.read_text()
+    written = set(re.findall(r"^# (tests/\S+)/[^/\s]+\.py$", text, re.M))
+    selected = re.findall(r"^\s+tests: (\S+)", text, re.M)
+    assert written and selected
+    assert all(path.rstrip("/") in written for path in selected), (selected, written)

@@ -206,7 +206,7 @@ jobs:
           fetch-depth: 0 # the base commit, for the comparison
       - uses: chhayankjain/agentprobe-toolkit@<release tag or its commit>
         with:
-          tests: tests/test_agent_failures.py # pytest arguments
+          tests: tests/agent_failures # the folder: the test and its network guard
           install: pip install -e ".[dev]" # installs the project and its test dependencies
 ```
 
