@@ -44,8 +44,11 @@ def tests(session: nox.Session) -> None:
         "langchain-openai",
         "pydantic-ai-slim[openai]",
         "anthropic",
+        # Pinned: LiteLLM releases often (a few releases on PyPI were once compromised),
+        # so the suite runs on a version that was checked. compat.yml tries the latest.
+        "litellm==1.115.0",
     )
-    # The scripted-model client tests (OpenAI SDK, pydantic-ai) must run, never skip.
+    # The scripted-model client tests (OpenAI SDK, pydantic-ai, LiteLLM) must run, never skip.
     session.env["AGENTPROBE_REQUIRE_CLIENTS"] = "1"
     # CI measures coverage on 3.12 only, through COVERAGE_ARGS.
     coverage = shlex.split(os.environ.get("COVERAGE_ARGS", ""))

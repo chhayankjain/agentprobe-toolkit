@@ -103,7 +103,8 @@ CAUSES: dict[str, tuple[str, str]] = {
         "Tool code ran outside AgentProbe",
         "a tool result reached the model without going through the stub, so real tool code "
         "may have run. The sweep stopped. Register the code that answered the call with "
-        "tools_from, or use a LangChain tool. If the agent's argument validation answered "
+        "tools_from (or, in a LangChain app, use a LangChain tool). If the agent's argument "
+        "validation answered "
         "instead (LangChain's handle_validation_error, for one), give the tool arguments "
         "that pass it with overrides=.",
     ),
@@ -2090,12 +2091,14 @@ def sweep(
                 f"the agent asked {_and(discovery.refused)} for a reply, which the sweep "
                 "doesn't intercept, so there was nothing to script. Those requests were "
                 "refused, not sent to the real provider. The sweep intercepts LangChain chat "
-                "models and OpenAI chat completions (client.chat.completions.create). "
+                "models, OpenAI chat completions (client.chat.completions.create) and "
+                "LiteLLM's completion()/acompletion(). "
                 f"(result: {result})"
             )
         raise ProbeError(
             "the agent never called a chat model the sweep intercepts (a LangChain chat "
-            "model, or OpenAI chat completions: client.chat.completions.create), so there "
+            "model, OpenAI chat completions: client.chat.completions.create, or LiteLLM's "
+            "completion()/acompletion()), so there "
             f"was nothing to script. Check that the agent ran (result: {result})"
         )
     if discovery.policy.forced_without_finish:

@@ -402,6 +402,30 @@ raise `TypeError` the way the real function would. If the agent copied the dict 
 import time, point at that copy instead; see
 [Use AgentProbe with an existing app](existing-app.md#2-replace-names-where-theyre-used).
 
+## Agents that call LiteLLM
+
+*Since 1.11.* `litellm.completion()` and `litellm.acompletion()` are intercepted for every
+provider (an OpenAI, Anthropic or Ollama model, say), streaming included, as are calls through a
+`litellm.Router` and a `completion` imported before the sweep (`from litellm import completion`).
+The sweep answers through LiteLLM's own mock path, so your code gets LiteLLM's usual
+`ModelResponse` or stream and nothing is sent. Frameworks that call models through LiteLLM are
+covered the same way. Plain-function tools are named with `tools_from=`, as for the OpenAI SDK
+above. No LangChain is needed.
+
+`litellm.responses()` and `litellm.text_completion()` (and their async forms) are refused, never
+sent, like the OpenAI APIs the sweep doesn't serve. A request with your own `mock_response` is
+left alone. AgentProbe never imports LiteLLM itself (importing it can download its price list):
+it hooks LiteLLM when your app has imported it, or the moment it does. To keep that download
+out of your tests too, set `LITELLM_LOCAL_MODEL_COST_MAP=True`: LiteLLM then uses the copy it
+ships. A scripted step with
+computed arguments can't be served through `acompletion()` yet: instead of blocking the event
+loop, the request is recorded as unsupported, which fails the gate even if your app catches the
+error, and `UnsupportedModelRequest` is raised. LiteLLM's logging callbacks (Langfuse, your own
+loggers) never see a served request, since its conversation is scripted; where LiteLLM wouldn't
+skip them (`litellm.global_disable_no_log_param`, a callback with `runs_on_no_log_requests`), the
+request is refused instead. LiteLLM's cache is neither read nor written for a
+request the sweep answers, so a cached reply can't stand in for the scripted one.
+
 ## Steering routers
 
 Many apps call a model before the agent that uses tools:
@@ -487,8 +511,9 @@ hard isolation, run the sweep in its own process.
 
 ## Limits
 
-- LangChain and LangGraph models and tools, and the OpenAI SDK's chat completions. The Anthropic
-  SDK, LiteLLM, the OpenAI Responses API, embeddings and non-chat LLMs aren't intercepted.
+- LangChain and LangGraph models and tools, the OpenAI SDK's chat completions, and LiteLLM's
+  `completion()`/`acompletion()` (*since 1.11*). The Anthropic SDK, the OpenAI Responses API
+  (directly or through `litellm.responses()`), embeddings and non-chat LLMs aren't intercepted.
   While the sweep runs, a request to the Responses API, the OpenAI completions API or the
   Anthropic SDK is refused, never sent to the provider, and the sweep's error names the API.
   A model-reply request through those two SDKs that the sweep didn't serve, such as one through a
@@ -500,8 +525,8 @@ hard isolation, run the sweep in its own process.
   (`"refused:client.responses.create()"`) works too, and IDs in a path are placeholders
   (`"refused:POST /threads/{thread_id}/runs"`). Batch
   jobs (OpenAI's `/batches`, Anthropic's `/messages/batches`) aren't blocked: they reach the
-  provider and start real, billed work. Other clients aren't covered: LiteLLM's own HTTP calls,
-  Google's SDK, Bedrock and websocket APIs still reach the network, so keep it blocked in tests.
+  provider and start real, billed work. Other clients aren't covered: Google's SDK, Bedrock and
+  websocket APIs still reach the network, so keep it blocked in tests.
 - Infrastructure your app needs at runtime (a database checkpointer, a memory service) still
   needs a test stand-in; see [Use AgentProbe with an existing app](existing-app.md).
 - Model-provider errors (a 429 from the model) aren't swept: interception skips the provider

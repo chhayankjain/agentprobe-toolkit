@@ -31,7 +31,9 @@ calls straight to the original code, until all of it has finished. Then everythi
 restored. Each wrapper keeps its own reference to the original it delegates to, so a
 call that is in progress while the patches are removed still completes normally.
 
-Limits: the Anthropic SDK, LiteLLM, embeddings and non-chat LLMs are not intercepted;
+Intercepted: LangChain chat models and tools, the OpenAI SDK's chat completions, and
+LiteLLM's completion()/acompletion(). Limits: the Anthropic SDK, the OpenAI Responses API,
+raw HTTP to a provider, embeddings and non-chat LLMs are not intercepted;
 one block at a time per process; a streamed response arrives as one chunk. Not
 attributed: work handed to a thread that existed before the block through the app's
 own queue, callbacks scheduled with ``loop.call_soon``/``call_later``, and other
@@ -48,11 +50,13 @@ import contextvars
 import functools
 import gc
 import importlib
+import importlib.abc
 import importlib.metadata
 import importlib.util
 import inspect
 import json
 import re
+import sys
 import threading
 import time
 import uuid
@@ -405,6 +409,15 @@ class _Route:
         assert self._respond is not None
         return self._respond(owner, list(messages), kwargs)
 
+    @property
+    def script(self) -> Any:
+        """The scripted model serving requests, or None for the sweep's policy."""
+        return self._chat.script if self._chat is not None else self._script
+
+    def computes(self) -> bool:
+        """The scripted step the next request gets has computed arguments."""
+        return self.script is not None and bool(self.script._next_step_computes())
+
     async def aresult(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
         """:meth:`result` for an async caller. A scripted step whose arguments are computed
         runs the user's function, which may block: it runs off the event loop, so the run's
@@ -750,6 +763,206 @@ def _openai_response(message: Any, kwargs: dict[str, Any], *, parse: bool) -> An
     return completion
 
 
+# ---- LiteLLM ---------------------------------------------------------------------------
+#
+# Every public LiteLLM call goes through its ``@client`` decorator, which calls
+# ``litellm.utils.function_setup`` (looked up when it's called) and then the real function
+# with the kwargs it returns. For ``completion``/``acompletion``, the intercept puts its reply
+# there as ``mock_response``: LiteLLM's own mock path then returns it, as a ModelResponse or
+# a stream, for every provider, and nothing is sent. Functions imported before the block
+# (``from litellm import completion``) go through the same decorator, so they're covered.
+
+#: LiteLLM calls that ask a model for a reply the intercept doesn't serve: refused.
+_LITELLM_REFUSED = {
+    "text_completion": "litellm.text_completion()",
+    "atext_completion": "litellm.atext_completion()",
+    "responses": "litellm.responses()",
+    "aresponses": "litellm.aresponses()",
+}
+
+
+class LiteLLM:
+    """Names LiteLLM as the model client in the sweep's notes."""
+
+
+#: LiteLLM's lists of logging callbacks, global and per request.
+_LITELLM_CALLBACK_LISTS = (
+    "callbacks",
+    "success_callback",
+    "_async_success_callback",
+    "failure_callback",
+    "_async_failure_callback",
+    "input_callback",
+    "_async_input_callback",
+    "service_callback",
+)
+
+
+def _litellm_unlogged_reason(kwargs: dict[str, Any]) -> str | None:
+    """Why LiteLLM would log this request despite "no-log", or None when it won't."""
+    litellm = sys.modules["litellm"]
+    logging_cls = getattr(
+        sys.modules.get("litellm.litellm_core_utils.litellm_logging"), "Logging", None
+    )
+    if logging_cls is None or not hasattr(logging_cls, "should_run_callback"):
+        return "this LiteLLM version can't skip logging for one request"
+    if getattr(litellm, "global_disable_no_log_param", False):
+        return "litellm.global_disable_no_log_param is set"
+    for source, names in ((litellm, _LITELLM_CALLBACK_LISTS), (kwargs, _LITELLM_CALLBACK_LISTS)):
+        for attr in names:
+            found = kwargs.get(attr) if source is kwargs else getattr(source, attr, None)
+            for callback in found if isinstance(found, (list, tuple)) else ():
+                if getattr(callback, "runs_on_no_log_requests", False):
+                    return f"the logging callback {type(callback).__name__} runs on no-log requests"
+    return None
+
+
+def _no_op(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+def _litellm_setup(original: Any) -> Any:
+    def function_setup(
+        call_type: Any, rules_obj: Any, start_time: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        name = str(getattr(call_type, "value", call_type))
+        if (name not in ("completion", "acompletion") and name not in _LITELLM_REFUSED) or (
+            kwargs.get("mock_response") is not None  # the app's own mock: nothing is sent
+        ):
+            return original(call_type, rules_obj, start_time, *args, **kwargs)
+        action, scope = _decide()
+        if action == "refuse":
+            raise _closed("a LiteLLM request")
+        if action != "route" or scope is None or scope.route is None:
+            return original(call_type, rules_obj, start_time, *args, **kwargs)
+        if name not in _LITELLM_REFUSED:
+            # A served reply is scripted: LiteLLM's logging callbacks (tracing services,
+            # the app's own loggers) must never get it. LiteLLM's "no-log" flag skips them,
+            # set before it builds the request's logging object; where LiteLLM wouldn't
+            # honor it, the request is refused instead of served.
+            unlogged = _litellm_unlogged_reason(kwargs)
+            if unlogged:
+                what = f"litellm.{name}() ({unlogged})"
+                if what not in scope.refused:
+                    scope.refused.append(what)
+                raise EndpointNotInterceptedError(
+                    f"refused {what}: its logging would get the scripted conversation, so "
+                    "the request was neither served nor sent."
+                )
+            kwargs = {**kwargs, "no-log": True}
+        logging_obj, call_kwargs = original(call_type, rules_obj, start_time, *args, **kwargs)
+        if name in _LITELLM_REFUSED:
+            what = _LITELLM_REFUSED[name]
+            if what not in scope.refused:
+                scope.refused.append(what)
+            raise EndpointNotInterceptedError(
+                f"refused {what}: the intercept serves LiteLLM's completion() and acompletion() "
+                "only, so this request was not sent to the real provider."
+            )
+        model = args[0] if args else call_kwargs.get("model")
+        messages = args[1] if len(args) > 1 else call_kwargs.get("messages")
+        if name == "acompletion" and scope.route.computes():
+            # Recorded on the script before raising, so the gate fails even when the app
+            # catches the error and carries on.
+            raise scope.route.script._reject_unsupported(
+                [normalize(m) for m in from_openai(messages)],
+                tool_names(call_kwargs.get("tools")),
+                "langchain",
+                "a scripted step with computed arguments can't be served through LiteLLM's "
+                "acompletion() yet: the function could block the event loop past the run's "
+                "deadline. Use fixed arguments, or litellm.completion().",
+            )
+        request = {
+            k: call_kwargs[k]
+            for k in ("tools", "tool_choice", "response_format", "parallel_tool_calls")
+            if _given(call_kwargs.get(k))
+        }
+        message = scope.route.result(LiteLLM(), from_openai(messages), request)
+        response = sys.modules["litellm"].ModelResponse(**_payload(message, model))
+        # LiteLLM's cache is checked after this hook: a cached reply would replace the
+        # scripted one while the call log says it was served, and the scripted reply would
+        # be stored for later real calls. Neither read nor write it for this request.
+        cache = call_kwargs.get("cache")
+        cache = {**(cache if isinstance(cache, dict) else {}), "no-cache": True, "no-store": True}
+        # "no-log" covers LiteLLM's success and failure callbacks, not its pre-call hook
+        # (log_pre_api_call, which gets the request): skipped for this request only. It
+        # only records details for those logs, which this request doesn't get.
+        for hook in ("pre_call", "async_pre_call"):
+            if callable(getattr(logging_obj, hook, None)):
+                setattr(logging_obj, hook, _no_op)
+        return logging_obj, {
+            **call_kwargs,
+            "mock_response": response,
+            "cache": cache,
+            "no-log": True,
+        }
+
+    function_setup.__agentprobe_original__ = original  # type: ignore[attr-defined]
+    return function_setup
+
+
+def _patch_litellm(utils: Any) -> None:
+    """Route ``utils.function_setup`` (``litellm.utils``) through the intercept."""
+    original = getattr(utils, "function_setup", None)
+    if getattr(original, "__agentprobe_original__", None) is not None:
+        return  # already patched
+    if not callable(original):
+        raise ProbeError(
+            f"intercept() can't run with litellm {_version('litellm')}: "
+            "litellm.utils.function_setup is missing, so LiteLLM requests couldn't be "
+            "intercepted. Use a litellm version AgentProbe is tested against."
+        )
+    _STATE.module_originals.append((utils, "function_setup", original))
+    utils.function_setup = _litellm_setup(original)
+
+
+class _LiteLLMImport(importlib.abc.MetaPathFinder):
+    """Patches ``litellm.utils`` when the app imports LiteLLM during a block. AgentProbe
+    never imports LiteLLM itself: importing it can download its model price list."""
+
+    def find_spec(self, name: str, path: Any, target: Any = None) -> Any:
+        if name != "litellm.utils":
+            return None
+        for finder in sys.meta_path:
+            if finder is self or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(name, path, target)
+            if spec is not None:
+                break
+        else:
+            return None
+        loader = spec.loader
+        exec_module = getattr(loader, "exec_module", None)
+        if loader is None or exec_module is None:
+            return spec
+
+        def exec_and_patch(module: Any) -> None:
+            exec_module(module)
+            if _STATE.originals:  # still installed
+                _patch_litellm(module)
+
+        setattr(loader, "exec_module", exec_and_patch)  # noqa: B010 - an instance override
+        return spec
+
+
+_LITELLM_IMPORT = _LiteLLMImport()
+
+
+def _check_litellm() -> None:
+    """Fail before anything is patched if an imported LiteLLM lacks the hook."""
+    utils = sys.modules.get("litellm.utils")
+    if utils is not None and not callable(getattr(utils, "function_setup", None)):
+        _patch_litellm(utils)  # raises the error naming what's missing
+
+
+def _install_litellm() -> None:
+    utils = sys.modules.get("litellm.utils")
+    if utils is not None:
+        _patch_litellm(utils)
+    elif importlib.util.find_spec("litellm") is not None and _LITELLM_IMPORT not in sys.meta_path:
+        sys.meta_path.insert(0, _LITELLM_IMPORT)
+
+
 def _decide() -> tuple[str, _Scope | None]:
     """How to treat a call right now: ("route", scope), ("refuse", scope) or ("original", None)."""
     scope = _SCOPE.get()
@@ -820,6 +1033,7 @@ def _scan_tools() -> None:
 def _install() -> None:
     if _STATE.originals:
         return
+    _check_litellm()
     sdk = _openai_classes()
     thread_start_original = threading.Thread.start
     pool_submit = concurrent.futures.ThreadPoolExecutor.submit
@@ -1133,6 +1347,7 @@ def _install() -> None:
                 getattr(transport, "request"), sdk_name
             )
 
+    _install_litellm()
     for (cls, attr), fn in patched.items():
         # (had it in its own __dict__, the raw entry to put back)
         _STATE.originals[(cls, attr)] = (attr in cls.__dict__, cls.__dict__.get(attr))
@@ -1141,6 +1356,8 @@ def _install() -> None:
 
 
 def _uninstall() -> None:
+    if _LITELLM_IMPORT in sys.meta_path:
+        sys.meta_path.remove(_LITELLM_IMPORT)
     for module, attr, original in reversed(_STATE.module_originals):
         setattr(module, attr, original)
     _STATE.module_originals = []
