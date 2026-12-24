@@ -178,6 +178,7 @@ include = [
     "/LICENSE",
     "/CHANGELOG.md",
     "/CITATION.cff",
+    "/action.yml",
     "/pyproject.toml",
 ]
 

@@ -135,11 +135,59 @@ class _TestState:
     phases: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
+#: ``AGENTPROBE_REPORT_KEY`` as it was when pytest started, before any test or app code ran:
+#: an app that scrubs ``*_KEY`` variables can't take it away from the sweeps' reports.
+_REPORT_KEY = os.environ.get("AGENTPROBE_REPORT_KEY", "")
+
+
+def report_key() -> str:
+    """The report key as set when pytest started (empty if none was)."""
+    return _REPORT_KEY
+
+
+#: The test running now: (its identity without parameter values, its full node ID).
+_CURRENT: tuple[str, str] | None = None
+
+
+def current_test() -> str | None:
+    """The running test's node ID with each parameter replaced by its position
+    (``tests/test_chat.py::test_chat[user#0]``): safe to show, since a parameter value
+    may be private. None outside a test."""
+    return _CURRENT[0] if _CURRENT else None
+
+
+def current_test_nodeid() -> str | None:
+    """The running test's full node ID, parameter values included: for a keyed hash
+    that matches the same case across runs, never to be shown or saved."""
+    return _CURRENT[1] if _CURRENT else None
+
+
+def _test_identity(item: Any) -> str:
+    indices = getattr(getattr(item, "callspec", None), "indices", None) or {}
+    # The test's own name, without parameter IDs (which may contain "[" or "::").
+    base = item.nodeid[: -len(item.name)] + item.originalname if indices else item.nodeid
+    if not indices:
+        return str(base)
+    return f"{base}[{','.join(f'{name}#{i}' for name, i in sorted(indices.items()))}]"
+
+
 if _SUPPORTED:
     _STATE = pytest.StashKey[_TestState]()
     _ENTRIES = pytest.StashKey[list[dict[str, Any]]]()
     _SUMMARY = pytest.StashKey[bool]()  # write the GitHub Actions job summary
     _PAGE = pytest.StashKey[list[dict[str, Any]]]()  # the job page's entries
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_protocol(
+        item: pytest.Item, nextitem: Any
+    ) -> Generator[None, object, object]:
+        """Note which test is running, for sweeps that save their report."""
+        global _CURRENT
+        _CURRENT = (_test_identity(item), item.nodeid)
+        try:
+            return (yield)
+        finally:
+            _CURRENT = None
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:

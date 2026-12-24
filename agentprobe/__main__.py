@@ -8,7 +8,11 @@ from collections.abc import Sequence
 USAGE = """usage: python -m agentprobe COMMAND
 
 commands:
-  compare BASE HEAD   compare two saved sweep reports (python -m agentprobe compare -h)"""
+  compare BASE HEAD   compare two saved sweep reports (python -m agentprobe compare -h)
+  compare-tests BASE.xml HEAD.xml
+                      compare two pytest --junitxml files: exit 1 when a test newly fails
+  summary REPORT...   add saved sweep reports (files or folders) to the GitHub Actions
+                      job summary, and print them as Markdown"""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -17,8 +21,53 @@ def main(argv: Sequence[str] | None = None) -> int:
         from agentprobe.compare import main as compare
 
         return compare(args[1:])
+    if args and args[0] == "compare-tests":
+        from agentprobe.compare import tests_main
+
+        return tests_main(args[1:])
+    if args and args[0] == "summary":
+        return _summary(args[1:])
     print(USAGE, file=sys.stderr if args else sys.stdout)
     return 2 if args and args[0] not in ("-h", "--help") else 0
+
+
+def _summary(paths: Sequence[str]) -> int:
+    from pathlib import Path
+
+    from agentprobe.errors import ProbeError
+    from agentprobe.sweep import SweepReport
+
+    usage = (
+        "usage: python -m agentprobe summary REPORT...\n\n"
+        "Print each saved sweep report (a .json file, or a folder of them) as Markdown and\n"
+        "add it to the GitHub Actions job summary ($GITHUB_STEP_SUMMARY; no-op elsewhere)."
+    )
+    if any(p in ("-h", "--help") for p in paths):
+        print(usage)
+        return 0
+    if not paths:
+        print(usage, file=sys.stderr)
+        return 2
+    files = []
+    for p in map(Path, paths):
+        files += sorted(p.glob("*.json")) if p.is_dir() else [p]
+    if not files:
+        print(
+            f"python -m agentprobe summary: error: no reports (*.json) in {', '.join(paths)}",
+            file=sys.stderr,
+        )
+        return 2
+    for path in files:
+        try:
+            report = SweepReport.load(path)
+        except (OSError, ProbeError) as e:
+            print(f"python -m agentprobe summary: error: {e}", file=sys.stderr)
+            return 2
+        name = report.label or path.stem
+        title = f"AgentProbe sweep: {name}" if len(files) > 1 else "AgentProbe sweep"
+        print(report.to_markdown(title))
+        report.write_github_summary(title)
+    return 0
 
 
 if __name__ == "__main__":

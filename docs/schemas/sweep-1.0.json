@@ -149,6 +149,18 @@
         "type": "string"
       },
       "description": "Notes printed with the report. Redacted."
+    },
+    "label": {
+      "type": "string",
+      "description": "What ran the sweep, for display: the pytest test's node ID with each parameter replaced by its position (test_chat[customer#0]), never a parameter value, when the report was saved through AGENTPROBE_REPORT_DIR. Empty otherwise. Optional."
+    },
+    "test_id": {
+      "type": "string",
+      "description": "Which test case saved the report, for matching it across runs: an opaque hash (keyed with AGENTPROBE_REPORT_KEY when set). Empty when there is no safe identity (a parametrized test without a key). Optional."
+    },
+    "key_id": {
+      "type": "string",
+      "description": "A fingerprint of the key the test_id was made with (a hash that reveals nothing about the key), empty without one. Reports with different ones can't be matched. Optional."
     }
   }
 }
