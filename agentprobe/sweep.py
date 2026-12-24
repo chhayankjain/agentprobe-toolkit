@@ -405,6 +405,22 @@ class SweepReport:
             )
         return "\n".join(lines)
 
+    def to_markdown(self, title: str = "AgentProbe sweep") -> str:
+        """The report as Markdown, for a GitHub Actions job summary or a PR comment: the
+        problems found with the usual fix for each, the scenarios that need a look, and
+        every scenario in a collapsed table. Redacted like the printed report, with app
+        text HTML-escaped and the whole bounded in size."""
+        from agentprobe._github_summary import sweep_markdown
+
+        return sweep_markdown(self, title)
+
+    def write_github_summary(self, title: str = "AgentProbe sweep") -> bool:
+        """Add :meth:`to_markdown` to the GitHub Actions job summary. Outside GitHub
+        Actions (``GITHUB_STEP_SUMMARY`` unset) it writes nothing and returns False."""
+        from agentprobe._github_summary import write_step_summary
+
+        return write_step_summary(self.to_markdown(title))
+
     def result(self, key: str) -> ScenarioResult:
         """One scenario's result, by its name or by its kind when only one scenario of that
         kind ran (``report.result("stuck")``), for checks of your own on it."""

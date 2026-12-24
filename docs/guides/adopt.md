@@ -164,3 +164,23 @@ them when it runs `tests/`. If the regular job shouldn't run them, have it skip 
 
 Every scenario is scripted, so there are no secrets to configure and no model output to vary: the
 same code gives the same result on every run.
+
+### See the results on the job page
+
+In GitHub Actions, `report.write_github_summary()` adds the report to the job's summary page, so a
+reviewer sees which failure scenarios failed, and the usual fix for each, without opening the log.
+Outside GitHub Actions it writes nothing. Write the summary before `assert_ok()`, which raises on
+a failure:
+
+```py
+def test_chat_survives_standard_agent_failures():
+    report = sweep(chat, "Where is order 42?")
+    report.write_github_summary(title="Chat agent")
+    report.assert_ok()
+```
+
+The summary lists the problems found with the usual fix for each, then the scenarios that failed,
+warned or weren't tested, and every scenario in a collapsed table. Its text is redacted like the
+printed report, app text is escaped so it can't add HTML to the page, and it stays under 60,000
+characters. `report.to_markdown()` returns the same Markdown, for a pull request comment, say.
+*Since 1.11.*
