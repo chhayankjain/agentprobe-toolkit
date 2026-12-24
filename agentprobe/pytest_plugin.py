@@ -20,8 +20,10 @@ Options for one test, or a whole module with ``pytestmark``::
     @pytest.mark.agentprobe(enforce=False, redact_keys=["account_id"])
 
 ``pytest --agentprobe-report=PATH`` writes a JSON report of every test that used
-the fixture. Disable the plugin with ``-p no:agentprobe``; a ``probe`` fixture
-in your own ``conftest.py`` takes precedence over this one.
+the fixture. In GitHub Actions, the same tests are listed on the job's summary page
+(``--agentprobe-summary=off`` turns that off). Disable the plugin with
+``-p no:agentprobe``; a ``probe`` fixture in your own ``conftest.py`` takes
+precedence over this one.
 
 This module imports nothing from AgentProbe until a test uses the fixture, so it
 costs nothing in pytest sessions that don't. It needs pytest 8 or later; on older
@@ -35,6 +37,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
@@ -68,6 +71,13 @@ def pytest_addoption(parser: Any) -> None:
         default=None,
         help="write a JSON report of every test that used the agentprobe `probe` fixture",
     )
+    group.addoption(
+        "--agentprobe-summary",
+        choices=("auto", "off"),
+        default="auto",
+        help="in GitHub Actions, list the tests that used the `probe` fixture on the job's "
+        "summary page (auto, the default), or don't (off)",
+    )
 
 
 def pytest_configure(config: Any) -> None:
@@ -83,6 +93,10 @@ def pytest_configure(config: Any) -> None:
             )
         return
     config.stash[_ENTRIES] = []
+    config.stash[_PAGE] = []
+    config.stash[_SUMMARY] = config.getoption("agentprobe_summary") != "off" and bool(
+        os.environ.get("GITHUB_STEP_SUMMARY")
+    )
 
 
 @pytest.fixture
@@ -124,6 +138,8 @@ class _TestState:
 if _SUPPORTED:
     _STATE = pytest.StashKey[_TestState]()
     _ENTRIES = pytest.StashKey[list[dict[str, Any]]]()
+    _SUMMARY = pytest.StashKey[bool]()  # write the GitHub Actions job summary
+    _PAGE = pytest.StashKey[list[dict[str, Any]]]()  # the job page's entries
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
@@ -170,16 +186,23 @@ if _SUPPORTED:
         state.phases[report.when] = outcome
         if report.when == "teardown" and item.config.getoption("agentprobe_report"):
             item.config.stash[_ENTRIES].append(_entry(item.nodeid, state))
+        if report.when == "teardown" and item.config.stash[_SUMMARY]:
+            item.config.stash[_PAGE].append(_page_entry(item, _entry(item.nodeid, state)))
         return report
 
     def pytest_sessionfinish(session: pytest.Session) -> None:
         config = session.config
+        worker = getattr(config, "workerinput", {}).get("workerid")  # pytest-xdist
+        page = config.stash[_PAGE]
+        if config.stash[_SUMMARY] and page:
+            from agentprobe._github_summary import pytest_markdown, write_step_summary
+
+            write_step_summary(pytest_markdown(page, worker))
         path = config.getoption("agentprobe_report")
         if not path:
             return
         import agentprobe
 
-        worker = getattr(config, "workerinput", {}).get("workerid")  # pytest-xdist
         target = Path(path if worker is None else f"{path}.{worker}")
         target.parent.mkdir(parents=True, exist_ok=True)
         report = {
@@ -188,6 +211,76 @@ if _SUPPORTED:
             "tests": config.stash[_ENTRIES],
         }
         _write_private(target, _dump(report))
+
+
+def _test_label(item: Any) -> str:
+    """The test as the job page shows it: parameters by position
+    (``tests/test_chat.py::test_chat[user#0]``), never their values or IDs, which may be
+    private."""
+    indices = getattr(getattr(item, "callspec", None), "indices", None) or {}
+    if not indices:
+        return str(item.nodeid)
+    # The test's own name, without parameter IDs (which may contain "[" or "::").
+    base = item.nodeid[: -len(item.name)] + item.originalname
+    return f"{base}[{','.join(f'{name}#{i}' for name, i in sorted(indices.items()))}]"
+
+
+#: Shortest parameter value replaced in a narrative: shorter ones ("1", "us") would
+#: match ordinary words, so a test with one gets no narrative on the page at all.
+_MIN_SCRUB = 4
+
+
+def _page_entry(item: Any, entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* as the job page may show it: the test by position, and its narratives with
+    every parameter value and ID replaced by the parameter's name, in any letter case. A
+    value that can't be replaced reliably (too short, or not text or a number) hides the
+    narratives."""
+    callspec = getattr(item, "callspec", None)
+    page = {**entry, "test": _test_label(item)}
+    if callspec is None:
+        return page
+    values: list[tuple[str, str]] = []
+    hide = False
+    for name, value in callspec.params.items():
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            hide = True
+            continue
+        values.append((str(value), f"<{name}>"))
+    values += [(part, "<id>") for part in str(callspec.id).split("-")]
+    if any(len(text) < _MIN_SCRUB for text, _ in values if text):
+        hide = True
+    hidden = (
+        "(not shown: this test's parameter values can't be removed from it reliably; see "
+        "the JSON report, --agentprobe-report)"
+    )
+
+    # Each word of a value too, as a whole word: an answer may repeat only part of it
+    # ("JANE DOE" from "Jane Doe, 12 Elm St"). Words of one or two letters ("St") would
+    # match ordinary text, so they stay; numbers are hidden at any length.
+    words = {
+        w for value, _ in values for w in re.findall(r"\w+", value) if len(w) >= 3 or w.isdigit()
+    }
+
+    def scrub(text: str) -> str:
+        """*text* without the test's parameter values or their words, in any letter case,
+        or a note when that can't be done."""
+        if not text or hide:
+            return hidden if text else text
+        for value, name in sorted(values, key=lambda v: -len(v[0])):
+            if value:
+                text = re.sub(re.escape(value), name, text, flags=re.IGNORECASE)
+        for word in sorted(words, key=len, reverse=True):
+            text = re.sub(rf"\b{re.escape(word)}\b", "<…>", text, flags=re.IGNORECASE)
+        return text
+
+    # Every free text the page shows: each run's narrative and the gate's failures (a
+    # failed check quotes what it expected, which can be a parameter value).
+    page["results"] = [
+        {"narrative": scrub(r.get("narrative") or "")} for r in entry.get("results", [])
+    ]
+    if entry.get("gate"):
+        page["gate"] = {**entry["gate"], "failures": [scrub(f) for f in entry["gate"]["failures"]]}
+    return page
 
 
 def _narratives(state: _TestState) -> list[str]:

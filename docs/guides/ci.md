@@ -52,6 +52,16 @@ Your dependency bot can keep the actions' commits and the lock up to date.
 
 The same file is in the repository as [`examples/your_agent/ci.yml`](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/examples/your_agent/ci.yml).
 
+### Results on the job page
+
+In GitHub Actions, the pytest plugin lists every test that used the `probe` fixture on the job's
+summary page: failed tests first, each with its gate verdict, and what happened in each failed test
+(the same narrative as the failure message). Reviewers see which failure scenario broke without
+opening the log. Nothing is written outside GitHub Actions or when no test used the fixture, and
+`pytest --agentprobe-summary=off` turns it off. Test IDs and narratives are redacted like reports,
+the text is HTML-escaped, and the summary stays under about 60,000 characters. With `pytest-xdist`,
+each worker adds its own section. *Since 1.11.*
+
 ## Real models in CI
 
 Tests that call a real model are slower, cost money and can vary between runs. A common split:

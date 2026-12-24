@@ -234,6 +234,99 @@ def write_step_summary(markdown: str) -> bool:
     return True
 
 
+_OUTCOME_LABELS = {
+    "passed": "Passed",
+    "gate_failed": "Failed: gate",
+    "failed": "Failed",
+    "error": "Error",
+    "skipped": "Skipped",
+    "xfailed": "Expected failure",
+    "xpassed": "Unexpectedly passed",
+}
+#: Outcomes that failed the test. A strict XPASS is reported as "failed"; a non-strict
+#: one passes, as pytest counts it.
+_FAILED = ("gate_failed", "failed", "error")
+_COUNT_ORDER = ("failed", "passed", "skipped", "xfailed", "xpassed")
+_COUNT_WORDS = {
+    "failed": "failed",
+    "passed": "passed",
+    "skipped": "skipped",
+    "xfailed": "expected failures",
+    "xpassed": "unexpectedly passed",
+}
+#: The most of one test's narrative shown in the summary.
+MAX_NARRATIVE = 2_000
+
+
+def pytest_markdown(entries: Sequence[dict[str, Any]], worker: str | None = None) -> str:
+    """The tests that used the ``probe`` fixture as Markdown: how many failed, a table of
+    every test with its gate verdict, and what happened in each failed test. *entries* are
+    the plugin's report entries, already redacted."""
+    failed = [e for e in entries if e["outcome"] in _FAILED]
+    counts = {k: 0 for k in _COUNT_ORDER}
+    for e in entries:
+        key = "failed" if e["outcome"] in _FAILED else e["outcome"]
+        counts[key if key in counts else "passed"] += 1
+    head = ", ".join(
+        f"{n} {_COUNT_WORDS[k].removesuffix('s') if n == 1 and k == 'xfailed' else _COUNT_WORDS[k]}"
+        for k, n in counts.items()
+        if n
+    )
+    title = "AgentProbe tests" + (f" ({cell(worker, 40)})" if worker else "")
+    lines = [f"### {title}: {head}", ""]
+    rows = ["| Result | Test | Gate |", "|---|---|---|"]
+    budget = MAX_CHARS // 2
+    used = 0
+    ordered = failed + [e for e in entries if e["outcome"] not in _FAILED]
+    for n, e in enumerate(ordered):
+        row = (
+            f"| {_OUTCOME_LABELS.get(e['outcome'], cell(e['outcome']))} | "
+            f"{cell(e['test'], 200)} | {_gate(e.get('gate'))} |"
+        )
+        if used + len(row) > budget:
+            rows.append(f"| | *and {len(ordered) - n} more: see the JSON report* | |")
+            break
+        rows.append(row)
+        used += len(row) + 1
+    lines += rows
+    used = sum(len(line) + 1 for line in lines)
+    for e in failed:
+        narratives = [r.get("narrative") or "" for r in e.get("results", [])]
+        text = "\n\n".join(t for t in narratives if t) or "(no run finished in this test)"
+        if len(text) > MAX_NARRATIVE:
+            text = text[: MAX_NARRATIVE - 1].rstrip() + "…"
+        block = [
+            "",
+            f"<details><summary>What happened: {cell(e['test'], 200)}</summary>",
+            "",
+            f"<pre>{html.escape(text, quote=False)}</pre>",
+            "",
+            "</details>",
+        ]
+        size = sum(len(line) + 1 for line in block)
+        if used + size > MAX_CHARS:
+            lines += ["", "*More failed tests: see the JSON report (`--agentprobe-report`).*"]
+            break
+        lines += block
+        used += size
+    return bounded("\n".join(lines) + "\n")
+
+
+def _gate(gate: dict[str, Any] | None) -> str:
+    if gate is None:
+        return "didn't run"
+    verdict = "passed" if gate["passed"] else "failed"
+    text = (
+        f"{verdict}: scenarios {gate['scenarios_exercised']}/{gate['scenarios_required']}, "
+        f"assertions {gate['assertions_passed']}/{gate['assertions_required']}"
+    )
+    if gate["failures"]:
+        from agentprobe._redaction import Redactor
+
+        text += "; " + "; ".join(Redactor().text(f) for f in gate["failures"])
+    return cell(text)
+
+
 @contextlib.contextmanager
 def _locked(f: Any) -> Iterator[None]:
     try:
