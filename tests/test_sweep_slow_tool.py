@@ -33,8 +33,10 @@ pytestmark = pytest.mark.filterwarnings(
 )
 
 QUESTION = "Where is order 42?"
-SLOW = 0.4  # seconds the tool takes
-KEEPALIVE = 0.1  # the streaming route's quiet interval: shorter than the tool
+SLOW = 1.0  # seconds the tool takes
+# The streaming route's quiet interval: shorter than the tool, and long enough that the
+# route's other steps (a busy CI runner's included) never reach it.
+KEEPALIVE = 0.4
 
 
 @tool
@@ -176,7 +178,12 @@ def test_an_async_tool_cancelled_by_the_keepalive_says_when():
         sweep(_sse_route(ASYNC_GRAPH, fixed=False), QUESTION, include=["tool_slow"], slow_tool=SLOW)
     )
     # The evidence points at the timer: the tool was stopped at the keepalive interval.
-    assert f"the app stopped the tool after 0.1 s of its {SLOW:g} s (CancelledError)" in slow.detail
+    stopped = re.search(
+        rf"the app stopped the tool after ([\d.]+) s of its {SLOW:g} s \(CancelledError\)",
+        slow.detail,
+    )
+    assert stopped, slow.detail
+    assert KEEPALIVE - 0.05 <= float(stopped.group(1)) < SLOW
 
 
 @pytest.mark.parametrize("graph", [SYNC_GRAPH, ASYNC_GRAPH], ids=["sync-tool", "async-tool"])

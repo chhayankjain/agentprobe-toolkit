@@ -155,8 +155,12 @@ def test_an_agent_that_never_runs_the_retry_has_not_exercised_it():
     retry, persistent = _by_kind(report, "tool_error_reply")
     assert retry.status == "untested", retry
     assert "didn't run the model's retry" in retry.detail
-    # The one error message it did get reached the model, and the agent replied.
-    assert persistent.status == "pass", persistent
+    # The one error message it did get reached the model, and the agent replied without
+    # running the model's next call: a one-round agent and one that drops a call look the
+    # same from outside, so it's a warning (not a failure), saying which call didn't run.
+    assert persistent.status == "warn", persistent
+    assert "call 2 never ran" in persistent.detail
+    report.assert_ok(waive=["search"])  # warnings never fail the gate
 
 
 def _catching(*faults):

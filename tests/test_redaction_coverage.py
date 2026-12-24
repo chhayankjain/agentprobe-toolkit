@@ -142,8 +142,18 @@ def test_custom_pattern_that_matches_empty_text_does_not_explode():
     assert out.count("[REDACTED:") == 1 and "abc" in out and "def" in out, out
 
 
-def test_large_string_arguments_are_previewed_in_the_snapshot():
+def test_large_string_arguments_are_previewed_in_the_snapshot(monkeypatch):
     big = "word " * 400_000 + "alice@example.com"  # 2 MB
+    # What's scanned, not how long it took (a time limit fails at random on busy CI
+    # runners): only a preview of the argument is redacted, never all 2 MB.
+    scanned: list[int] = []
+    text = Redactor._text
+
+    def recording(self, value):
+        scanned.append(len(value))
+        return text(self, value)
+
+    monkeypatch.setattr(Redactor, "_text", recording)
     with probe(enforce=False) as p:
         tool = p.wrap({"t": lambda x: 1})["t"]
         result = p.run(lambda _: (tool(big), "ok")[1], "q")
@@ -151,7 +161,7 @@ def test_large_string_arguments_are_previewed_in_the_snapshot():
     shown = result.calls[0].args[0]
     assert len(shown) < 11_000 and f"({len(big)} chars)" in shown
     assert result.calls[0].raw_args[0] is big
-    assert result.elapsed_ms < 100, result.elapsed_ms  # was ~140 ms for 2 MB
+    assert scanned and max(scanned) < 100_000, max(scanned)  # was the whole 2 MB
 
 
 def test_secrets_in_previewed_arguments_stay_hidden():

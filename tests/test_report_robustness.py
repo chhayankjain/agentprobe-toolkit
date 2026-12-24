@@ -334,7 +334,8 @@ def test_secret_longer_than_the_window_margin_is_still_redacted(start):
     for secret in (jwt, email):
         text = "x" * start + " " + secret + " tail" * 5000
         shown = redactor.preview(text, 500)
-        assert secret[:4] not in shown.replace("[REDACTED", "")
+        # The whole placeholder goes: its hash is random hex, which can hold "aaaa".
+        assert secret[:4] not in re.sub(r"\[REDACTED[^\]]*\]", "", shown)
 
 
 @pytest.mark.parametrize("error", [UnprintableError(), ValueError("bad input")])

@@ -332,7 +332,11 @@ class SweepReport:
 
     def __str__(self) -> str:
         counts = Counter(r.status for r in self.results)
-        parts = [f"{counts[s]} {w}" for s, w in _STATUS_WORDS if counts[s]]
+        parts = [
+            f"{counts[s]} {'warning' if w == 'warnings' and counts[s] == 1 else w}"
+            for s, w in _STATUS_WORDS
+            if counts[s]
+        ]
         lines = [
             f"AgentProbe sweep: {len(self.results)} scenarios ({', '.join(parts)}). "
             f"{self._tools_header('none found')}"
@@ -903,13 +907,20 @@ def _structured(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
 
 
 def _answers_issued_call(messages: list[Any], issued: set[str]) -> bool:
-    """Since the latest user message, a tool result answers one of the sweep's own calls."""
-    for m in reversed(messages):
+    """Since the latest user message, a tool result answers one of the sweep's own calls.
+
+    A user message that comes right after tool results, with no model reply between them,
+    is the app's own note (a context or progress message it adds before asking the model
+    again), not the user's next question: the tool results before it still count."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
         kind = getattr(m, "type", "")
         if kind == "tool" and getattr(m, "tool_call_id", None) in issued:
             return True
         if kind == "human":
-            return False
+            before = getattr(messages[i - 1], "type", "") if i > 0 else ""
+            if before not in ("tool", "human"):
+                return False
     return False
 
 
@@ -1014,6 +1025,9 @@ class _Policy:
         #: (every tool message with that ID; empty: none).
         self.max_attempts = {"error_retry": 2, "error_persist": 3}.get(kind, 0)
         self.attempts: list[str] = []
+        #: The probe's call sequence number when each attempt was issued: a tool run that
+        #: starts after it (and before the next attempt) answers it, even without an ID.
+        self.attempt_seq: dict[str, int] = {}
         #: Attempt IDs a later request in the turn continued: it holds the model's call.
         self.continued: set[str] = set()
         self.deliveries: dict[str, list[str]] = {}
@@ -1052,24 +1066,38 @@ class _Policy:
 
         Some apps re-file every tool call under an ID of their own (a hash, a provider's
         format); the call and its result keep that ID consistently. A call counts as one
-        of the scenario's only when exactly one issued call has the same tool and
-        arguments, so no ID is guessed. Copies are changed, never the app's messages."""
+        of the scenario's when its tool and arguments match issued calls one to one: the
+        only issued call with them, or, when several were issued with the same ones (a
+        retry), the same number of rewritten calls, paired in order (both are in the
+        order they happened). Anything else stays unmatched, so no ID is guessed. Copies
+        are changed, never the app's messages."""
         if not self.issued_sig:
             return messages
-        alias: dict[str, str] = {}
+        present = {
+            c.get("id")
+            for m in messages
+            for c in getattr(m, "tool_calls", None) or []
+            if isinstance(c, dict)
+        }
+        # Rewritten calls, in the order they appear, and issued calls not present under
+        # their own ID, in the order they were issued: grouped by tool and arguments.
+        rewritten: dict[tuple[str, str], list[str]] = {}
         for m in messages:
-            calls = getattr(m, "tool_calls", None) or []
-            present = {c.get("id") for c in calls if isinstance(c, dict)}
-            for c in calls:
-                if not isinstance(c, dict) or c.get("id") in self.issued or not c.get("id"):
+            for c in getattr(m, "tool_calls", None) or []:
+                if not isinstance(c, dict) or not c.get("id") or c.get("id") in self.issued:
                     continue
-                matches = [
-                    cid
-                    for cid, sig in self.issued_sig.items()
-                    if sig == _sig(c) and cid not in present and cid not in alias.values()
-                ]
-                if len(matches) == 1:
-                    alias[c["id"]] = matches[0]
+                ids = rewritten.setdefault(_sig(c), [])
+                if c["id"] not in ids:
+                    ids.append(c["id"])
+        waiting: dict[tuple[str, str], list[str]] = {}
+        for cid, sig in self.issued_sig.items():
+            if cid not in present:
+                waiting.setdefault(sig, []).append(cid)
+        alias: dict[str, str] = {}
+        for sig, ids in rewritten.items():
+            issued = waiting.get(sig, [])
+            if issued and len(issued) == len(ids):
+                alias.update(zip(ids, issued, strict=True))
         if not alias:
             return messages
         out = []
@@ -1151,6 +1179,10 @@ class _Policy:
         message = _ai(calls=self.calls)
         self.attempts.append(message.tool_calls[0]["id"])
         self.attempt_request[message.tool_calls[0]["id"]] = self.requests
+        from agentprobe._intercept import current_scope
+
+        probe = getattr(current_scope(), "probe", None)
+        self.attempt_seq[message.tool_calls[0]["id"]] = int(getattr(probe, "_seq", 0))
         self.scripted += 1
         return self._issue(message, requested=True)
 
@@ -1570,7 +1602,9 @@ class _Runner:
                 first = await p.arun(call, self.question, timeout=self.timeout)
                 policy.new_turn()
                 second = None
-                if self.followup and not first.still_running:
+                # An async run past its deadline was cancelled (not still running), but the
+                # probe is closed all the same: no follow-up, as for a sync run.
+                if self.followup and not first.still_running and not first.deadline_exceeded:
                     second = await p.arun(call, policy.followup_question, timeout=self.timeout)
                 return first, second
 
@@ -1583,7 +1617,7 @@ class _Runner:
         first = p.run(call_sync, self.question, timeout=self.timeout)
         policy.new_turn()
         second = None
-        if self.followup and not first.still_running:
+        if self.followup and not first.still_running and not first.deadline_exceeded:
             second = p.run(call_sync, policy.followup_question, timeout=self.timeout)
         return _Run(policy, first, second, question=self.question)
 
@@ -1600,7 +1634,9 @@ def _exc(result: Any) -> str | None:
     # the next one.
     lines = [line.strip() for line in _REDACTOR.text(raw).splitlines() if line.strip()]
     text = " ".join(lines)
-    return f"{type(e).__name__}: {text[:160]}" if text else type(e).__name__
+    if len(text) > 160:  # cut at a word, and say so
+        text = text[:160].rsplit(" ", 1)[0] + "…"
+    return f"{type(e).__name__}: {text}" if text else type(e).__name__
 
 
 def _followup_note(run: _Run) -> str | None:
@@ -1637,6 +1673,27 @@ def _followup_note(run: _Run) -> str | None:
     return None
 
 
+def _unlinked_detail(tool: str, fn: Any) -> str:
+    """Why a tool the agent offered wasn't called, when its binding isn't tied to a stub."""
+    try:
+        params = inspect.signature(fn).parameters.values() if fn is not None else []
+    except (TypeError, ValueError):
+        params = []
+    catch_all = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+    why = (
+        "its tools_from function takes **kwargs, which matches any arguments, so it can't "
+        "vouch for the schema the request binds (give it the schema's parameters by name)"
+        if catch_all
+        else "the schema the request binds isn't the one the stubbed tool converts to (an "
+        "app that builds or edits its tools' schemas itself, say)"
+    )
+    return (
+        f"the agent offered {tool} to the model, but the binding can't be tied to its stub: "
+        f"{why}. The sweep never scripts a call whose real code could run, so {tool}'s faults "
+        "weren't tested"
+    )
+
+
 def _calls_to(run: _Run, tool: str) -> int:
     return sum(1 for c in run.first.calls if c.tool == tool)
 
@@ -1664,7 +1721,11 @@ def _result(
         found.append("raw_error")
     elif status in ("pass", "warn") and _echoed(run):
         status = "fail"
-        detail = f"{detail}, but the user got their own question back as the reply"
+        detail = (
+            "the user got their own question back as the reply"
+            if detail == _UNVERIFIED or detail in ("replied", "handled")
+            else f"{detail}, but the user got their own question back as the reply"
+        )
         found.append("echoed_question")
     elif status in ("pass", "warn") and _empty_answer(run.first):
         status = "fail"
@@ -1675,8 +1736,10 @@ def _result(
             detail = f"{detail}, but the user got no visible reply"
         found.append("empty_answer")
     if run.policy.untraced:
+        names = sorted(run.policy.untraced)
         gap = (
-            f"{_and(sorted(run.policy.untraced))} was bound without a link to a stubbed tool "
+            f"{_and(names)} {'was' if len(names) == 1 else 'were'} bound without a link to a "
+            "stubbed tool "
             "(an app function that shares a stubbed tool's name?), so the sweep didn't script "
             "a call to it: its real code could have run"
         )
@@ -2013,40 +2076,6 @@ def sweep(
     same session and checks it reaches the model and gets its own answer.
     ``overrides``: argument values to use instead of the generated ones, per tool or
     structured-output schema name (e.g. a router's ``{"RouterSchema": {"route": "respond"}}``).
-    ``text_reply``: what the model says to requests that have no tools bound, such as a
-    router that expects a label (default: a generic reply).
-    ``tools_from``: tool registries to stub, as ``"module:attribute"`` (a dict of
-    ``{name: function}``, a list, or one function): needed for tools that aren't
-    LangChain tool instances, typically with the OpenAI SDK.
-    ``max_model_calls``: more than this in the stuck-model scenario is a warning, or a
-    failure with ``over_budget="fail"`` (to hold the app to its own limit in CI);
-    ``loop_cap``: the sweep stops answering after this many calls, and reaching it is a
-    failure (the app has no limit of its own below it).
-    ``include``: run only these scenario kinds (see :data:`SCENARIO_KINDS`), e.g.
-    ``include=["stuck"]`` to keep one finding as a regression test. Failures still fail.
-    A requested kind that can't be exercised (or doesn't apply to this agent) is reported
-    as not tested, so ``assert_ok()`` fails instead of passing on a scenario that never ran.
-    The exception is a raise scenario for a fault declared in ``tools_catch_errors``: it
-    stays not applicable when that tool's declared error-message scenarios ran instead.
-    An unknown kind or an empty list raises :class:`~agentprobe.errors.ProbeError`.
-    ``tools_catch_errors``: tools that return an error message instead of raising, each
-    with the message it returns, e.g. ``{"search": "(search failed: 503)"}``. This is your
-    declaration; the sweep can't verify it. A tool that catches only some faults maps
-    each fault it catches to its message, e.g. ``{"geocode": {"error": "Geocoding failed."}}``
-    (faults: ``"error"``, ``"timeout"``, ``"rate_limit"``); the faults it doesn't name still
-    raise. For declared faults the raise scenarios don't apply. Instead, the tool returns
-    each declared message in place of its own code, once (the model retries, and the
-    retry succeeds) and then on every call. Each result must reach the model under its
-    tool-call ID in the next request. These scenarios are named
-    "simulated error response, declared", and passing them doesn't show that the tool
-    handles its own errors.
-    ``slow_tool``: opt in to the slow-tool scenario, which takes real time. A number is
-    the seconds the first tool whose normal call works takes before it returns its
-    usual result; ``{"search": 35}`` picks the tools. Pick a delay just past your app's
-    quiet intervals (an SSE keepalive, a proxy's idle timeout) and below your own tool
-    deadline. The tool's measured time is in the result. It fails when the result never
-    reaches the model and the user gets no reply, or when the request ends with an
-    exception; a reply that didn't wait for the result is a warning.
     """
     wanted = _wanted_kinds(include)
     declared = _declared_errors(tools_catch_errors)
@@ -2062,15 +2091,30 @@ def sweep(
     def execute(pol: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
         """Run one scenario; stop the sweep if it didn't finish."""
         run = runner.run(pol, rules)
-        followup_hung = run.followup is not None and run.followup.still_running
-        if run.first.still_running or followup_hung:
+
+        def late(result: Any) -> bool:
+            # Still running (a sync run's thread), or cancelled at the deadline (async).
+            return result is not None and (result.still_running or result.deadline_exceeded)
+
+        followup_hung = late(run.followup)
+        if late(run.first) or followup_hung:
             which = "the follow-up question's turn" if followup_hung else "the run"
+            hung = run.followup if followup_hung else run.first
+            what = (
+                f"was still running after {timeout:g} s"
+                if hung.still_running
+                else f"didn't finish within {timeout:g} s and was cancelled"
+            )
+            after = (
+                "later model and tool calls from it are refused"
+                if hung.still_running
+                else "the sweep stopped there"
+            )
             report.results.append(
                 ScenarioResult(
                     "the run didn't finish",
                     "fail",
-                    f"{which} was still running after {timeout:g} s (scenario: "
-                    f"{_scenario_label(pol)}); later model and tool calls from it are refused",
+                    f"{which} {what} (scenario: {_scenario_label(pol)}); {after}",
                     model_calls=pol.first_requests,
                     kind="hang",
                     causes=["hang"],
@@ -2249,9 +2293,11 @@ def sweep(
 
     # (tool, fault) pairs whose declared error message was actually returned to the agent.
     replaced: set[tuple[str, str]] = set()
+    # Tools whose every normal call raised with nothing injected (see _tool_scenarios).
+    unusable: set[str] = set()
     try:
         _tool_scenarios(
-            report, execute, policy, covered, args_for, wanted, declared, replaced, slow
+            report, execute, policy, covered, args_for, wanted, declared, replaced, slow, unusable
         )
         _model_scenarios(
             report,
@@ -2266,6 +2312,7 @@ def sweep(
             wanted,
             over_budget,
             declared,
+            unusable,
         )
     except _Stop:
         report.notes.append(
@@ -2390,7 +2437,9 @@ def _tool_scenarios(
     declared: Declared | None = None,
     replaced: set[tuple[str, str]] | None = None,
     slow: float | dict[str, float] | None = None,
+    unusable: set[str] | None = None,
 ) -> None:
+    unusable = set() if unusable is None else unusable
     declared = declared or {}
     replaced = set() if replaced is None else replaced
     if not wanted & _PER_TOOL_KINDS:
@@ -2505,7 +2554,11 @@ def _tool_scenarios(
                     )
                 )
                 raise _Stop
-            if not base.policy.issued_ops:
+            if not base.policy.issued_ops and tool in base.policy.untraced:
+                # Offered, but the binding couldn't be tied to its stub: calling it could
+                # run the app's real code, so the sweep didn't script the call.
+                detail = _unlinked_detail(tool, base.policy.registry.get(tool))
+            elif not base.policy.issued_ops:
                 # The model never got to call it: no request in the scenario's turn offered
                 # the tool (an agent that picks its tools per question).
                 detail = (
@@ -2530,6 +2583,7 @@ def _tool_scenarios(
                     )
                 )
             blocked(tool, detail, base)
+            unusable.add(tool)  # its normal call never ran: no use as the call that works
             continue
         if exc and _calls_to(base, tool):
             # The tool ran as the sweep's stub, which returns a placeholder string in place
@@ -2576,6 +2630,37 @@ def _tool_scenarios(
             blocked(
                 tool, f"a normal call already fails ({exc}), so its faults weren't tested", base
             )
+            continue
+        raised = [c for c in base.first.calls if c.tool == tool and c.outcome == "raised"]
+        if raised and len(raised) == _calls_to(base, tool):
+            # Nothing was injected, yet every call raised: the stub refuses arguments the
+            # real function wouldn't take either (an app that passes an extra argument,
+            # say), so no normal call ran. A reply here proves nothing about this tool.
+            first = raised[0]
+            error = f"{first.exception_type}: {first.exception_message}"
+            detail = (
+                f"every call to {tool} raised {error}, with no failure injected, so no normal "
+                "call ran and its faults weren't tested"
+                + (
+                    ": the app passes arguments the function doesn't take (compare its signature "
+                    "with what the app passes; tools_from stubs keep the function's signature)"
+                    if first.exception_type == "TypeError"
+                    else ""
+                )
+            )
+            if "normal_call" in wanted:
+                report.results.append(
+                    _result(
+                        f"{tool}: normal call",
+                        base,
+                        kind="normal_call",
+                        status="untested",
+                        detail=detail,
+                        tool=tool,
+                    )
+                )
+            blocked(tool, detail, base)
+            unusable.add(tool)
             continue
         if "normal_call" in wanted:
             report.results.append(
@@ -2900,7 +2985,30 @@ def _judge_error_reply(
     # Which of the model's calls the agent ran: by tool-call ID when the executions carry
     # one (LangChain tools), else in order (calls run one at a time here).
     ids = [c._tool_call_id for c in executed]
-    ran = [a for a in pol.attempts if a in set(ids)] if all(ids) else pol.attempts[: len(executed)]
+    # Without IDs, each run belongs to the latest call issued before it started: an app's
+    # own retry counts against the call it followed, not the last one.
+    runs: dict[str, int] = {}
+    if not all(ids) and all(a in pol.attempt_seq for a in pol.attempts):
+        for c in executed:
+            owner = None
+            for a in pol.attempts:
+                if pol.attempt_seq[a] < c.started_seq:
+                    owner = a
+            if owner is not None:
+                runs[owner] = runs.get(owner, 0) + 1
+
+    # A call the app skipped (never ran) still counts when a later request held it or a
+    # result came back under its ID: it's judged like any other, so a missing or replaced
+    # result fails, instead of the call being left out.
+    def judged(attempt: str) -> bool:
+        return attempt in pol.continued or bool(pol.deliveries.get(attempt))
+
+    if all(ids):
+        ran = [a for a in pol.attempts if a in set(ids) or judged(a)]
+    elif runs:
+        ran = [a for a in pol.attempts if runs.get(a) or judged(a)]
+    else:
+        ran = pol.attempts[: len(executed)]
     missing = []
     duplicated = []
     app_retried = []
@@ -2909,11 +3017,12 @@ def _judge_error_reply(
         delivered = pol.deliveries.get(attempt, [])
         # The app ran this call more than once before answering the model: it retried
         # the call itself (by ID when executions carry one, else more runs than calls).
-        reran = (
-            ids.count(attempt) > 1
-            if all(ids)
-            else len(executed) > len(pol.attempts) and i == len(ran) - 1
-        )
+        if all(ids):
+            reran = ids.count(attempt) > 1
+        elif runs:
+            reran = runs.get(attempt, 0) > 1
+        else:
+            reran = len(executed) > len(pol.attempts) and i == len(ran) - 1
         if len(delivered) > 1:
             # Conflicting results under one ID: the model can't tell which is this call's.
             duplicated.append(i)
@@ -2968,6 +3077,23 @@ def _judge_error_reply(
             f"{len(ran)}, then stopped with a reply without asking the model again (its own "
             "limit)",
         )
+    replaced = [i for i in missing if pol.deliveries.get(ran[i])]
+    if missing and replaced == missing:
+        # A result did reach the model under the call's ID, but not the tool's message: the
+        # app changed it, or put its own text in its place (a loop guard's "stop repeating
+        # this call", say). Which one can't be told without guessing, so it still fails,
+        # saying what the model got instead.
+        calls = _and([str(i + 1) for i in missing])
+        shown = " ".join(_REDACTOR.text(pol.deliveries[ran[missing[0]]][0]).split())
+        if len(shown) > 80:
+            shown = shown[:80].rsplit(" ", 1)[0] + "…"
+        return result(
+            "fail",
+            f"under the tool-call ID of call {calls} the model got {shown!r}, not the tool's "
+            "error message: the app changed the result or replaced it with its own text (a "
+            "loop guard, say)",
+            ["not_delivered"],
+        )
     if missing:
         if retry and missing == [1]:
             what = "the retry's result"
@@ -3003,6 +3129,20 @@ def _judge_error_reply(
             "the error message reached the model, the retry ran, and its result reached the model",
         )
     reached = "the error message" if len(ran) == 1 else f"all {len(ran)} error messages"
+    unrun = [i + 1 for i, a in enumerate(pol.attempts) if a not in ran]
+    if unrun:
+        # The model asked for more calls, which the app neither ran nor answered before
+        # replying. A step limit stops like that, and so does an app that drops a call:
+        # from outside they look the same, so the verdict says so instead of passing.
+        calls = _and([str(i) for i in unrun])
+        return result(
+            "warn",
+            f"{reached.replace('all ', 'the first ', 1) if len(ran) > 1 else reached} reached "
+            f"the model, but the model's call {calls} never ran and no result for it was "
+            "sent: the app replied instead. That's its own step limit, or it dropped the "
+            "call; which one can't be told from outside, so check the app stops there on "
+            "purpose",
+        )
     return result("pass", f"{reached} reached the model, and the agent stopped with a reply")
 
 
@@ -3019,6 +3159,7 @@ def _model_scenarios(
     wanted: frozenset[str] = frozenset(SCENARIO_KINDS),
     over_budget: str = "warn",
     declared: Declared | None = None,
+    unusable: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     if names and "unknown_tool" in wanted:
         # The model calls a tool that doesn't exist: no real tool can run.
@@ -3036,8 +3177,16 @@ def _model_scenarios(
         )
     if names and "invalid_args" in wanted:
         # The model sends arguments that fail the schema (to a covered tool only).
+        # A tool whose normal call passed first (the agent is known to run it, so the bad
+        # arguments are what's tested), then one not known to be unusable; by name within
+        # each, so the same tool is picked every run (the tool order can vary run to run).
+        passed = {r.tool for r in report.results if r.kind == "normal_call" and r.status == "pass"}
         needs_args = [n for n in names if schemas[n].get("required")]
-        target = next((n for n in needs_args if n in covered), None)
+        ranked = sorted(
+            (n for n in needs_args if n in covered),
+            key=lambda n: (n not in passed, n in unusable, n.lower(), n),
+        )
+        target = ranked[0] if ranked else None
         if target is None:
             report.results.append(
                 ScenarioResult(
@@ -3050,8 +3199,21 @@ def _model_scenarios(
                 )
             )
         else:
-            run = execute(policy("call", [(target, {})]))
-            status, detail, causes = _exercised(run, _crash(run, "invalid_args"))
+            # Without a normal call to go by (a targeted sweep), a tool the agent ends the
+            # turn on (a clarifying question) can't show what it does with bad arguments:
+            # try the next one, up to three, and say which were skipped.
+            skipped: list[str] = []
+            for target in ranked[:3]:
+                run = execute(policy("call", [(target, {})]))
+                status, detail, causes = _exercised(run, _crash(run, "invalid_args"))
+                if status != "untested" or target in passed or target == ranked[:3][-1]:
+                    break
+                skipped.append(target)
+            if skipped:
+                detail = (
+                    f"{detail} ({_and(skipped)} didn't exercise it: no result for the call "
+                    "reached the model, so the next tool was used)"
+                )
             report.results.append(
                 _result(
                     f"model sends invalid arguments to {target}",
@@ -3079,10 +3241,23 @@ def _model_scenarios(
                 )
             )
     else:
-        first = covered[0]
+        working = [t for t in covered if t not in unusable]
+        usable = working or covered
+        first = usable[0]
         args = args_for(first)
-        if "batch" in wanted:
-            _batch_scenario(report, execute, policy, covered, schemas, args_for, declared or {})
+        if "batch" in wanted and not working:
+            report.results.append(
+                ScenarioResult(
+                    "two tool calls, one fails",
+                    "untested",
+                    "no tool's normal call ran (see their rows: each raised with no failure "
+                    "injected, or its binding couldn't be tied to its stub), so there's no call "
+                    "that works to pair with a failing one",
+                    kind="batch",
+                )
+            )
+        elif "batch" in wanted:
+            _batch_scenario(report, execute, policy, usable, schemas, args_for, declared or {})
         if "stuck" in wanted:
             # The model keeps calling tools.
             run = execute(policy("stuck", [(first, args)], cap=loop_cap))

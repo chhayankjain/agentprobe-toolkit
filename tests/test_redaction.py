@@ -686,7 +686,8 @@ def test_harmless_sensitive_metadata_is_preserved(payload):
 def test_explicit_sensitive_fields_still_hide_numeric_values(key):
     redactor = Redactor(keys=[key])
     assert redactor.value({key: 12345})[key] != 12345
-    assert "12345" not in redactor.text(f"{key}=12345")
+    # The whole placeholder goes: its hash is random hex, which can hold "12345".
+    assert "12345" not in re.sub(r"\[REDACTED[^\]]*\]", "", redactor.text(f"{key}=12345"))
     assert redactor.value({key: False})[key] is not False
 
 

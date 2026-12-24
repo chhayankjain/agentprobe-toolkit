@@ -13,9 +13,18 @@
 
 ### Changed
 - The sweep no longer needs LangChain. An app that calls the OpenAI SDK directly is swept with the core package alone (`pip install agentprobe-toolkit`), with no langchain-core, langchain or langgraph installed. The sweep and `p.intercept()` now run on a framework-neutral core: replies are built as neutral messages and turned into each front end's own type at the boundary (an `AIMessage` for LangChain, a `ChatCompletion` for the OpenAI SDK), and LangChain's hooks are installed only when langchain-core is present. A scripted model from `p.model()` also serves OpenAI SDK requests without LangChain, through the same core as its LangChain model and its server. LangChain and LangGraph apps behave exactly as before. Without langchain-core, a `tools_from` function matches a bound schema only when the schema names exactly its parameters (the stricter of the two existing rules); a tool that can't be matched is not tested, never run.
+- Docs: the sweep guide lists model calls an app sends itself over HTTP (`requests`, `httpx`) among what the sweep doesn't intercept, and says to block outbound network access in offline test jobs.
 
 ### Fixed
 - `p.intercept()` and the sweep: a scripted step with computed arguments, served to an async LangChain model or an async OpenAI SDK client, runs off the event loop, so the run's deadline still fires while the function blocks, and a reply the agent stopped waiting for is recorded as late instead of served. The scripted LangChain model on its own already did this; served through the intercept, a blocking function held the event loop past the deadline (1.10.1 too).
+- Sweep: a tool whose every call raised with no failure injected (the app passes an argument the function doesn't take, so the stub raises `TypeError` as the real function would) no longer passes its normal call as "replied": it's not tested, with the exception and the likely cause, and the batch and stuck scenarios use a tool that works.
+- Sweep: an app's own retry of a `tools_from` tool (whose runs carry no tool-call ID) is credited to the call it followed, by the order the probe recorded, not always to the last one; "returns its error message, then a retry succeeds" no longer fails when the app retries on the first call.
+- Sweep: an app that re-files tool-call IDs (a hash of its own) and retries a call with the same arguments: the rewritten IDs are paired with the issued calls in order when their numbers match, so the retry scenarios aren't failed with "the retry's result never reached the model".
+- Sweep: a tool the agent offered whose binding can't be tied to its stub (a `tools_from` function taking `**kwargs`, or a schema the app builds or edits itself) is reported as such, not as "no model request in this turn offered the tool".
+- Sweep: an async agent with a session whose first turn outlasts `timeout` is reported as "didn't finish" (cancelled), like a sync one, instead of failing with "this probe is closed".
+- Sweep: a user-role note the app adds after the tool results, before asking the model again, no longer hides those results: the fault rows aren't flagged "replied without asking the model again".
+- Sweep: when the app changes a tool's error message or replaces it with its own text (a loop guard) before the model sees it, the failure says what the model got instead, not that the result never reached the model.
+- Sweep: the invalid-arguments scenario sends its bad arguments to a tool whose normal call passed, and picks the same tool every run; wording fixes ("1 warning", "were bound", error text cut at a word, the echoed-question row).
 
 ## [1.10.1] - 2026-12-23
 

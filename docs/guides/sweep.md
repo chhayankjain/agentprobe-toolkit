@@ -525,8 +525,13 @@ hard isolation, run the sweep in its own process.
   (`"refused:client.responses.create()"`) works too, and IDs in a path are placeholders
   (`"refused:POST /threads/{thread_id}/runs"`). Batch
   jobs (OpenAI's `/batches`, Anthropic's `/messages/batches`) aren't blocked: they reach the
-  provider and start real, billed work. Other clients aren't covered: Google's SDK, Bedrock and
-  websocket APIs still reach the network, so keep it blocked in tests.
+  provider and start real, billed work. Other clients aren't covered: Google's SDK, Bedrock,
+  websocket APIs, and model calls an app sends itself over HTTP (`requests.post(".../chat/completions")`,
+  `httpx` to `/v1/messages`) are neither answered nor refused, so they still reach the network.
+  The sweep can't script those requests, and a scenario that needs one may wait on it until the
+  timeout. **Block outbound network access in any test job you run as offline** (a
+  `socket.socket.connect` guard in `conftest.py`, or a CI runner without egress), so such a call
+  fails at once instead of reaching a provider.
 - Infrastructure your app needs at runtime (a database checkpointer, a memory service) still
   needs a test stand-in; see [Use AgentProbe with an existing app](existing-app.md).
 - Model-provider errors (a 429 from the model) aren't swept: interception skips the provider
