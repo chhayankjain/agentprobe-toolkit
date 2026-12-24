@@ -187,3 +187,32 @@ def test_a_scripted_model_serves_the_sdk_through_intercept():
         """
     )
     assert out.strip() == "['served', 'served'] True"
+
+
+def test_a_blocking_computed_argument_doesnt_hold_an_async_run_past_its_deadline():
+    out = run(
+        """
+        import asyncio, time
+
+        aclient = openai.AsyncOpenAI(api_key="sk-dummy", base_url="http://127.0.0.1:9/v1",
+                                     max_retries=0)
+
+        def slow(seen):
+            time.sleep(0.5)  # the user's function blocks
+            return {"order_id": "42"}
+
+        async def agent(question):
+            reply = await aclient.chat.completions.create(
+                model="gpt-4o-mini", messages=[{"role": "user", "content": question}], tools=SCHEMA
+            )
+            return reply.choices[0].message.content or "called a tool"
+
+        with probe(enforce=False) as p:
+            model = p.model(script.tool_call("lookup", slow))
+            with p.intercept(model):
+                result = asyncio.run(p.arun(agent, "Where is order 42?", timeout=0.05))
+        print(result.deadline_exceeded, [c.outcome for c in model.calls])
+        no_langchain_loaded()
+        """
+    )
+    assert out.strip() == "True ['late']"

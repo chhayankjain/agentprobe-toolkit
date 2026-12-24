@@ -405,15 +405,43 @@ class _Route:
         assert self._respond is not None
         return self._respond(owner, list(messages), kwargs)
 
+    async def aresult(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
+        """:meth:`result` for an async caller. A scripted step whose arguments are computed
+        runs the user's function, which may block: it runs off the event loop, so the run's
+        deadline can still fire, and a reply the caller stopped waiting for is recorded as
+        late, not served (as the scripted LangChain model does on its own)."""
+        script = self._chat.script if self._chat is not None else self._script
+        if script is None or not script._next_step_computes():
+            return self.result(owner, messages, kwargs)
+        abandoned = threading.Event()
+        try:
+            return await asyncio.to_thread(self._serve_waiting, list(messages), kwargs, abandoned)
+        except asyncio.CancelledError:
+            abandoned.set()
+            raise
 
-def _serve_script(script: Any, messages: list[Any], kwargs: dict[str, Any]) -> Message:
+    def _serve_waiting(
+        self, messages: list[Any], kwargs: dict[str, Any], abandoned: threading.Event
+    ) -> Any:
+        if self._chat is not None:
+            return self._chat._serve(messages, kwargs, abandoned).generations[0].message
+        assert self._script is not None
+        return _serve_script(self._script, messages, kwargs, abandoned)
+
+
+def _serve_script(
+    script: Any,
+    messages: list[Any],
+    kwargs: dict[str, Any],
+    abandoned: threading.Event | None = None,
+) -> Message:
     """A scripted model's reply without LangChain: the same core its LangChain model and
     its server use."""
     normalized = [normalize(m) for m in messages]
     tools = tool_names(kwargs.get("tools"))
     if not normalized:
         raise script._reject_unsupported([], tools, "langchain", "the request has no messages")
-    _, served = script._begin(normalized, tools, "langchain")
+    _, served = script._begin(normalized, tools, "langchain", abandoned=abandoned)
     try:
         if served.exception is not None:
             raise served.exception
@@ -915,7 +943,7 @@ def _install() -> None:
             route, kwargs = model_target(self, kwargs)
             if route is None:
                 return False, None
-            return True, route.result(self, messages, kwargs)
+            return True, await route.aresult(self, messages, kwargs)
 
         def _generate_with_cache(
             self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
@@ -1063,7 +1091,7 @@ def _install() -> None:
             route = sdk_target(kwargs)
             if route is None:
                 return False, None
-            message = route.result(self, *_openai_request(kwargs))
+            message = await route.aresult(self, *_openai_request(kwargs))
             return True, _openai_response(message, kwargs, parse=parse)
 
         def oa_create(self: Any, *args: Any, **kwargs: Any) -> Any:
