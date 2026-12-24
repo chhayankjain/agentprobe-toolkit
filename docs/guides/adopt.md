@@ -28,6 +28,16 @@ same session. In one open-source app it ran 31 scenarios in about 3 seconds. See
 [Keep a finding as a regression test](sweep.md#keep-a-finding-as-a-regression-test) for targeted
 tests that pin one fix.
 
+### With a coding agent
+
+The repository has an agent skill, [`skills/agentprobe-sweep/SKILL.md`](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/skills/agentprobe-sweep/SKILL.md),
+that walks a coding agent (Claude Code, or any agent that reads skill files) through these steps
+in your repository: checking that the sweep can reach your agent, finding the entry point,
+blocking the network before any of your code runs, writing the test, verifying each finding
+before calling it a bug, and adding the CI job. Copy the `agentprobe-sweep` folder into your
+project's `.claude/skills/` (or your agent's skills folder) and ask the agent to add an AgentProbe
+failure sweep.
+
 ## What it installs
 
 The core package has **no required dependencies**. The sweep uses the `[langchain]` extra, which

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- An agent skill for adopting the sweep, `skills/agentprobe-sweep/SKILL.md`: it walks a coding agent through checking that the sweep can reach an agent, finding the entry point, blocking the network before the app's code runs, writing the test, verifying each finding before calling it a bug, waivers, regression tests and CI. A test runs its network guard and test, as written, on the sweep example.
+
 ## [1.10.1] - 2026-12-23
 
 > **Upgrading:** inside `p.intercept()` or a sweep, a model-reply request through the OpenAI or Anthropic SDK that the intercept doesn't serve (the Responses API, OpenAI completions, the Anthropic SDK's messages, or a client method captured before the intercept started) now raises `EndpointNotInterceptedError` instead of reaching the real provider; other SDK calls (embeddings, moderation, token counting) pass through as before. Tool scenarios can become not tested when a binding can't be tied to a stub, and a scenario in which the agent asked a refused API is not tested. An app whose side call (a title, say) uses such an API can waive just that endpoint with the key the report prints: `assert_ok(waive=["refused:POST /responses"])`. There is one key per endpoint: a direct call and a captured method share it, the method form (`"refused:client.responses.create()"`) is accepted too, and IDs in a path are placeholders (`"refused:POST /threads/{thread_id}/runs"`), so the waiver can be written ahead of time.

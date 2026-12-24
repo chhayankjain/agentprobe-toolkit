@@ -29,6 +29,7 @@ SDIST_ALLOWED = re.compile(
       | research/experiments/schemas/[^/]+\.json
       | (?:ARCHITECTURE|CHANGELOG|CONTRIBUTING|GOVERNANCE|MAINTAINERS|README|RELEASE
           |ROADMAP|SECURITY|SUPPORT)\.md
+      | skills/[^/]+/SKILL\.md  # bundled skills: their tests read them
       | LICENSE | CITATION\.cff | pyproject\.toml | PKG-INFO | \.gitignore
     )$""",
     re.X,
