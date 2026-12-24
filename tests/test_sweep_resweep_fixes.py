@@ -368,6 +368,111 @@ def test_invalid_arguments_go_to_a_tool_whose_normal_call_passed():
     assert row.tool == "search" and row.status == "pass", (row.name, row.detail)
 
 
+def strategy_app(question: str) -> str:
+    """Every request forces a tool call; the turn ends with a call to the ScopeResult schema
+    (LangChain's ToolStrategy shape), whatever its name."""
+    messages = [{"role": "user", "content": question}]
+    schemas = [_schema("search", "q"), _schema("ScopeResult", "summary")]
+    for _ in range(8):
+        message = (
+            client.chat.completions.create(
+                model="m", messages=messages, tools=schemas, tool_choice="required"
+            )
+            .choices[0]
+            .message
+        )
+        if not message.tool_calls:
+            return message.content or "Sorry."
+        messages.append(message.model_dump(exclude_none=True))
+        for call in message.tool_calls:
+            args = json.loads(call.function.arguments or "{}")
+            if call.function.name == "ScopeResult":
+                return str(args.get("summary", ""))
+            try:
+                result = str(TOOLS[call.function.name](**args))
+            except Exception as exc:
+                result = f"Error: {exc}"
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+    return "gave up"
+
+
+def test_a_declared_output_schema_ends_a_forced_turn_whatever_its_name():
+    report = sweep(
+        strategy_app,
+        "Find X.",
+        tools_from=[f"{__name__}:TOOLS"],
+        include=["normal_call"],
+        output_tools=["ScopeResult"],
+    )
+    row = next(r for r in report.results if r.name == "search: normal call")
+    assert row.status == "pass", row.detail
+    assert not any("forces a tool call" in n for n in report.notes), report.notes
+    assert report.tools == ["search"]  # an output schema isn't a tool with scenarios
+
+
+def test_an_output_tools_name_no_request_bound_is_reported():
+    report = sweep(
+        strategy_app,
+        "Find X.",
+        tools_from=[f"{__name__}:TOOLS"],
+        include=["normal_call"],
+        output_tools=["ScopeResult", "final_result"],
+    )
+    assert any("output_tools names 'final_result'" in n for n in report.notes), report.notes
+
+
+def forcing_app(question: str) -> str:
+    """Forces a call to search, a real tool (registered in tools_from), every request."""
+    messages = [{"role": "user", "content": question}]
+    reply = client.chat.completions.create(
+        model="m",
+        messages=messages,
+        tools=SCHEMAS[:1],
+        tool_choice={"type": "function", "function": {"name": "search"}},
+    )
+    message = reply.choices[0].message
+    for call in message.tool_calls or []:
+        return str(TOOLS["search"](**json.loads(call.function.arguments)))
+    return message.content or "Sorry."
+
+
+def test_output_tools_never_authorizes_a_tool_with_code():
+    from agentprobe.errors import ProbeError
+
+    with pytest.raises(ProbeError, match="with code"):
+        sweep(
+            forcing_app,
+            "Find X.",
+            tools_from=[f"{__name__}:TOOLS"],
+            output_tools=["search"],
+        )
+
+
+def test_declaring_a_tool_with_code_never_drops_it_from_the_sweep():
+    """Not forced anywhere: the declaration alone would have removed lookup from the
+    tested tools while search still passed, so assert_ok() passed with no warning."""
+    from agentprobe.errors import ProbeError
+
+    with pytest.raises(ProbeError, match="'lookup', which is a tool with code"):
+        sweep(
+            extra_argument_app,
+            "Find X.",
+            tools_from=[f"{__name__}:TOOLS"],
+            include=["normal_call"],
+            output_tools=["lookup"],
+        )
+
+
+def test_the_hint_never_suggests_declaring_a_tool_with_code():
+    from agentprobe.sweep import _forced_hint
+
+    hint = _forced_hint({"readFile", "ScopeResult"}, {"readFile"})
+    assert "output_tools=['readFile'" not in hint and "'readFile' is a tool with code" in hint
+    assert "only then" in hint and "never declare a tool that runs code" in hint
+    many = _forced_hint({"a", "b"})
+    assert "output_tools=[" not in many  # never a list of every forced name
+
+
 def stopping_app(question: str) -> str:
     """Retries a transient error itself; on the third call it neither runs it nor sends a
     result, and replies straight away."""

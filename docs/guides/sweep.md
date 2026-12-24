@@ -439,6 +439,16 @@ Many apps call a model before the agent that uses tools:
 - **Agents that must call a tool every turn** (`tool_choice="any"`) finish by calling a tool
   named like `Done`, `finish_task` or `final_answer` (a name, or a word after `_`, starting with
   `done`, `finish`, `final`, `complete` or `end`).
+- **Structured output through a forced function** (pydantic-ai's `output_type=`, which forces a
+  call to `final_result`; LangChain's `ToolStrategy`, which forces a call named after its schema):
+  the sweep never calls a forced function it can't tie to a stub, since its real code could run.
+  Declare the schema with `output_tools=["final_result"]`, with its values in `overrides=` when
+  they steer the agent (`overrides={"final_result": {"action": "use_tools"}}`). Declared schemas
+  end forced turns and get no tool scenarios of their own. The report names the forced function
+  when this is what stopped the sweep.
+  Declaring a name is your word that it has no code behind it, since the sweep will call it: only
+  declare a schema, never a tool. A `tools_from` entry or a LangChain tool the sweep found raises
+  `ProbeError`. *Since 1.11.*
 
 ## If no tools are found
 

@@ -965,8 +965,20 @@ class _Policy:
         cap: int = 60,
         overrides: dict[str, dict[str, Any]] | None = None,
         text_reply: str | None = None,
+        output_tools: Sequence[str] = (),
     ) -> None:
         self.kind = kind
+        #: Functions the user declared output schemas (``output_tools=``): no code runs
+        #: behind them, so a request forcing one may be answered with a call to it.
+        self.output_tools = set(output_tools)
+        #: Forced functions the sweep refused to call (not stubbed, not declared).
+        self.forced_names: set[str] = set()
+        # Forced functions known to have code (a tools_from entry, a LangChain tool the
+        # sweep found): never suggested as output schemas, never called as one.
+        self.forced_code: set[str] = set()
+        # output_tools= names the agent bound, and ones it declared that have code.
+        self.output_seen: set[str] = set()
+        self.output_conflicts: set[str] = set()
         self.text_reply = text_reply
         self.calls = list(calls)
         #: Issued tool-call ID -> (tool, arguments), to recognise a call the app re-filed
@@ -1137,20 +1149,48 @@ class _Policy:
 
         tools = kwargs.get("tools")
         return (
-            name in stubbed_tool_names(tools)
+            self._declared_output(name)
+            or name in stubbed_tool_names(tools)
             or name in registry_tool_names(tools, self.registry)
             or name in _marked_schemas(kwargs)
         )
 
+    def _has_code(self, name: str) -> bool:
+        from agentprobe._intercept import code_tool_names
+
+        return name in self.registry or name in code_tool_names()
+
+    def _declared_output(self, name: str) -> bool:
+        """*name* is in output_tools= and nothing shows it has code. Declaring a name is
+        the user's word that calling it runs nothing; a tools_from entry or a LangChain
+        tool the sweep found under that name has code, so it's never called as one (the
+        sweep reports the conflict)."""
+        if name not in self.output_tools:
+            return False
+        if self._has_code(name):
+            self.output_conflicts.add(name)
+            return False
+        return True
+
+    def _note_forced(self, names: Any) -> None:
+        for n in names:
+            self.forced_names.add(n)
+            if self._has_code(n):
+                self.forced_code.add(n)
+
     def _finish(self, kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> Any:
         """Reply, or, when the request forces a tool call, call a done-style tool."""
         if kwargs.get("tool_choice") in ("any", "required"):
-            done = next((n for n in schemas if _FINISH.search(n) and self._safe(n, kwargs)), None)
+            # A declared output schema first (output_tools=), then a finishing-named tool.
+            done = next((n for n in schemas if self._declared_output(n)), None) or next(
+                (n for n in schemas if _FINISH.search(n) and self._safe(n, kwargs)), None
+            )
             if done is None:
                 # A forced tool call must call something, but the sweep can't tell an
                 # output schema from a tool it doesn't stub: it never calls a tool whose
                 # real code could run. It answers in text and says so.
                 self.forced_without_finish = True
+                self._note_forced(n for n in schemas if not self._safe(n, kwargs))
             if done is not None:
                 return _ai(calls=[(done, self._args(done, schemas[done]))])
         return _ai(REPLY)
@@ -1226,6 +1266,7 @@ class _Policy:
         self.turn_requests += 1
         self.models.add(type(owner).__name__)
         schemas = _schemas(kwargs)
+        self.output_seen.update(n for n in schemas if n in self.output_tools)
         if schemas:
             self.turn_tool_requests += 1
         # The cap counts requests that could call a tool (the loop); tool-less ones (a
@@ -1241,6 +1282,7 @@ class _Policy:
             # A forced function nothing stubs and the request doesn't mark as its output
             # schema: its real code could run, so it's never called.
             self.forced_without_finish = True
+            self._note_forced([forced])
             return self._issue(_ai(REPLY))
         if forced is not None:  # structured output (one forced function): satisfy it
             self.structured.add(forced)
@@ -1915,7 +1957,41 @@ def _scenario_label(pol: _Policy) -> str:
     return f"{what}, calling {tools}" if tools else what
 
 
+def _forced_hint(names: set[str], code: set[str] = frozenset()) -> str:  # type: ignore[assignment]
+    """How to let the sweep end a forced turn: only ever for functions not known to have
+    code, and worded as the trust decision it is (a declared name gets called)."""
+    unknown = sorted(set(names) - set(code))
+    known = sorted(set(code) & set(names))
+    parts = []
+    if unknown:
+        one = len(unknown) == 1
+        which = repr(unknown[0]) if one else "one of " + _and([repr(n) for n in unknown])
+        parts.append(
+            f"If {which} is an output schema with no code behind it (pydantic-ai's structured "
+            "output calls one 'final_result'; LangChain's ToolStrategy names it after its "
+            "schema), and only then, declare "
+            + (f"it: output_tools={unknown!r}" if one else "just that name in output_tools=")
+            + ". The sweep then calls it, with values from overrides=, so never declare a "
+            "tool that runs code."
+        )
+    if known:
+        parts.append(
+            f"{_and([repr(n) for n in known])} {'is a tool' if len(known) == 1 else 'are tools'} "
+            "with code (a tools_from entry or a LangChain tool the sweep found), so the sweep "
+            "never calls it as an output schema."
+        )
+    return " ".join(parts)
+
+
 def _no_tools_note(policy: _Policy) -> str:
+    if policy.forced_names and not policy.structured:
+        return (
+            "no tools were bound to any model request the sweep answered, so no tool scenarios "
+            f"ran. The agent forced a call to {_and(sorted(policy.forced_names))}, which no "
+            "stub covers, so the sweep answered in text (it never calls a function whose real "
+            "code could run), and the agent likely stopped there. "
+            + _forced_hint(policy.forced_names, policy.forced_code)
+        )
     if policy.structured:
         # A router decided the turn: the sweep answered it with placeholder values, and
         # the route those picked may have no tools, or the app may have rejected them.
@@ -2062,6 +2138,7 @@ def sweep(
     include: Sequence[str] | None = None,
     tools_catch_errors: Mapping[str, str | Mapping[str, str]] | None = None,
     slow_tool: float | Mapping[str, float] | None = None,
+    output_tools: Sequence[str] = (),
 ) -> SweepReport:
     """Run *agent* (``agent(question)``, sync or async) through the standard failures.
 
@@ -2076,17 +2153,65 @@ def sweep(
     same session and checks it reaches the model and gets its own answer.
     ``overrides``: argument values to use instead of the generated ones, per tool or
     structured-output schema name (e.g. a router's ``{"RouterSchema": {"route": "respond"}}``).
+    ``output_tools``: names of functions a request forces (``tool_choice``) that are output
+    schemas, with no code behind them, such as pydantic-ai's ``final_result``. The sweep never
+    calls a forced function it can't trace to a stub, since its real code could run; a name
+    declared here is filled like a structured-output schema instead (values from
+    ``overrides``). Declaring a name is your word that calling it runs no code: the sweep
+    will call it. A name that is a ``tools_from`` entry or a LangChain tool the sweep found
+    has code, and raises ``ProbeError``. *Since 1.11.*
+
+    ``text_reply``: what the model says to requests that have no tools bound, such as a
+    router that expects a label (default: a generic reply).
+    ``tools_from``: tool registries to stub, as ``"module:attribute"`` (a dict of
+    ``{name: function}``, a list, or one function): needed for tools that aren't
+    LangChain tool instances, typically with the OpenAI SDK.
+    ``max_model_calls``: more than this in the stuck-model scenario is a warning, or a
+    failure with ``over_budget="fail"`` (to hold the app to its own limit in CI);
+    ``loop_cap``: the sweep stops answering after this many calls, and reaching it is a
+    failure (the app has no limit of its own below it).
+    ``include``: run only these scenario kinds (see :data:`SCENARIO_KINDS`), e.g.
+    ``include=["stuck"]`` to keep one finding as a regression test. Failures still fail.
+    A requested kind that can't be exercised (or doesn't apply to this agent) is reported
+    as not tested, so ``assert_ok()`` fails instead of passing on a scenario that never ran.
+    The exception is a raise scenario for a fault declared in ``tools_catch_errors``: it
+    stays not applicable when that tool's declared error-message scenarios ran instead.
+    An unknown kind or an empty list raises :class:`~agentprobe.errors.ProbeError`.
+    ``tools_catch_errors``: tools that return an error message instead of raising, each
+    with the message it returns, e.g. ``{"search": "(search failed: 503)"}``. This is your
+    declaration; the sweep can't verify it. A tool that catches only some faults maps
+    each fault it catches to its message, e.g. ``{"geocode": {"error": "Geocoding failed."}}``
+    (faults: ``"error"``, ``"timeout"``, ``"rate_limit"``); the faults it doesn't name still
+    raise. For declared faults the raise scenarios don't apply. Instead, the tool returns
+    each declared message in place of its own code, once (the model retries, and the
+    retry succeeds) and then on every call. Each result must reach the model under its
+    tool-call ID in the next request. These scenarios are named
+    "simulated error response, declared", and passing them doesn't show that the tool
+    handles its own errors.
+    ``slow_tool``: opt in to the slow-tool scenario, which takes real time. A number is
+    the seconds the first tool whose normal call works takes before it returns its
+    usual result; ``{"search": 35}`` picks the tools. Pick a delay just past your app's
+    quiet intervals (an SSE keepalive, a proxy's idle timeout) and below your own tool
+    deadline. The tool's measured time is in the result. It fails when the result never
+    reaches the model and the user gets no reply, or when the request ends with an
+    exception; a reply that didn't wait for the result is a warning.
     """
     wanted = _wanted_kinds(include)
     declared = _declared_errors(tools_catch_errors)
     slow = _slow_targets(slow_tool, wanted, timeout, include is not None)
+    if isinstance(output_tools, str) or not all(isinstance(n, str) and n for n in output_tools):
+        raise ProbeError(
+            "output_tools takes a list of function names, e.g. output_tools=['final_result']"
+        )
     if over_budget not in ("warn", "fail"):
         raise ProbeError(f'over_budget is "warn" or "fail", got {over_budget!r}')
     runner = _Runner(agent, question, _session_param(agent, session), followup, timeout, tools_from)
     report = SweepReport(tools=[])
 
     def policy(kind: str, calls: Sequence[tuple[str, dict[str, Any]]] = (), **kw: Any) -> _Policy:
-        return _Policy(kind, calls, overrides=overrides, text_reply=text_reply, **kw)
+        return _Policy(
+            kind, calls, overrides=overrides, text_reply=text_reply, output_tools=output_tools, **kw
+        )
 
     def execute(pol: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
         """Run one scenario; stop the sweep if it didn't finish."""
@@ -2146,12 +2271,19 @@ def sweep(
             f"was nothing to script. Check that the agent ran (result: {result})"
         )
     if discovery.policy.forced_without_finish:
+        forced = discovery.policy.forced_names
         report.notes.append(
             'the agent forces a tool call (tool_choice="any" or "required") and binds no '
             "finishing tool the sweep can call safely: it answered those requests in text, "
             "which a real model wouldn't, so the agent's normal way of ending a turn (an "
             "output schema, say) wasn't exercised. The sweep never calls a tool it doesn't "
             "stub, since its real code could run."
+            # Without tools, the no-tools note below carries the hint.
+            + (
+                f" {_forced_hint(forced, discovery.policy.forced_code)}"
+                if forced and discovery.policy.schemas
+                else ""
+            )
         )
     if discovery.refused:
         report.notes.append(
@@ -2164,7 +2296,25 @@ def sweep(
     def args_for(name: str) -> dict[str, Any]:
         return {**example_args(schemas[name]), **(overrides or {}).get(name, {})}
 
-    offered = [n for n in schemas if tools is None or n in tools]
+    # Declared output schemas aren't tools: no code runs behind them, so no tool scenarios.
+    offered = [n for n in schemas if (tools is None or n in tools) and n not in output_tools]
+    # A declared name with code behind it, whether or not a request forced it: refused, so
+    # declaring a real tool can never quietly drop it from the tools that are tested.
+    conflicts = sorted(discovery.policy.output_conflicts | (set(output_tools) & discovery.covered))
+    if conflicts:
+        raise ProbeError(
+            f"output_tools names {_and([repr(n) for n in conflicts])}, which "
+            f"{'is a tool' if len(conflicts) == 1 else 'are tools'} with code (a tools_from "
+            "entry or a LangChain tool the sweep found): the sweep never calls a tool's real "
+            "code, so it can't be declared an output schema. Remove it from output_tools="
+        )
+    unbound = [n for n in output_tools if n not in discovery.policy.output_seen]
+    if unbound:
+        report.notes.append(
+            f"output_tools names {_and([repr(n) for n in unbound])}, which no request in the "
+            "fault-free run bound, so it had no effect (check the name: the schema the "
+            f"agent binds is named in the request; it bound {_and(list(schemas)) or 'none'})."
+        )
     missing = [n for n in (tools or []) if n not in schemas]
     if missing and offered:
         # Some named tools were found and some weren't: a misspelled name would otherwise

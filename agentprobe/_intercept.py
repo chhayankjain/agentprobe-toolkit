@@ -1435,6 +1435,12 @@ def _function_specs(tools: Any) -> list[tuple[str, dict[str, Any], dict[str, Any
     return out
 
 
+def code_tool_names() -> set[str]:
+    """Names of the LangChain tool instances the sweep found and stubbed in this block:
+    tools with code behind them, whatever a request binds under that name."""
+    return set(_STATE.covered_tools)
+
+
 def stubbed_tool_names(tools: Any) -> set[str]:
     """Names of the tools a request binds whose binding is traced to a stubbed tool
     instance: the schema was converted from that instance while installed (identity), or
