@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Sweep reports as JSON (#228, #224): `report.save(path)` writes the report, `SweepReport.load(path)` reads it back, and `report.to_dict()` returns the data: the tools, the counts per status, and each scenario's name, status, detail, kind, tool, fault, causes and call counts. Text is redacted as in the printed report, and the agent's raw `answer` is left out. The layout carries `schema_version` 1.0 and is published as a JSON Schema, `agentprobe/schemas/sweep-1.0.json` in the package and on the docs site; within 1.x, fields are only added, so the schema also accepts later 1.x reports, and `from_dict()`/`load()` read them. A field of the wrong type is rejected with `ProbeError`, and a cause a later version added is shown with a generic title. A status this version doesn't know is read as failed, with the original status kept in the detail, so a report from a later version can't pass by accident.
 - An agent skill for adopting the sweep, `skills/agentprobe-sweep/SKILL.md`: it walks a coding agent through checking that the sweep can reach an agent, finding the entry point, blocking the network before the app's code runs, writing the test, verifying each finding before calling it a bug, waivers, regression tests and CI. A test runs its network guard and test, as written, on the sweep example.
 
 ## [1.10.1] - 2026-12-23

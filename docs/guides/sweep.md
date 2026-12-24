@@ -133,6 +133,26 @@ full sweep, scenarios that don't apply to your agent (no tool takes arguments, s
 applicable* and don't block. In a targeted sweep (below), a scenario you
 asked for that doesn't apply is a coverage gap and fails `assert_ok()` unless waived.
 
+### Save the report as JSON
+
+`report.save("agentprobe-sweep.json")` writes the report as JSON, for a CI artifact or to compare
+two runs. `SweepReport.load(path)` reads it back, and `report.to_dict()` gives the same data
+without a file. *Since 1.11.*
+
+```py
+report = sweep(chat, "Where is order 42?")
+report.save("agentprobe-sweep.json")
+report.assert_ok()
+```
+
+It holds the tools, the counts per status and each scenario's name, status, detail, kind, tool,
+fault, causes and model and tool call counts. Text is redacted as in the printed report, and the
+agent's raw `answer` is left out. The layout carries `schema_version` (currently 1.0) and is
+published as a [JSON Schema](../schemas/sweep-1.0.json), also in the package as
+`agentprobe/schemas/sweep-1.0.json`; within 1.x, fields are only added. A scenario's name, kind,
+tool and fault stay the same between runs with the same tools: match scenarios on all four, since
+two scenarios can share a name.
+
 ## Keep a finding as a regression test
 
 *Since 1.9.* Once a sweep has found a problem and you've fixed it, keep that scenario running in CI with

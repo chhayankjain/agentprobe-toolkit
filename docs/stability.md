@@ -21,7 +21,7 @@ For these, the names, the parameters of public functions and methods, and the pu
 
 **The research toolkit** (`agentprobe.benchmark`, `agentprobe.injector`, `agentprobe.observer`, `agentprobe.agents`, `python -m agentprobe.demo` and the top-level `agentprobe` exports) is supported and follows the same versioning, but isn't checked by the snapshot test. Framework adapters have their own support levels (#97), and the pyautogen 0.1.14 adapter is kept for reproducing the paper.
 
-**Experimental:** `Probe.intercept()` and the `agentprobe.sweep` module may change or be removed in any release, without a deprecation period. Their docstrings and guide say so. The snapshot test lists `Probe.intercept()` only so that a change to it is deliberate.
+**Experimental:** `Probe.intercept()` and the `agentprobe.sweep` module may change or be removed in any release, without a deprecation period. Their docstrings and guide say so. The snapshot test lists `Probe.intercept()` only so that a change to it is deliberate. One exception: the sweep report's JSON layout (`report.save()`, `report.to_dict()`, `schema_version` 1.0, [JSON Schema](schemas/sweep-1.0.json)) follows the same rules as the report schema above, so CI tooling that reads saved reports keeps working.
 
 **Not covered:**
 - Modules and names starting with `_`, and anything not in a module's `__all__`.

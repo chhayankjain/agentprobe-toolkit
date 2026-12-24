@@ -35,6 +35,8 @@ import functools
 import importlib
 import inspect
 import json
+import os
+import pathlib
 import re
 import uuid
 from collections import Counter
@@ -48,6 +50,26 @@ from agentprobe.errors import AgentProbeError, ProbeError
 
 #: Redacts app text the sweep repeats (exception messages, replies), as reports do.
 _REDACTOR = Redactor()
+
+#: The layout of :meth:`SweepReport.to_dict`. Within 1.x, fields are only added, and each
+#: addition bumps the minor number. Published as ``agentprobe/schemas/sweep-1.0.json``.
+SWEEP_SCHEMA_VERSION = "1.0"
+#: The fields of each result in :meth:`SweepReport.to_dict`, in order. ``answer`` is left
+#: out: it's the app's raw output, unredacted.
+_RESULT_FIELDS = (
+    "name",
+    "status",
+    "detail",
+    "kind",
+    "tool",
+    "fault",
+    "model_calls",
+    "tool_calls",
+    "error",
+    "followup",
+    "causes",
+    "refused",
+)
 
 REPLY = "AgentProbe sweep: final reply."
 FOLLOWUP_QUESTION = "AgentProbe sweep follow-up: what is 2 + 2?"
@@ -319,7 +341,7 @@ class SweepReport:
             lines.append("")
             lines.append(f"{len(groups)} problem{'s' if len(groups) != 1 else ''} found:")
             for i, (cause, results) in enumerate(groups.items(), 1):
-                title, fix = CAUSES[cause]
+                title, fix = cause_text(cause)
                 n = len(results)
                 lines.append("")
                 lines.append(f"{i}. {title} ({n} scenario{'s' if n != 1 else ''})")
@@ -408,6 +430,131 @@ class SweepReport:
         if not self.ok or self.unwaived_gaps(waive) or (not self.tools and not allow_no_tools):
             raise AssertionError(str(self))
 
+    def to_dict(self) -> dict[str, Any]:
+        """The report as JSON-safe data (schema :data:`SWEEP_SCHEMA_VERSION`), for files,
+        CI artifacts and comparing runs. Text is redacted as in the printed report, and each
+        result's ``answer`` (the app's raw output) is left out."""
+        from agentprobe import __version__
+
+        counts = Counter(r.status for r in self.results)
+        return {
+            "schema_version": SWEEP_SCHEMA_VERSION,
+            "agentprobe_version": __version__,
+            "tools": list(self.tools),
+            "untested_tools": list(self.untested_tools),
+            "counts": {s: counts[s] for s, _ in _STATUS_WORDS},
+            "ok": self.ok,
+            "complete": self.complete,
+            "results": [{k: _copy(getattr(r, k)) for k in _RESULT_FIELDS} for r in self.results],
+            "notes": [_REDACTOR.text(n) for n in self.notes],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SweepReport:
+        """A report from :meth:`to_dict` output of any 1.x schema version (fields added by
+        later versions are ignored). Results have no ``answer``. A field of the wrong type
+        raises :class:`ProbeError`, so a damaged report can't pass for a clean one."""
+        version = data.get("schema_version") if isinstance(data, Mapping) else None
+        if not (isinstance(version, str) and re.fullmatch(r"1\.\d+", version)):
+            raise ProbeError(
+                f"not an AgentProbe sweep report: schema_version {version!r}, expected 1.x"
+            )
+        _check(data, "report", {"tools": _STRS, "results": list})
+        _check(data, "report", {"notes": _STRS, "untested_tools": _STRS}, optional=True)
+        results = []
+        for i, r in enumerate(data["results"]):
+            if not isinstance(r, Mapping):
+                raise ProbeError(f"malformed AgentProbe sweep report: results[{i}] isn't an object")
+            _check(r, f"results[{i}]", _RESULT_TYPES)
+            fields = {k: _copy(r[k]) for k in _RESULT_FIELDS}
+            if fields["status"] not in _STATUSES:
+                # A status this version doesn't know (a later 1.x saved it): never read as
+                # passing. It counts as failed, and the detail keeps what it was.
+                fields["detail"] = (
+                    f"(saved with status {fields['status']!r}, which this AgentProbe version "
+                    f"doesn't know, so it's read as failed) {fields['detail']}"
+                )
+                fields["status"] = "fail"
+            results.append(ScenarioResult(**fields))
+        return cls(
+            tools=list(data["tools"]),
+            results=results,
+            notes=list(data.get("notes", [])),
+            untested_tools=list(data.get("untested_tools", [])),
+        )
+
+    def save(self, path: str | os.PathLike[str]) -> None:
+        """Write :meth:`to_dict` to *path* as JSON (UTF-8)."""
+        text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
+        pathlib.Path(path).write_text(text + "\n", encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | os.PathLike[str]) -> SweepReport:
+        """Read a report :meth:`save` wrote."""
+        try:
+            data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ProbeError(f"{path}: not JSON: {exc_text(e)}") from None
+        return cls.from_dict(data)
+
+
+def _copy(value: Any) -> Any:
+    return list(value) if isinstance(value, list) else value
+
+
+_STRS = "list of strings"
+_TYPE_WORDS = {int: "non-negative integer", str: "string", list: "list"}
+_OPT_STR = "string or null"
+#: The type of each result field in a saved report.
+_RESULT_TYPES: dict[str, Any] = {
+    "name": str,
+    "status": str,
+    "detail": str,
+    "kind": str,
+    "tool": _OPT_STR,
+    "fault": _OPT_STR,
+    "model_calls": int,
+    "tool_calls": int,
+    "error": _OPT_STR,
+    "followup": _OPT_STR,
+    "causes": _STRS,
+    "refused": _STRS,
+}
+
+
+def _check(
+    data: Mapping[str, Any], where: str, types: Mapping[str, Any], optional: bool = False
+) -> None:
+    for key, kind in types.items():
+        if key not in data:
+            if optional:
+                continue
+            raise ProbeError(f"malformed AgentProbe sweep report: {where} has no {key!r}")
+        value = data[key]
+        if kind == _STRS:
+            ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+        elif kind == _OPT_STR:
+            ok = value is None or isinstance(value, str)
+        elif kind is int:
+            ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        else:
+            ok = isinstance(value, kind)
+        if not ok:
+            name = kind if isinstance(kind, str) else _TYPE_WORDS[kind]
+            raise ProbeError(
+                f"malformed AgentProbe sweep report: {where}.{key} should be a {name}, "
+                f"got {type(value).__name__}"
+            )
+
+
+def cause_text(cause: str) -> tuple[str, str]:
+    """A cause's title and usual fix. A cause this version doesn't know (from a report a
+    later 1.x saved) gets a generic title instead of failing."""
+    return CAUSES.get(
+        cause,
+        (f"Problem {cause!r}", "see the documentation of the AgentProbe version that found it."),
+    )
+
 
 _STATUS_WORDS = (
     ("pass", "passed"),
@@ -416,6 +563,7 @@ _STATUS_WORDS = (
     ("untested", "not tested"),
     ("n/a", "not applicable"),
 )
+_STATUSES = frozenset(status for status, _ in _STATUS_WORDS)
 
 
 def _and(items: Sequence[str]) -> str:
@@ -3263,6 +3411,7 @@ __all__ = [
     "CAUSES",
     "SCENARIO_KINDS",
     "SIMULATED",
+    "SWEEP_SCHEMA_VERSION",
     "ScenarioResult",
     "SweepCapReached",
     "SweepReport",

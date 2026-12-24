@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentprobe-toolkit.pages.dev/schemas/sweep-1.0.json",
+  "title": "AgentProbe sweep report (SweepReport.to_dict())",
+  "description": "One sweep: the tools found and each failure scenario's result. Within 1.x, fields are only added; each addition bumps schema_version's minor number. So this schema also accepts reports from later 1.x versions: objects may carry fields it doesn't list, and schema_version may be any 1.x. A later version may also add values to fields such as status, kind or causes, so known values are listed in descriptions, not enforced.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "agentprobe_version",
+    "tools",
+    "untested_tools",
+    "counts",
+    "ok",
+    "complete",
+    "results",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)$",
+      "description": "1.0, or a later 1.x version, which only adds fields."
+    },
+    "agentprobe_version": {
+      "type": "string",
+      "description": "The AgentProbe version that ran the sweep."
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The tools the sweep tested."
+    },
+    "untested_tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Tools the agent offered that weren't swept because of max_tools=."
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Results per status: pass, fail, warn, untested, n/a."
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "No scenario failed."
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "Tools were found and every scenario that applies was exercised."
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "detail",
+          "kind",
+          "tool",
+          "fault",
+          "model_calls",
+          "tool_calls",
+          "error",
+          "followup",
+          "causes",
+          "refused"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The scenario's name, e.g. \"search times out\". Stable across runs with the same tools: use it to match scenarios between reports."
+          },
+          "status": {
+            "type": "string",
+            "description": "pass, fail, warn, untested (should have run but didn't) or n/a (doesn't apply to this agent)."
+          },
+          "detail": {
+            "type": "string",
+            "description": "What happened, in a sentence. Redacted."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The scenario kind: baseline, normal_call, tool_fault, tool_empty, unknown_tool, invalid_args, stuck, empty_reply and others."
+          },
+          "tool": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tool the scenario targets, if any."
+          },
+          "fault": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For tool faults: \"raises an error\", \"times out\", ..."
+          },
+          "model_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tool_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exception that ended the request, if one did. Redacted."
+          },
+          "followup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What went wrong with the follow-up question, if anything. Redacted."
+          },
+          "causes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For failures: keys of agentprobe.sweep.CAUSES."
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Waive keys of requests the sweep refused (\"refused:POST /responses\"), when that is the only reason the scenario is untested."
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Notes printed with the report. Redacted."
+    }
+  }
+}
