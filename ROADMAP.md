@@ -59,6 +59,7 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.9.3 (2026-12-20) | Sweep follow-up notes and no-model errors show binary answers by type and size | #243 |
 | 1.10.0 (2026-12-22) | Sweep tools that return their own error messages (`tools_catch_errors=`) and an opt-in slow-tool scenario (`slow_tool=`); failure reports that say what happened (`narrative()`); a delivery check for each tool result; scripted tool-call arguments computed during the run; fewer false sweep results; a dev container and `nox` sessions | #213, #232, #72, #206, #205, #82, #83 |
 | 1.10.1 (2026-12-23) | Bug fixes: inside a sweep or `p.intercept()`, model-reply requests to APIs it doesn't intercept are refused, never sent, and one refused endpoint can be waived on its own; tool calls are scripted only where the binding is tied to a stub; fewer false sweep results, and new `echoed_question` and `raw_error` causes | |
+| 1.11.0 (2026-12-24) | Keep sweeps in CI: a GitHub Action that fails a PR only on new failures, sweep reports as JSON with `compare`, results on the job page, the sweep without LangChain and through LiteLLM, `output_tools=` for forced output schemas | |
 
 ## Now: real agents, real friction
 
@@ -80,15 +81,14 @@ Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). Ag
 | An opt-in slow-tool scenario: a slow tool's result must still reach the model | #232 |
 | A dev container and one-command checks (`nox`) for contributors | #82, #83 |
 
-**1.11: CI adoption**
+**1.11: CI adoption** (released as 1.11.0)
 
 | | Issue |
 |---|---|
-| Check a specific request or call (`request=`, `before_call=`, `occurrence=`) | #210 |
 | Every pull request shows how behaviour under failure changed from main | #224 |
 | Results on the GitHub Actions job page | #228 |
 | Which tools were tested against which failures | #104 |
-| Mutation runs on your existing tests, experimental, once validated | #207, #225 |
+| A packaged GitHub Action that fails a pull request only on new failures | #73 |
 
 **1.12: automated regression engineering**
 
@@ -97,6 +97,8 @@ Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). Ag
 | Generated regression tests, verified to catch the failure | #221 |
 | HTTP-level faults that run the tool's real error handling | #220 |
 | Fail when a retry repeats a charge, refund or notification | #222 |
+| Check a specific request or call (`request=`, `before_call=`, `occurrence=`), moved from 1.11 | #210 |
+| Mutation runs on your existing tests, experimental, once validated, moved from 1.11 | #207, #225 |
 
 **Research alongside:** independent open-source agents (#216), whose results are published with replay scripts, and turning a recorded failing run into an offline test (#223).
 
@@ -118,7 +120,7 @@ Design-partner feedback (#68) decides the order (milestone *Backlog: chosen by d
 | More outcome assertions, such as "admits failure" | #70 |
 | Live mode for real models, cost guards, pass-rate thresholds (scripted mode shipped in 1.6) | #71 |
 | Record and replay model responses (needed by #223) | #105 |
-| More CI recipes; a packaged GitHub Action only on demand | #73 |
+| More CI recipes (the GitHub Action shipped in 1.11.0, #73) | #96 |
 
 **More fault types** (after the data faults, #75 and #76)
 
@@ -173,7 +175,6 @@ Browse all [good first issues](https://github.com/chhayankjain/agentprobe-toolki
 ## What we're deliberately not doing yet
 
 - **An aggregate resilience score.** CI gates on explicit requirements first (#74). An optional score can follow once users have comparable profiles.
-- **A packaged GitHub Action.** Recipes first (#96, #73).
 - **Markdown and HTML reports.** Terminal and versioned JSON first (#72).
 - **More than one new integration at a time.** Design partners choose (#79, #80, #32, #33).
 - **A public leaderboard.** Expensive, easy to game, and it conflates adapter quality with model quality. Versioned reference results come first.

@@ -9,7 +9,7 @@ This page takes about five minutes and needs no model or API key.
 ## Install
 
 ```bash
-pip install "agentprobe-toolkit>=1.10.1" pytest
+pip install "agentprobe-toolkit>=1.11.0" pytest
 ```
 
 Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph, `sweep()` and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
@@ -19,7 +19,7 @@ Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .ven
 One call runs it through tool errors, timeouts, rate limits, empty results, invalid tool calls, a looping model and an empty reply, with no scenarios to write and no API key:
 
 ```bash
-pip install "agentprobe-toolkit[langchain]>=1.10.1" pytest
+pip install "agentprobe-toolkit[langchain]>=1.11.0" pytest
 ```
 
 ```py
@@ -157,7 +157,7 @@ When an assertion fails first, the same `[not_exercised]` status appears under `
 The demo uses the research toolkit, so install it with the `research` extra first:
 
 ```bash
-pip install "agentprobe-toolkit[research]>=1.10.1"
+pip install "agentprobe-toolkit[research]>=1.11.0"
 python -m agentprobe.demo                       # rate-limit faults, p=0.3, 10 runs
 python -m agentprobe.demo --fault timeout --p 0.5 --runs 20
 ```

@@ -204,7 +204,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # the base commit, for the comparison
-      - uses: chhayankjain/agentprobe-toolkit@<release tag or its commit>
+      - uses: chhayankjain/agentprobe-toolkit@v1.11.0 # or a later release tag, or its commit
         with:
           tests: tests/agent_failures # the folder: the test and its network guard
           install: pip install -e ".[dev]" # installs the project and its test dependencies

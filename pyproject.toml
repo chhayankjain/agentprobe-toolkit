@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentprobe-toolkit"
-version = "1.10.1"
+version = "1.11.0"
 description = "Find agent failures you didn't think to test: run your AI agent against tool failures, rate limits, malformed arguments and runaway model loops, offline in pytest"
 readme = "README.md"
 license = "MIT"

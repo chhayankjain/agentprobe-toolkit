@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-24
+
 > **Upgrading:** in GitHub Actions, the pytest plugin now adds a section to the job summary listing the tests that used the `probe` fixture. Turn it off with `pytest --agentprobe-summary=off`.
+
+> **Also upgrading:** a sweep can report differently on the same app. The scenarios that run once on a tool the sweep picks (two calls with one failing, a model that keeps calling tools) and the invalid-arguments scenario now pick their tool by name, so they may test another tool than before. A tool result the app changed or replaced before the model saw it now has its own cause, `result_replaced` (it was `not_delivered`). An agent that replies without running the model's next call is a warning that names the call, not a pass. `assert_every_tool_call_answered()` on a follow-up turn now checks the tool calls the thread brings from earlier turns, so a thread with an unanswered call fails instead of reading "nothing to check".
 
 ### Added
 - Sweep reports as JSON (#228, #224): `report.save(path)` writes the report, `SweepReport.load(path)` reads it back, and `report.to_dict()` returns the data: the tools, the counts per status, and each scenario's name, status, detail, kind, tool, fault, causes and call counts. Text is redacted as in the printed report, and the agent's raw `answer` is left out. The layout carries `schema_version` 1.0 and is published as a JSON Schema, `agentprobe/schemas/sweep-1.0.json` in the package and on the docs site; within 1.x, fields are only added, so the schema also accepts later 1.x reports, and `from_dict()`/`load()` read them. A field of the wrong type is rejected with `ProbeError`, and a cause a later version added is shown with a generic title. A status this version doesn't know is read as failed, with the original status kept in the detail, so a report from a later version can't pass by accident.
@@ -498,7 +502,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.1...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.11.0...main
+[1.11.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.3...v1.10.0
 [1.9.3]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.2...v1.9.3

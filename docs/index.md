@@ -11,7 +11,7 @@ AgentProbe exercises your AI agent against tool failures, rate limits, malformed
 { .lead }
 
 ```bash
-pip install "agentprobe-toolkit[langchain]>=1.10.1" pytest
+pip install "agentprobe-toolkit[langchain]>=1.11.0" pytest
 ```
 
 ```py
