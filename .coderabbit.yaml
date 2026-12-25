@@ -1,0 +1,65 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews for agentprobe-toolkit. Reference: https://docs.coderabbit.ai/reference/configuration
+language: en-US
+tone_instructions: >-
+  Be brief and concrete. Name the file and line, say what breaks and for which input,
+  and suggest the smallest fix. Skip praise, style nits the linters already catch, and
+  restating the diff.
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  poem: false
+  in_progress_fortune: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+  review_status: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+
+  # Generated, historical or research files: not reviewed.
+  path_filters:
+    - "!research/**"
+    - "!tests/compat/reports/**"
+    - "!agentprobe/schemas/*.json"
+    - "!docs/schemas/*.json"
+    - "!tests/api_snapshot.txt"
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Project rules to check on every pull request:
+        - One commit per pull request (pull requests are rebase-merged).
+        - A user-visible change has a CHANGELOG.md entry under [Unreleased].
+        - The core package has no runtime dependencies; anything new goes in an extra.
+        - A change that makes a test from the previous release fail on purpose is listed,
+          with the reason, in .github/compat/expected_changes.txt.
+    - path: "agentprobe/**/*.py"
+      instructions: |
+        - Evidence must fail closed: a scenario that didn't run, or an assertion whose
+          evidence is missing, is "unassessed" or "untested", never "pass".
+        - Report and assertion text must not show values redaction would hide.
+        - The JSON report layouts only add fields within 1.x: a new field bumps the minor
+          schema version and adds a new schema file in both agentprobe/schemas/ and
+          docs/schemas/. Removing, renaming or retyping a field is a breaking change.
+        - Public API changes must be reflected in tests/api_snapshot.txt.
+    - path: "tests/**/*.py"
+      instructions: |
+        - Tests run offline: no real model, network or API key.
+        - A test of a failure check should have a broken control that fails for the
+          intended reason next to the case that passes.
+    - path: "docs/**/*.md"
+      instructions: |
+        - Docs must match what the code does; flag a doc claim the diff makes untrue.
+        - Plain, short sentences.
+
+chat:
+  auto_reply: true
