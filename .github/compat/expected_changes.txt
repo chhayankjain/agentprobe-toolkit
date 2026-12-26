@@ -5,6 +5,6 @@
 # Only lines for the release being checked apply, so this list starts over after a release.
 
 
-v1.11.0 tests/test_api_snapshot.py::test_public_api_matches_snapshot The report schema is now 1.6 and assert_model_received has request= and model= selectors (#210)
+v1.11.0 tests/test_api_snapshot.py::test_public_api_matches_snapshot The report schema is now 1.6 and assert_model_received has request=, model= and call selectors, and assert_tool_result_delivered has occurrence= (#210)
 v1.11.0 tests/test_probe.py::TestProbeResult::test_summary_has_three_sections_and_json_is_versioned The report schema is now 1.6 with scripted-model request ordering (#210)
 v1.11.0 tests/test_scripted_model.py::test_to_dict_includes_model_calls The report schema is now 1.6 with scripted-model request ordering (#210)

@@ -35,10 +35,12 @@ For a probe with a scripted model (`p.model(...)`). See [Script the model](../gu
 | Assertion | Passes when |
 |---|---|
 | `assert_model_calls_at_most(n)` | At most *n* requests reached the scripted model, rejected ones included |
-| `assert_model_received(pattern, *, role=None, request=None, model=None)` | A message sent to the model matches *pattern* (case-insensitive substring, or a compiled regex) |
+| `assert_model_received(pattern, *, role=None, request=None, model=None, before_call=None, args=None, call_id=None, occurrence=None)` | A message sent to the model matches *pattern* (case-insensitive substring, or a compiled regex) |
 | `assert_every_tool_call_answered()` | Every tool call the model returned came back as a `tool` message with the same ID in a later request |
 
 By default, `assert_model_received` is **unassessed** when the run ended right after a response requesting tools and no later request carried the expected message. With `request=N`, it checks only the Nth request started in this run, counting within one scripted model if `model=` is given. A missing message in that request fails. Fewer than N requests also fails unless observation was interrupted, in which case the check is unassessed. `assert_every_tool_call_answered` is unassessed if the model returned no tool calls or a call had no later request. All scripted-model assertions raise `ProbeError` if the probe has no scripted model.
+
+Use `before_call="place"` to check only the input to the request that returned a `place` call. Optionally give `args=` for an exact argument match, or use `call_id=` alone to identify the call. As with `request=`, `model=` narrows the search. Combining `request=` with a call selector raises `ProbeError`. A missing message in the selected request fails even if a later request includes it.
 
 To catch results swapped between calls, use `assert_tool_result_delivered` (*since 1.10*):
 
@@ -47,7 +49,11 @@ result.assert_tool_result_delivered("lookup", args={"order": 1}, contains="DENIE
 result.assert_tool_result_delivered(call_id="order-2", contains="PAID")
 ```
 
-Give the exact tool name and arguments (use `args={}` for no arguments), or just the call ID. No match fails, and ambiguous matches fail with a list of IDs. The next request to the same model must include exactly one `tool` message with that ID. Its content must include the non-empty `contains` string (case-insensitive). Message order doesn't matter. A later request can't make up for a missing result. If there is no next request, the check is unassessed.
+Give the exact tool name and arguments (use `args={}` for no arguments), or just the call ID. A missing call fails unless observation was interrupted, in which case it is unassessed. Ambiguous matches fail with a list of IDs. The next request to the same model must include exactly one `tool` message with that ID. Its content must include the non-empty `contains` string (case-insensitive). The order of tool results doesn't matter. A later request can't make up for a missing result. If there is no next request, the check is unassessed.
+
+Both assertions accept `occurrence=N` with a tool name to select the Nth matching call in request start order, then reply order within one request. Without it, the call must be unique. N must be a positive integer and cannot be combined with `call_id=`. Fewer than N matches fails unless observation was interrupted, in which case the check is unassessed. A `raw_args` string matches `args=` only if Python’s `json.loads` parses it as an object. A tuple in `args=` matches a JSON array. Object keys must match exactly. Argument matching distinguishes booleans from numbers, including in nested arguments.
+
+Use **distinct call IDs across models**. If another model returned the same call ID in this run before the issuing model’s next request, delivery is unassessed, even if the arguments differ. If you retain message history across runs, keep IDs distinct across runs too. The check cannot distinguish a result copied from an earlier run.
 
 ## Tool-call assertions
 

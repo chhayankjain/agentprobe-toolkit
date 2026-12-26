@@ -284,7 +284,7 @@ Requests that arrive after the probe has closed (for example from an agent still
 | Assertion | Passes when | Unassessed when |
 |---|---|---|
 | `assert_model_calls_at_most(n)` | At most *n* requests reached the scripted model, rejected ones included | The agent is still running |
-| `assert_model_received(pattern, *, role=None, request=None, model=None)` | A message sent to the model matches *pattern* (a case-insensitive substring or a compiled regex). `role` is `"user"`, `"assistant"`, `"tool"` or `"system"`. | Without `request=`, the run ended right after a tool call. With `request=`, observation was interrupted before that request |
+| `assert_model_received(pattern, *, role=None, request=None, model=None, before_call=None, args=None, call_id=None, occurrence=None)` | A message sent to the model matches *pattern* (a case-insensitive substring or a compiled regex). `role` is `"user"`, `"assistant"`, `"tool"` or `"system"`. | With no request or call selected, the run ended right after a tool call. With a request or call selected, observation was interrupted before that request or call |
 | `assert_every_tool_call_answered()` | Every tool call the model returned came back as a `tool` message with the same ID in a later request, including several calls in one response | A call had no later request, or no tool calls were returned |
 
 **Unassessed is not passed**, and it fails a required assertion. Without `request=`, later requests that lack the expected message are evidence of absence. `assert_every_tool_call_answered` checks that tool calls were completed. It says nothing about whether the task was done correctly.
@@ -305,6 +305,17 @@ For requests from A, B, A, the first check inspects B's request. If `reviewer` i
 `run_index` counts starts from 1 in each run, including rejections and injected faults. Late requests don't count. The report still groups requests by model, and `index` still counts across runs for that model.
 
 A missing message in an observed request fails. If the run finishes before request N, the failure reports how many requests were seen. If cancellation or a deadline cut observation short, a request that wasn't seen is unassessed.
+
+### Check the input and result of a particular call
+
+If the number of turns varies, check the request that prompted the model to call a tool. For example, did it see the review when it chose to place the order? Did it get the right result for its second lookup?
+
+```py
+result.assert_model_received("review", role="user", before_call="place")
+result.assert_tool_result_delivered("lookup", args={"order": 1}, occurrence=2, contains="DENIED")
+```
+
+For repeated calls, both checks accept `occurrence=`. Count matching calls from 1 in request start order. Two calls in the same reply count separately in the order the model returned them. Both saw the same input, but each has its own result ID. Use distinct IDs across models. If another model returned the same call ID in this run before the issuing model’s next request, delivery is unassessed, even if the arguments differ. Keep IDs distinct across runs if you reuse message history.
 
 ## Limits
 

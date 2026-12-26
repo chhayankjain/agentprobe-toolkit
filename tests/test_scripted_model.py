@@ -697,6 +697,307 @@ class TestLateAndIsolation:
 # ---------------------------------------------------------------------------
 
 
+class TestCallSelection:
+    def test_script_arguments_can_be_reused_as_a_selector(self):
+        with probe(enforce=False) as p:
+            args = {"1": (True, 2)}
+            chat = p.model(
+                script.tool_call("check", args, id="a"), script.reply("done")
+            ).langchain()
+            first = chat.invoke("early")
+            assert first.tool_calls[0]["args"] == {"1": [True, 2]}
+            r = p.run(lambda _: chat.invoke([first, ToolMessage("paid", tool_call_id="a")]), "q")
+            r.assert_tool_result_delivered("check", args=args, contains="paid")
+            r.assert_model_received("early", before_call="check", args=args)
+            for wrong in ({"1": (1, 2)}, {1: (True, 2)}):
+                with pytest.raises(AssertionError, match="no matching"):
+                    r.assert_tool_result_delivered("check", args=wrong, contains="paid")
+
+    def test_deep_json_arguments_record_a_result(self):
+        with probe(enforce=False) as p:
+            raw = '{"v":' + "[" * 600 + "true" + "]" * 600 + "}"
+            chat = p.model(
+                script.tool_call("check", raw_args=raw, id="a"), script.reply("done")
+            ).langchain()
+            chat.invoke("early")
+            r = p.run(lambda _: chat.invoke([ToolMessage("paid", tool_call_id="a")]), "q")
+            r.assert_model_received("early", before_call="check", args=json.loads(raw))
+            r.assert_tool_result_delivered(
+                "check", args=json.loads(raw.replace("true", "1")), contains="paid", required=False
+            )
+            assert r.assertions[-1].status == "fail"
+
+    @pytest.mark.parametrize(
+        ("first_args", "second_args", "args"),
+        [
+            ({"raw_args": ' { "v": [true] } '}, {"args": {"v": [True]}}, {"v": [True]}),
+            ({"args": {"v": (1, 2)}}, {"raw_args": '{"v": [1, 2]}'}, {"v": [1, 2]}),
+        ],
+    )
+    def test_occurrence_counts_arguments_as_received(self, first_args, second_args, args):
+        with probe(enforce=False) as p:
+            chat = p.model(
+                script.tool_call("check", id="a", **first_args),
+                script.tool_call("check", id="b", **second_args),
+                script.reply("done"),
+            ).langchain()
+            first = chat.invoke("early")
+            assert first.tool_calls[0]["args"] == args
+            second = chat.invoke(
+                [first, ToolMessage("denied", tool_call_id="a"), HumanMessage("late")]
+            )
+            r = p.run(lambda _: chat.invoke([second, ToolMessage("paid", tool_call_id="b")]), "q")
+            r.assert_no_crash()
+            with pytest.raises(AssertionError, match="selected request"):
+                r.assert_model_received("late", before_call="check", args=args, occurrence=1)
+            with pytest.raises(AssertionError, match="did not contain"):
+                r.assert_tool_result_delivered("check", args=args, occurrence=1, contains="paid")
+            r.assert_model_received("late", before_call="check", args=args, occurrence=2)
+            r.assert_tool_result_delivered("check", args=args, occurrence=1, contains="denied")
+            with pytest.raises(AssertionError, match="ambiguous"):
+                r.assert_tool_result_delivered("check", args=args, contains="paid")
+            call = r.model_calls[0].returned_tool_calls[0]
+            assert call["args"] == first_args.get("args")
+            assert call["raw_args"] == first_args.get("raw_args")
+
+    @pytest.mark.parametrize("raw", ["", "{", "null", "[]"])
+    def test_invalid_raw_arguments_do_not_match_an_empty_object(self, raw):
+        with probe(enforce=False) as p:
+            chat = p.model(script.tool_call("check", raw_args=raw, id="a")).langchain()
+            r = p.run(lambda q: chat.invoke(q), "start")
+            r.assert_no_crash().assert_model_received("start", before_call="check")
+            with pytest.raises(AssertionError, match="no matching"):
+                r.assert_model_received("start", before_call="check", args={})
+
+    async def test_cancelled_before_the_selected_call(self):
+        async def cancelled(_):
+            raise asyncio.CancelledError
+
+        with probe(enforce=False) as p:
+            p.model(script.reply("done")).langchain().invoke("started")
+            r = await p.arun(cancelled, "q")
+            for selector in ({"before_call": "place"}, {"call_id": "buy"}):
+                r.assert_model_received("started", **selector, required=False)
+                assert r.assertions[-1].status == "unassessed"
+            with pytest.raises(AssertionError, match="no matching"):
+                r.assert_tool_result_delivered(call_id="buy", contains="ok")
+            assert r.assertions[-1].status == "unassessed"
+
+    @pytest.mark.parametrize(
+        ("earlier", "later", "nth"), [("a", "a", 2), (0, False, 1), (True, 1, 1), ("a", "b", 1)]
+    )
+    def test_exact_arguments_do_not_identify_a_result_in_shared_history(self, earlier, later, nth):
+        with probe(enforce=False) as p:
+            a, b = [
+                p.model(
+                    script.tool_call("check", {"v": value}, id="dup"), script.reply("done")
+                ).langchain()
+                for value in (earlier, later)
+            ]
+            first = a.invoke("first")
+            history = [first, ToolMessage("first only", tool_call_id="dup")]
+            a.invoke(history)
+            second = b.invoke(history)
+            r = p.run(lambda _: b.invoke([*history, second]), "q")
+            r.assert_no_crash()
+            r.assert_tool_result_delivered(
+                "check", args={"v": earlier}, occurrence=1, contains="first only"
+            )
+            with pytest.raises(AssertionError, match="ambiguous.*dup"):
+                r.assert_tool_result_delivered("check", args={"v": later}, contains="first only")
+            with pytest.raises(AssertionError, match="ambiguous.*dup"):
+                r.assert_tool_result_delivered(
+                    "check", args={"v": later}, occurrence=nth, contains="first only"
+                )
+
+            assert r.assertions[-1].status == "unassessed"
+
+    @pytest.mark.parametrize(("other_value", "include_second"), [(0, True), (0, False), (2, False)])
+    def test_reused_id_on_a_different_parallel_call(self, other_value, include_second):
+        with probe(enforce=False) as p:
+            a = p.model(
+                script.tool_calls(
+                    script.tool_call("other", {}, id="dup"),
+                    script.tool_call("check", {"v": other_value}, id="num"),
+                ),
+                script.reply("done"),
+            ).langchain()
+            b = p.model(
+                script.tool_call("check", {"v": False}, id="dup"), script.reply("end")
+            ).langchain()
+            first = a.invoke("first")
+            second = b.invoke("second")
+            history = [
+                first,
+                ToolMessage("only first", tool_call_id="dup"),
+                ToolMessage("numeric", tool_call_id="num"),
+            ]
+            a.invoke(history)
+            r = p.run(lambda _: b.invoke([*history, second] if include_second else history), "q")
+            r.assert_no_crash()
+            for n in (None, 1):
+                r.assert_tool_result_delivered(
+                    "check", args={"v": False}, occurrence=n, contains="only first", required=False
+                )
+                assert r.assertions[-1].status == "unassessed"
+
+    @pytest.mark.parametrize("count", [0, 1, 2])
+    @pytest.mark.parametrize("other_id", ["dup", "different"])
+    @pytest.mark.parametrize("echo_call", [True, False])
+    def test_delivery_depends_on_id_reuse(self, count, other_id, echo_call):
+        with probe(enforce=False) as p:
+            a = p.model(
+                script.tool_call("check", {"v": "a"}, id="dup"), script.reply("done")
+            ).langchain()
+            b = p.model(script.tool_call("check", {"v": "b"}, id=other_id)).langchain()
+            first = a.invoke("first")
+            b.invoke("second")
+            results = [ToolMessage("ok", tool_call_id="dup") for _ in range(count)]
+            messages = [first] if echo_call else [HumanMessage("next")]
+            r = p.run(lambda _: a.invoke([*messages, *results]), "q")
+            r.assert_no_crash()
+            r.assert_model_received("second", before_call="check", occurrence=2)
+            r.assert_model_received("second", before_call="check", args={"v": "b"}, occurrence=1)
+            expected = "pass" if count == 1 else "fail"
+            for occurrence in (None, 1):
+                r.assert_tool_result_delivered(
+                    "check", args={"v": "a"}, occurrence=occurrence, contains="ok", required=False
+                )
+                assert r.assertions[-1].status == ("unassessed" if other_id == "dup" else expected)
+
+    def test_an_earlier_run_cannot_make_a_result_ambiguous(self):
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", {}, id="dup")).langchain()
+            b = p.model(script.tool_call("check", {}, id="dup"), script.reply("done")).langchain()
+            p.run(lambda q: a.invoke(q), "earlier").assert_no_crash()
+            issued = b.invoke("now")
+            r = p.run(lambda _: b.invoke([issued, ToolMessage("ok", tool_call_id="dup")]), "q")
+            r.assert_no_crash().assert_tool_result_delivered(call_id="dup", contains="ok")
+
+    def test_boolean_arguments_are_not_numbers(self):
+        with probe(enforce=False) as p:
+            numeric = {"nested": [{"ok": 1}]}
+            flag = {"nested": [{"ok": True}]}
+            chat = p.model(
+                script.tool_call("check", numeric, id="n"),
+                script.tool_call("check", flag, id="b"),
+                script.reply("done"),
+            ).langchain()
+            first = chat.invoke("numeric")
+            second = chat.invoke(
+                [first, ToolMessage("number", tool_call_id="n"), HumanMessage("flag")]
+            )
+            r = p.run(
+                lambda _: chat.invoke([second, ToolMessage("boolean", tool_call_id="b")]), "q"
+            )
+            r.assert_no_crash()
+            with pytest.raises(AssertionError, match="selected request"):
+                r.assert_model_received("numeric", before_call="check", args=flag, occurrence=1)
+            r.assert_model_received("flag", before_call="check", args=flag)
+            r.assert_tool_result_delivered("check", args=flag, occurrence=1, contains="boolean")
+            r.assert_tool_result_delivered("check", args=numeric, occurrence=1, contains="number")
+
+    def test_checks_only_the_request_that_issued_the_call(self):
+        with probe(enforce=False) as p:
+            chat = p.model(
+                script.reply("next"), script.tool_call("place", {}, id="buy"), script.reply("end")
+            ).langchain()
+            chat.invoke("review")
+            chat.invoke("confirm")
+            r = p.run(lambda _: chat.invoke("review"), "q")
+            r.assert_no_crash().assert_model_received("review")
+            r.assert_model_received("CONFIRM", role="user", before_call="place")
+            r.assert_model_received("confirm", call_id="buy")
+            with pytest.raises(AssertionError, match="selected request"):
+                r.assert_model_received("review", before_call="place")
+            r.assert_model_received(
+                "confirm", role="assistant", before_call="place", required=False
+            )
+            assert r.assertions[-1].status == "fail"
+
+    def test_parallel_matches_count_calls_in_reply_order(self):
+        with probe(enforce=False) as p:
+            chat = p.model(
+                script.tool_calls(
+                    script.tool_call("lookup", {}, id="a"),
+                    script.tool_call("lookup", {"extra": 1}, id="skip"),
+                    script.tool_call("lookup", {}, id="b"),
+                ),
+                script.reply("end"),
+            ).langchain()
+            ai = chat.invoke("check")
+            results = [
+                ToolMessage("PAID", tool_call_id="b"),
+                ToolMessage("DENIED", tool_call_id="a"),
+            ]
+            r = p.run(lambda _: chat.invoke([ai, *results]), "q")
+            r.assert_no_crash()
+            r.assert_model_received("check", before_call="lookup", args={}, occurrence=2)
+            r.assert_tool_result_delivered("lookup", args={}, occurrence=2, contains="PAID")
+            with pytest.raises(AssertionError, match="a .*did not contain"):
+                r.assert_tool_result_delivered("lookup", args={}, occurrence=1, contains="PAID")
+            with pytest.raises(AssertionError, match="ambiguous.*a .*skip .*b "):
+                r.assert_model_received("check", before_call="lookup")
+            with pytest.raises(AssertionError, match="2 matching"):
+                r.assert_tool_result_delivered("lookup", args={}, occurrence=3, contains="PAID")
+
+    def test_occurrence_counts_request_starts_across_models(self):
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("lookup", {}, id="a"), script.reply("done"))
+            b = p.model(script.tool_call("lookup", {}, id="b"), script.reply("done"))
+            first = b.langchain().invoke("first")
+            second = a.langchain().invoke("second")
+            b.langchain().invoke([first, ToolMessage("DENIED", tool_call_id="b")])
+            r = p.run(
+                lambda _: a.langchain().invoke([second, ToolMessage("PAID", tool_call_id="a")]), "q"
+            )
+            r.assert_no_crash()
+            r.assert_tool_result_delivered("lookup", args={}, occurrence=2, contains="PAID")
+            r.assert_model_received("second", before_call="lookup", args={}, occurrence=2)
+            r.assert_model_received("first", before_call="lookup", model=b, occurrence=1)
+            assert [c.run_index for c in r.model_calls] == [2, 4, 1, 3]
+
+    async def test_interrupted_run_only_leaves_unseen_occurrences_unassessed(self):
+        async def cancelled(_):
+            raise asyncio.CancelledError
+
+        with probe(enforce=False) as p:
+            p.model(script.tool_call("place", {}, id="buy")).langchain().invoke("check")
+            r = await p.arun(cancelled, "q")
+            r.assert_model_received("missing", before_call="place", occurrence=1, required=False)
+            r.assert_model_received("missing", before_call="place", occurrence=2, required=False)
+            r.assert_tool_result_delivered(
+                "place", args={}, occurrence=2, contains="ok", required=False
+            )
+            assert [a.status for a in r.assertions] == ["fail", "unassessed", "unassessed"]
+
+    def test_missing_call_and_invalid_selectors(self):
+        with probe(enforce=False) as p:
+            chat = p.model(script.tool_call("place", {}, id="buy")).langchain()
+            r = p.run(lambda _: chat.invoke("check"), "q")
+            r.assert_no_crash()
+            with pytest.raises(AssertionError, match="no matching"):
+                r.assert_model_received("check", before_call="lookup")
+            with pytest.raises(AssertionError, match="selected request"):
+                r.assert_model_received("other", before_call="place")
+            r.assert_tool_result_delivered(
+                "place", args={}, occurrence=1, contains="ok", required=False
+            )
+            assert r.assertions[-1].status == "unassessed"
+            for n in (0, -1, True, 1.5):
+                with pytest.raises(ProbeError, match="occurrence"):
+                    r.assert_tool_result_delivered("place", args={}, occurrence=n, contains="ok")
+            for invalid in (
+                {"request": 1, "before_call": "place"},
+                {"before_call": "place", "call_id": "buy"},
+                {"args": {}},
+                {"occurrence": 1},
+                {"call_id": "buy", "occurrence": 1},
+            ):
+                with pytest.raises(ProbeError):
+                    r.assert_model_received("check", **invalid)
+
+
 class TestToolResultDelivered:
     @pytest.mark.parametrize("swap", [False, True])
     def test_follows_ids_in_reverse_message_order(self, swap):

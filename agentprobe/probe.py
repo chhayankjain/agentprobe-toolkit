@@ -53,6 +53,7 @@ import enum
 import functools
 import hashlib
 import inspect
+import json
 import math
 import pathlib
 import random
@@ -168,6 +169,55 @@ class ProbeGateError(AgentProbeError, AssertionError):
 # ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
+
+
+def _same_call_args(actual: object, expected: object) -> bool:
+    """Match parsed JSON without recursing or treating booleans as numbers."""
+    pending = [(actual, expected)]
+    while pending:
+        value, wanted = pending.pop()
+        if isinstance(value, dict):
+            if not isinstance(wanted, dict) or value.keys() != wanted.keys():
+                return False
+            pending.extend((v, wanted[k]) for k, v in value.items())
+        elif isinstance(value, list):
+            if not isinstance(wanted, (list, tuple)) or len(value) != len(wanted):
+                return False
+            pending.extend(zip(value, wanted))
+        elif isinstance(value, bool) or isinstance(wanted, bool):
+            if value is not wanted:
+                return False
+        elif value != wanted:
+            return False
+    return True
+
+
+def _matches_call_args(call: dict[str, Any], expected: dict[str, Any]) -> bool:
+    """Match the JSON object seen by the agent without changing the recorded arguments."""
+    try:
+        arguments = call["raw_args"] if call["args"] is None else json.dumps(call["args"])
+        actual = json.loads(arguments)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return False
+    return isinstance(actual, dict) and _same_call_args(actual, expected)
+
+
+def _ambiguous_result_id(
+    requests: list[ModelCallRecord],
+    issued: ModelCallRecord,
+    following: ModelCallRecord,
+    cid: str,
+) -> bool:
+    """A tool result identifies its call by ID, without the issuing model."""
+    return any(
+        r.model != issued.model
+        and r.outcome == "served"
+        and r.run_index is not None
+        and following.run_index is not None
+        and r.run_index < following.run_index
+        and any(c["id"] == cid for c in r.returned_tool_calls)
+        for r in requests
+    )
 
 
 def _count(name: str, value: Any, *, allow_none: bool) -> int | None:
@@ -1522,6 +1572,65 @@ class ProbeResult:
             )
         return None
 
+    def _select_scripted_call(
+        self,
+        requests: list[ModelCallRecord],
+        name: str,
+        tool: str | None,
+        args: dict[str, Any] | None,
+        call_id: str | None,
+        occurrence: int | None,
+        required: bool,
+    ) -> tuple[str, ModelCallRecord, str] | None:
+        """Find the issuing request and call ID or record why selection failed."""
+        if call_id is not None:
+            if tool is not None or args is not None or occurrence is not None:
+                raise ProbeError("pass call_id alone or a tool name and args")
+            name += f"call ID {call_id!r}"
+        else:
+            if tool is None:
+                raise ProbeError("pass a tool name or call_id")
+            name += tool
+            if args is not None:
+                name += " with the given arguments"
+        if occurrence is not None:
+            if isinstance(occurrence, bool) or not isinstance(occurrence, int) or occurrence < 1:
+                raise ProbeError("occurrence must be a positive integer")
+            name += f" (occurrence {occurrence})"
+
+        matches = [
+            (r, c["id"])
+            for r in requests
+            if r.outcome == "served"
+            for c in r.returned_tool_calls
+            if (
+                c["id"] == call_id
+                if call_id is not None
+                else c["name"] == tool and (args is None or _matches_call_args(c, args))
+            )
+        ]
+        if not matches or (occurrence is not None and occurrence > len(matches)):
+            interrupted = self.still_running or self.cancelled or self.cancel_requested
+            status = "unassessed" if interrupted else "fail"
+            reason = (
+                "no matching scripted tool call"
+                if occurrence is None
+                else f"observed {len(matches)} matching call(s)"
+            )
+            self._record(name, status, reason, required)
+            return None
+        if occurrence is not None:
+            # Reports group by model. A stable sort keeps parallel calls in reply order.
+            matches.sort(key=lambda pair: pair[0].run_index or 0)
+            issued, cid = matches[occurrence - 1]
+        elif len(matches) > 1:
+            ids = ", ".join(f"{cid} (model {r.model}, request {r.index})" for r, cid in matches)
+            self._record(name, "fail", f"ambiguous call: {ids}", required)
+            return None
+        else:
+            issued, cid = matches[0]
+        return name, issued, cid
+
     def assert_model_received(
         self,
         pattern: str | re.Pattern[str],
@@ -1529,6 +1638,10 @@ class ProbeResult:
         role: str | None = None,
         request: int | None = None,
         model: ScriptedModel | int | None = None,
+        before_call: str | None = None,
+        args: dict[str, Any] | None = None,
+        call_id: str | None = None,
+        occurrence: int | None = None,
         required: bool = True,
     ) -> ProbeResult:
         """Some message sent to the scripted model matches *pattern* (a
@@ -1537,7 +1650,10 @@ class ProbeResult:
 
         ``request=N`` selects the Nth request started in this run (1-based).
         ``model`` limits the search and numbering to one scripted model or its
-        1-based report number.
+        1-based report number. Use ``before_call`` with a tool name and optional
+        exact ``args``, or ``call_id`` alone, to check the request that issued a call.
+        ``occurrence=N`` selects the Nth call matching the name and, if supplied,
+        the exact ``args`` (1-based).
 
         Unassessed (not passed) when the run ended before the model could have
         received it; fails when later requests happened without it."""
@@ -1557,7 +1673,18 @@ class ProbeResult:
                 raise ProbeError("unknown scripted model for this run")
             requests = [r for r in requests if r.model == model]
             name += f" on model {model}"
-        if request is not None:
+        by_call = any(x is not None for x in (before_call, args, call_id, occurrence))
+        if by_call:
+            if request is not None:
+                raise ProbeError("pass request or a call selector, not both")
+            selected = self._select_scripted_call(
+                requests, name + " before ", before_call, args, call_id, occurrence, required
+            )
+            if selected is None:
+                return self
+            name, issued, cid = selected
+            requests = [issued]
+        elif request is not None:
             if isinstance(request, bool) or not isinstance(request, int) or request < 1:
                 raise ProbeError("request must be a positive integer")
             name += f" in request {request}"
@@ -1582,7 +1709,9 @@ class ProbeResult:
                     else pattern.lower() in text.lower()
                 )
                 if hit:
-                    if model is not None:
+                    if by_call:
+                        where = f"run request {r.run_index} (call {cid})"
+                    elif model is not None:
                         where = f"model {model} request {position} (run request {r.run_index})"
                     elif request is not None:
                         where = f"run request {r.run_index}"
@@ -1590,7 +1719,7 @@ class ProbeResult:
                         where = f"model request {r.index}"
                     self._record(name, "pass", f"in {where} ({m['role']})", required)
                     return self
-        if request is not None:
+        if request is not None or by_call:
             self._record(name, "fail", "not in the selected request", required)
             return self
         why = self._ended_before_next_request(requests)
@@ -1606,54 +1735,45 @@ class ProbeResult:
         *,
         args: dict[str, Any] | None = None,
         call_id: str | None = None,
+        occurrence: int | None = None,
         contains: str,
         required: bool = True,
     ) -> ProbeResult:
         """Check the tool result in the issuing model's very next request.
 
         Select a single scripted call by ID or by tool name and exact arguments.
+        Use ``occurrence=N`` for the Nth name and arguments match (1-based).
         Require exactly one result for that ID and a non-empty, case-insensitive substring.
-        Without a next request delivery is unassessed.
+        Delivery is unassessed if there is no next request or another model
+        returned the same call ID before that request in the current run.
+        Use distinct IDs across runs when retaining message history.
         """
         if not contains:
             raise ProbeError("contains must be a non-empty string")
-        if call_id is not None:
-            if tool is not None or args is not None:
-                raise ProbeError("pass call_id alone or a tool name and args")
-            selector = f"call ID {call_id!r}"
-        else:
-            if tool is None or args is None:
-                raise ProbeError("pass call_id or both a tool name and args")
-            selector = f"{tool} with the given arguments"
+        if call_id is None and (tool is None or args is None):
+            raise ProbeError("pass call_id or both a tool name and args")
 
         requests = self._model_requests()
-        name = f"tool result delivered for {selector}"
-        matches = [
-            (r, c["id"])
-            for r in requests
-            if r.outcome == "served"
-            for c in r.returned_tool_calls
-            if (
-                c["id"] == call_id
-                if call_id is not None
-                else c["name"] == tool and c["args"] == args
-            )
-        ]
-        if not matches:
-            self._record(name, "fail", "no matching scripted tool call", required)
+        selected = self._select_scripted_call(
+            requests, "tool result delivered for ", tool, args, call_id, occurrence, required
+        )
+        if selected is None:
             return self
-        if len(matches) > 1:
-            ids = ", ".join(f"{cid} (model {r.model}, request {r.index})" for r, cid in matches)
-            self._record(name, "fail", f"ambiguous call: {ids}", required)
-            return self
-
-        issued, cid = matches[0]
+        name, issued, cid = selected
         label = f"{cid} (model {issued.model}, request {issued.index})"
         following = next(
             (r for r in requests if r.model == issued.model and r.index == issued.index + 1), None
         )
         if following is None:
             self._record(name, "unassessed", f"{label}: no next model request", required)
+            return self
+        if _ambiguous_result_id(requests, issued, following, cid):
+            self._record(
+                name,
+                "unassessed",
+                f"ambiguous result for {label}: ID reused across models",
+                required,
+            )
             return self
         results = [
             m["content"]
