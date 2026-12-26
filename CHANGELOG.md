@@ -5,6 +5,7 @@
 ### Added
 - `assert_model_received(..., before_call="place")` checks the input that prompted a tool call. Both this assertion and `assert_tool_result_delivered` accept `occurrence=` to select a repeated call (#210).
 - `assert_model_received(..., request=2)` checks just the second request in the run. Use `model=` to count within one scripted model. Report schema 1.6 adds `model_calls[].run_index` for request start order across models (#210).
+- `sweep(..., extra_tool_args=["thought"])`: for frameworks that add a field to every tool's schema and remove it before calling the tool. A `tools_from` function's binding had to name exactly the function's parameters, so every tool scenario on such an app was not tested; the declared names are now left out of that comparison and of telling calls apart. Without the option, the report names the extra field and the option to declare it; a declared name that no bound schema has is noted in the report, so a misspelling doesn't pass silently (#288).
 
 ### Changed
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).

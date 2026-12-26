@@ -1470,10 +1470,14 @@ def stubbed_tool_names(tools: Any) -> set[str]:
     return out
 
 
-def registry_tool_names(tools: Any, registry: dict[str, Any]) -> set[str]:
+def registry_tool_names(
+    tools: Any, registry: dict[str, Any], extra: frozenset[str] = frozenset()
+) -> set[str]:
     """Names of the tools a request binds that are the registered functions themselves:
     the bound schema is exactly what the registered function converts to. Another
-    function that only shares a registered name (in another agent, say) isn't one."""
+    function that only shares a registered name (in another agent, say) isn't one.
+    ``extra``: argument names the user declared the app adds to every schema and removes
+    before the call (``sweep(extra_tool_args=)``); they are left out of the comparison."""
     return {
         name
         for name, fn, spec in _function_specs(tools)
@@ -1481,8 +1485,36 @@ def registry_tool_names(tools: Any, registry: dict[str, Any]) -> set[str]:
         and _plain_signature(registry[name])
         and (
             schema_matches(registry[name], fn)
-            or _arguments_fit(registry[name], fn.get("parameters", spec.get("input_schema")))
+            or _arguments_fit(registry[name], fn.get("parameters", spec.get("input_schema")), extra)
         )
+    }
+
+
+def extra_schema_fields(obj: Any, params: Any) -> list[str]:
+    """The arguments a bound schema has beyond the registered function's own parameters,
+    when it has all of those too: what ``extra_tool_args=`` would have to declare for the
+    binding to match. Empty when the schema doesn't contain the function's parameters, or
+    the function has a catch-all."""
+    if not isinstance(params, dict) or not isinstance(params.get("properties"), dict):
+        return []
+    named = _named_params(obj)
+    if named is None:
+        return []
+    props = set(params["properties"])
+    return sorted(props - named) if named <= props else []
+
+
+def _named_params(obj: Any) -> set[str] | None:
+    """The parameter names of ``obj``, or None when it takes ``*args``/``**kwargs``."""
+    try:
+        sig = inspect.signature(obj)
+    except (TypeError, ValueError):
+        return None
+    kinds = {p.kind for p in sig.parameters.values()}
+    if inspect.Parameter.VAR_KEYWORD in kinds or inspect.Parameter.VAR_POSITIONAL in kinds:
+        return None
+    return {
+        n for n, p in sig.parameters.items() if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
     }
 
 
@@ -1497,26 +1529,21 @@ def _plain_signature(obj: Any) -> bool:
     return all(p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in sig.parameters.values())
 
 
-def _arguments_fit(obj: Any, params: Any) -> bool:
+def _arguments_fit(obj: Any, params: Any, extra: frozenset[str] = frozenset()) -> bool:
     """The bound schema names exactly the registered function's parameters: an app writing
     its own schema for that function passes, while a different function that shares the
-    name with other arguments (fewer, more, or a catch-all ``**kwargs``) doesn't."""
+    name with other arguments (fewer, more, or a catch-all ``**kwargs``) doesn't. Declared
+    ``extra`` arguments the function doesn't take are left out first; every parameter of
+    the function must still be in the schema."""
     if not isinstance(params, dict):
         return False
     props = params.get("properties")
     if not isinstance(props, dict):
         return False
-    try:
-        sig = inspect.signature(obj)
-    except (TypeError, ValueError):
-        return False
-    kinds = {p.kind for p in sig.parameters.values()}
-    if inspect.Parameter.VAR_KEYWORD in kinds or inspect.Parameter.VAR_POSITIONAL in kinds:
+    named = _named_params(obj)
+    if named is None:
         return False  # a catch-all fits any arguments, so it vouches for nothing
-    named = {
-        n for n, p in sig.parameters.items() if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
-    }
-    return set(props) == named
+    return set(props) - (extra - named) == named
 
 
 def covered_tool_names() -> set[str]:

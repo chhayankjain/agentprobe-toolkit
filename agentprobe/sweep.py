@@ -845,10 +845,16 @@ def example_args(params: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _variant(params: dict[str, Any], args: dict[str, Any]) -> dict[str, Any] | None:
-    """The same arguments with one required string changed, or None if there's none."""
+def _variant(
+    params: dict[str, Any], args: dict[str, Any], skip: frozenset[str] = frozenset()
+) -> dict[str, Any] | None:
+    """The same arguments with one required string changed, or None if there's none.
+    ``skip``: arguments the app removes before the call (``extra_tool_args=``): changing
+    only one of those makes no difference the tool can see."""
     props = params.get("properties") or {}
     for key in params.get("required") or []:
+        if key in skip:
+            continue
         prop = props.get(key) or {}
         if not isinstance(args.get(key), str):
             continue
@@ -1021,8 +1027,12 @@ class _Policy:
         overrides: dict[str, dict[str, Any]] | None = None,
         text_reply: str | None = None,
         output_tools: Sequence[str] = (),
+        extra_tool_args: Sequence[str] = (),
     ) -> None:
         self.kind = kind
+        #: Argument names the user declared the app adds to every tool schema and removes
+        #: before calling the tool (``extra_tool_args=``).
+        self.extra_tool_args = frozenset(extra_tool_args)
         #: Functions the user declared output schemas (``output_tools=``): no code runs
         #: behind them, so a request forcing one may be answered with a call to it.
         self.output_tools = set(output_tools)
@@ -1208,7 +1218,7 @@ class _Policy:
         return (
             self._declared_output(name)
             or name in stubbed_tool_names(tools)
-            or name in registry_tool_names(tools, self.registry)
+            or name in registry_tool_names(tools, self.registry, self.extra_tool_args)
             or name in _marked_schemas(kwargs)
         )
 
@@ -1793,17 +1803,28 @@ def _followup_note(run: _Run) -> str | None:
     return None
 
 
-def _unlinked_detail(tool: str, fn: Any) -> str:
+def _unlinked_detail(tool: str, fn: Any, schema: Any = None) -> str:
     """Why a tool the agent offered wasn't called, when its binding isn't tied to a stub."""
+    from agentprobe._intercept import extra_schema_fields
+
     try:
         params = inspect.signature(fn).parameters.values() if fn is not None else []
     except (TypeError, ValueError):
         params = []
     catch_all = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+    extra = extra_schema_fields(fn, schema) if fn is not None and not catch_all else []
     why = (
         "its tools_from function takes **kwargs, which matches any arguments, so it can't "
         "vouch for the schema the request binds (give it the schema's parameters by name)"
         if catch_all
+        else (
+            f"the schema the request binds has {_and([repr(n) for n in extra])} besides the "
+            f"function's own parameters. If the app adds "
+            f"{'that argument' if len(extra) == 1 else 'those arguments'} to every tool and "
+            f"removes {'it' if len(extra) == 1 else 'them'} before the call, and only then, "
+            f"declare extra_tool_args={extra!r}"
+        )
+        if extra
         else "the schema the request binds isn't the one the stubbed tool converts to (an "
         "app that builds or edits its tools' schemas itself, say)"
     )
@@ -2296,6 +2317,7 @@ _IDENTITY_OPTIONS = (
     "tools_from",
     "tools_catch_errors",
     "output_tools",
+    "extra_tool_args",
     "slow_tool",
     "loop_cap",
     "max_model_calls",
@@ -2431,6 +2453,7 @@ def sweep(
     tools_catch_errors: Mapping[str, str | Mapping[str, str]] | None = None,
     slow_tool: float | Mapping[str, float] | None = None,
     output_tools: Sequence[str] = (),
+    extra_tool_args: Sequence[str] = (),
 ) -> SweepReport:
     """Run *agent* (``agent(question)``, sync or async) through the standard failures.
 
@@ -2452,6 +2475,14 @@ def sweep(
     ``overrides``). Declaring a name is your word that calling it runs no code: the sweep
     will call it. A name that is a ``tools_from`` entry or a LangChain tool the sweep found
     has code, and raises ``ProbeError``. *Since 1.11.*
+    ``extra_tool_args``: argument names the app adds to every tool's schema and removes
+    before calling the tool, such as a ``"thought"`` field some frameworks ask the model to
+    fill. A ``tools_from`` function's binding normally has to name exactly the function's
+    parameters; with this, the declared names are left out of that comparison, so the
+    sweep scripts calls to it (with a value for each declared field). Every parameter of
+    the function must still be in the schema, and a name the function takes itself is
+    compared as usual. Declaring a name is your word that the app removes it: a tool that
+    receives it fails as it would in production. *Since 1.12.*
 
     ``text_reply``: what the model says to requests that have no tools bound, such as a
     router that expects a label (default: a generic reply).
@@ -2495,6 +2526,12 @@ def sweep(
         raise ProbeError(
             "output_tools takes a list of function names, e.g. output_tools=['final_result']"
         )
+    if isinstance(extra_tool_args, str) or not all(
+        isinstance(n, str) and n for n in extra_tool_args
+    ):
+        raise ProbeError(
+            "extra_tool_args takes a list of argument names, e.g. extra_tool_args=['thought']"
+        )
     if over_budget not in ("warn", "fail"):
         raise ProbeError(f'over_budget is "warn" or "fail", got {over_budget!r}')
     runner = _Runner(agent, question, _session_param(agent, session), followup, timeout, tools_from)
@@ -2502,7 +2539,13 @@ def sweep(
 
     def policy(kind: str, calls: Sequence[tuple[str, dict[str, Any]]] = (), **kw: Any) -> _Policy:
         return _Policy(
-            kind, calls, overrides=overrides, text_reply=text_reply, output_tools=output_tools, **kw
+            kind,
+            calls,
+            overrides=overrides,
+            text_reply=text_reply,
+            output_tools=output_tools,
+            extra_tool_args=extra_tool_args,
+            **kw,
         )
 
     def execute(pol: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
@@ -2584,6 +2627,15 @@ def sweep(
             "does with their replies wasn't tested."
         )
     schemas = discovery.policy.schemas
+    if extra_tool_args:
+        schema_fields = {k for s in schemas.values() for k in (s.get("properties") or {})}
+        unbound_extra = [n for n in dict.fromkeys(extra_tool_args) if n not in schema_fields]
+        if unbound_extra:
+            report.notes.append(
+                f"extra_tool_args names {_and([repr(n) for n in unbound_extra])}, which no tool "
+                "schema the agent bound has, so declaring it changed nothing: check the "
+                "spelling against the schema the report names."
+            )
 
     def args_for(name: str) -> dict[str, Any]:
         return {**example_args(schemas[name]), **(overrides or {}).get(name, {})}
@@ -3005,7 +3057,9 @@ def _tool_scenarios(
             if not base.policy.issued_ops and tool in base.policy.untraced:
                 # Offered, but the binding couldn't be tied to its stub: calling it could
                 # run the app's real code, so the sweep didn't script the call.
-                detail = _unlinked_detail(tool, base.policy.registry.get(tool))
+                detail = _unlinked_detail(
+                    tool, base.policy.registry.get(tool), base.policy.schemas.get(tool)
+                )
             elif not base.policy.issued_ops:
                 # The model never got to call it: no request in the scenario's turn offered
                 # the tool (an agent that picks its tools per question).
@@ -3806,7 +3860,7 @@ def _batch_scenario(
     simulated = "error" in declared.get(first, {})
     name = f"two tool calls, one fails ({SIMULATED})" if simulated else "two tool calls, one fails"
     args = args_for(first)
-    variant = _variant(schemas[first], args)
+    variant = _variant(schemas[first], args, policy("call").extra_tool_args)
     if variant is not None:
         pair = [(first, args), (first, variant)]
     elif len(covered) > 1:
@@ -3941,7 +3995,10 @@ class _CallIdentity:
         self.names = {
             t: run.params.get(t) or list(s.get("properties", {})) for t, s in schemas.items()
         }
-        self.visible = {t: set(s.get("properties", {})) for t, s in schemas.items()}
+        #: Arguments the app removes before the call (extra_tool_args=): no execution
+        #: receives them, so they don't tell calls apart.
+        self.extra = run.policy.extra_tool_args
+        self.visible = {t: set(s.get("properties", {})) - self.extra for t, s in schemas.items()}
         self.defaults = {
             t: {
                 k: p["default"]
@@ -3963,6 +4020,7 @@ class _CallIdentity:
         if call.tool != tool:
             return False
         recorded = self._visible_args(call)
+        args = {k: v for k, v in args.items() if k not in self.extra}
         expected = {**self.defaults.get(tool, {}), **args}
         for key, value in expected.items():
             if key in recorded:
