@@ -7,6 +7,7 @@ for the intended reason, next to the case that passes.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import http.client
 import json
 import socket
@@ -521,7 +522,11 @@ class TestModelFaults:
     def test_ordinary_script_preserves_batch_behavior(self):
         with probe() as p:
             m = p.model(script.repeat(script.reply("ok"), times=2))
-            results = m.langchain().batch(["one", "two"])
+            # One at a time: batch() otherwise sends both requests at once from a thread
+            # pool, and one arriving while the other's reply is still being built is
+            # rejected with ScriptOverlap (scripts are sequential; that rule has its own
+            # test below). Left to the threads, the outcome depended on timing.
+            results = m.langchain().batch(["one", "two"], config={"max_concurrency": 1})
         assert [r.content for r in results] == ["ok", "ok"]
         assert [r.outcome for r in m.calls] == ["served", "served"]
 
@@ -864,6 +869,93 @@ class TestCallSelection:
                     "check", args={"v": "a"}, occurrence=occurrence, contains="ok", required=False
                 )
                 assert r.assertions[-1].status == ("unassessed" if other_id == "dup" else expected)
+
+    @pytest.mark.parametrize("returned_before_follow_up", [False, True])
+    def test_id_reuse_counts_from_when_the_other_call_was_returned(self, returned_before_follow_up):
+        # Model A starts first, but its call (same ID) comes back only when released.
+        # Only a call returned before B's follow-up request could be the one whose
+        # result B received; one that started earlier but came back later couldn't.
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(seen):
+            entered.set()
+            assert release.wait(5)
+            return {"v": "a"}
+
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", slow, id="dup")).langchain()
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    pending = pool.submit(a.invoke, "a first")
+                    try:
+                        assert entered.wait(5)
+                        issued = b.invoke("b")
+                        if returned_before_follow_up:
+                            release.set()
+                            pending.result(5)
+                        b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                    finally:
+                        release.set()
+                    pending.result(5)
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_no_crash()
+        for occurrence in (None, 1):
+            r.assert_tool_result_delivered(
+                "check", args={"v": "b"}, occurrence=occurrence, contains="ok", required=False
+            )
+            expected = "unassessed" if returned_before_follow_up else "pass"
+            assert r.assertions[-1].status == expected, r.assertions[-1]
+        # Which call came first is still by request start: A started first.
+        r.assert_model_received("a first", before_call="check", occurrence=1)
+
+    @pytest.mark.parametrize("returned_before_follow_up", [False, True])
+    def test_id_reuse_counts_once_the_response_is_built(
+        self, monkeypatch, returned_before_follow_up
+    ):
+        # Model A's response is held while LangChain builds it: until it's built, the
+        # app can't see A's call ID, so B's result can only be for B's call.
+        entered, release = threading.Event(), threading.Event()
+        real = _scripted_langchain._ai_message
+
+        def held(served):
+            if threading.current_thread().name.startswith("model-a"):
+                entered.set()
+                assert release.wait(5)
+            return real(served)
+
+        monkeypatch.setattr(_scripted_langchain, "_ai_message", held)
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", {"v": "a"}, id="dup")).langchain()
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                with concurrent.futures.ThreadPoolExecutor(1, "model-a") as pool:
+                    pending = pool.submit(a.invoke, "a first")
+                    try:
+                        assert entered.wait(5)
+                        issued = b.invoke("b")
+                        if returned_before_follow_up:
+                            release.set()
+                            pending.result(5)
+                        b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                    finally:
+                        release.set()
+                    pending.result(5)
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_no_crash()
+        r.assert_tool_result_delivered("check", args={"v": "b"}, contains="ok", required=False)
+        expected = "unassessed" if returned_before_follow_up else "pass"
+        assert r.assertions[-1].status == expected, r.assertions[-1]
 
     def test_an_earlier_run_cannot_make_a_result_ambiguous(self):
         with probe(enforce=False) as p:

@@ -53,7 +53,7 @@ Give the exact tool name and arguments (use `args={}` for no arguments), or just
 
 Both assertions accept `occurrence=N` with a tool name to select the Nth matching call in request start order, then reply order within one request. Without it, the call must be unique. N must be a positive integer and cannot be combined with `call_id=`. Fewer than N matches fails unless observation was interrupted, in which case the check is unassessed. A `raw_args` string matches `args=` only if Python’s `json.loads` parses it as an object. A tuple in `args=` matches a JSON array. Object keys must match exactly. Argument matching distinguishes booleans from numbers, including in nested arguments.
 
-Use **distinct call IDs across models**. If another model returned the same call ID in this run before the issuing model’s next request, delivery is unassessed, even if the arguments differ. If you retain message history across runs, keep IDs distinct across runs too. The check cannot distinguish a result copied from an earlier run.
+Use **distinct call IDs across models**. If another model returned the same call ID in this run before the issuing model’s next request, delivery is unassessed, even if the arguments differ. A call that came back only after that request doesn't count, even if its request started earlier. If you retain message history across runs, keep IDs distinct across runs too. The check cannot distinguish a result copied from an earlier run.
 
 ## Tool-call assertions
 

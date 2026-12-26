@@ -315,7 +315,7 @@ result.assert_model_received("review", role="user", before_call="place")
 result.assert_tool_result_delivered("lookup", args={"order": 1}, occurrence=2, contains="DENIED")
 ```
 
-For repeated calls, both checks accept `occurrence=`. Count matching calls from 1 in request start order. Two calls in the same reply count separately in the order the model returned them. Both saw the same input, but each has its own result ID. Use distinct IDs across models. If another model returned the same call ID in this run before the issuing model’s next request, delivery is unassessed, even if the arguments differ. Keep IDs distinct across runs if you reuse message history.
+For repeated calls, both checks accept `occurrence=`. Count matching calls from 1 in request start order. Two calls in the same reply count separately in the order the model returned them. Both saw the same input, but each has its own result ID. Use distinct IDs across models. If another model returned the same call ID in this run before the issuing model’s next request, delivery is unassessed, even if the arguments differ. A call that came back only after that request doesn't count, even if its request started earlier. Keep IDs distinct across runs if you reuse message history.
 
 ## Limits
 

@@ -207,17 +207,31 @@ def _ambiguous_result_id(
     issued: ModelCallRecord,
     following: ModelCallRecord,
     cid: str,
+    timeline: dict[tuple[int, int], tuple[int, int | None]],
 ) -> bool:
-    """A tool result identifies its call by ID, without the issuing model."""
-    return any(
-        r.model != issued.model
-        and r.outcome == "served"
-        and r.run_index is not None
-        and following.run_index is not None
-        and r.run_index < following.run_index
-        and any(c["id"] == cid for c in r.returned_tool_calls)
-        for r in requests
-    )
+    """A tool result identifies its call by ID, without the issuing model: it's
+    ambiguous when another model had returned a call with that ID before the
+    follow-up request started. A call handed back after it, or never (its response
+    failed to build), can't be the one answered."""
+    following_start = timeline.get((following.model, following.index), (None, None))[0]
+    for r in requests:
+        if (
+            r.model == issued.model
+            or r.outcome != "served"
+            or not any(c["id"] == cid for c in r.returned_tool_calls)
+        ):
+            continue
+        ticks = timeline.get((r.model, r.index))
+        if following_start is not None and ticks is not None:
+            if ticks[1] is not None and ticks[1] < following_start:
+                return True
+        elif (
+            r.run_index is not None
+            and following.run_index is not None
+            and r.run_index < following.run_index
+        ):
+            return True  # no timeline: fall back to the start order
+    return False
 
 
 def _count(name: str, value: Any, *, allow_none: bool) -> int | None:
@@ -1062,6 +1076,10 @@ class ProbeResult:
     model_problems: list[str] = field(default_factory=list)
     scripted_models: int = 0
     _model_owner: object = field(default=None, repr=False, compare=False)
+    # When each of this run's model requests started and its response was returned.
+    _timeline: dict[tuple[int, int], tuple[int, int | None]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     _redactor: Redactor = field(default_factory=Redactor, repr=False, compare=False)
     # Report-only registration metadata, including tools that were never called.
     # Exact assertion comparisons continue to use each call's own signature.
@@ -1769,7 +1787,7 @@ class ProbeResult:
         if following is None:
             self._record(name, "unassessed", f"{label}: no next model request", required)
             return self
-        if _ambiguous_result_id(requests, issued, following, cid):
+        if _ambiguous_result_id(requests, issued, following, cid, self._timeline):
             self._record(
                 name,
                 "unassessed",
@@ -3181,7 +3199,7 @@ class Probe:
         with self._lock:
             signatures = dict(self._signatures)
             models = list(self._models)
-            model_ends = self._request_order.finish_run()
+            model_ends, timeline = self._request_order.finish_run()
         result = ProbeResult(
             # The sentinel stays internal: an omitted input is reported as None,
             # as before.
@@ -3208,6 +3226,7 @@ class Probe:
             model_problems=self._model_problems(),
             scripted_models=len(models),
             _model_owner=self._request_order.owner,
+            _timeline=timeline,
             _redactor=self._redactor,
             _signatures=signatures,
         )

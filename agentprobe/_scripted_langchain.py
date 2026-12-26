@@ -73,13 +73,15 @@ class ScriptedChatModel(BaseChatModel):
         normalized = [_normalize(m) for m in messages]
         if not normalized:
             raise self._unsupported(messages, kwargs, "the request has no messages")
-        _, served = self.script._begin(
+        record, served = self.script._begin(
             normalized, _tool_names(kwargs.get("tools")), "langchain", abandoned=abandoned
         )
         try:
             if served.exception is not None:
                 raise served.exception
-            return ChatResult(generations=[ChatGeneration(message=_ai_message(served))])
+            result = ChatResult(generations=[ChatGeneration(message=_ai_message(served))])
+            self.script._handed_back(record)
+            return result
         finally:
             self.script._end()
 

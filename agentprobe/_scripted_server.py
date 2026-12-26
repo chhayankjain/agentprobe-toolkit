@@ -396,6 +396,7 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
                 return self._reject(exc)
             try:
                 self._send(200, _completion(served, record.index, str(body.get("model") or "")))
+                script._handed_back(record)
             finally:
                 script._end()
 
