@@ -1,9 +1,9 @@
-# Recovery scenarios: AgentProbe and plain pytest, side by side
+# Recovery scenarios: AgentProbe Toolkit and plain pytest, side by side
 
 Two recovery behaviors taken from bugs found in real agents, each tested twice on
-the same app: once with AgentProbe and once with plain pytest. Both versions use
+the same app: once with AgentProbe Toolkit and once with plain pytest. Both versions use
 the same scripted model responses, the same fault and the same checks, so you can
-see what AgentProbe removes and what it doesn't.
+see what AgentProbe Toolkit removes and what it doesn't.
 
 ```bash
 pip install "agentprobe-toolkit[langchain]" pytest
@@ -66,7 +66,7 @@ model.
 
 Each version runs its checks against deliberately broken apps and must fail:
 
-| Broken app | AgentProbe version | Plain version |
+| Broken app | AgentProbe Toolkit version | Plain version |
 |---|---|---|
 | No turn limit | fails: `ModelBudgetExceeded` at the 50-call safety cap | fails: the hand-written safety cap |
 | Sends the receipt anyway | fails: `send_receipt` was called | fails: `assert_not_called` on the mock |
@@ -81,7 +81,7 @@ tool was called, not that an email was delivered.)
 
 ## Comparison
 
-| | AgentProbe | Plain pytest |
+| | AgentProbe Toolkit | Plain pytest |
 |---|---|---|
 | Failing and recording tools | `p.wrap` and `p.on(...)` | standard `unittest.mock.Mock` (`side_effect=`, `wraps=`) |
 | Fake model | `p.model(script...)` | about 35 lines: ordering, repeat, unique tool-call ids, safety cap, unused-response count |
@@ -92,7 +92,7 @@ tool was called, not that an email was delivered.)
 | Dependencies | `agentprobe-toolkit[langchain]` | `langchain-core` |
 | What you learn | `probe`, `wrap`, `on`, `model`, `script`, the gate | nothing new |
 
-**What AgentProbe removes.** The fake model and its safety cap and, most of all,
+**What AgentProbe Toolkit removes.** The fake model and its safety cap and, most of all,
 the usage checks. The tools are a wash: `unittest.mock` handles them well. Those are easy to forget, and a
 forgotten one turns a misconfigured app into a passing test.
 

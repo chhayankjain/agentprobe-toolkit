@@ -1,5 +1,5 @@
 ---
-description: Reference for AgentProbe fault scenarios - fail_first, fail_times, always_fail, returns, slow, with_probability - and the built-in faults.
+description: Reference for AgentProbe Toolkit fault scenarios - fail_first, fail_times, always_fail, returns, slow, with_probability - and the built-in faults.
 ---
 
 # Scenarios

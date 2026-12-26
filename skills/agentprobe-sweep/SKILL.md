@@ -1,11 +1,11 @@
 ---
 name: agentprobe-sweep
-description: Add AgentProbe's offline failure sweep to a Python LLM agent's test suite. Use when someone wants to test how their agent handles tool errors, timeouts, rate limits, invalid tool arguments, runaway tool loops or empty model replies, or asks to add AgentProbe to a repository. Covers checking fit, finding the entry point, keeping the run offline, writing the test, reading and verifying the report, regression tests and CI.
+description: Add AgentProbe Toolkit's offline failure sweep to a Python LLM agent's test suite. Use when someone wants to test how their agent handles tool errors, timeouts, rate limits, invalid tool arguments, runaway tool loops or empty model replies, or asks to add AgentProbe Toolkit to a repository. Covers checking fit, finding the entry point, keeping the run offline, writing the test, reading and verifying the report, regression tests and CI.
 ---
 
-# Add an AgentProbe failure sweep to a repository
+# Add an AgentProbe Toolkit failure sweep to a repository
 
-AgentProbe's `sweep()` runs an agent through standard failures in one pytest test: every tool
+AgentProbe Toolkit's `sweep()` runs an agent through standard failures in one pytest test: every tool
 raises, times out, is rate limited and returns nothing; the model calls an unknown tool, sends
 invalid arguments, keeps calling tools and replies with nothing. It scripts the model, so it needs
 no API key and gives the same result every run. It tests the app's own handling code, not how a
@@ -34,7 +34,7 @@ Look at how the app calls its model before writing anything.
 
 ## 2. Install it as a test dependency only
 
-The application never imports AgentProbe. Pin it in the dev or test dependencies, using the
+The application never imports AgentProbe Toolkit. Pin it in the dev or test dependencies, using the
 project's own tool (Poetry, uv, pip, `pyproject` extras). A LangChain or LangGraph app installs
 the `[langchain]` extra:
 
@@ -42,7 +42,7 @@ the `[langchain]` extra:
 agentprobe-toolkit[langchain]==<latest release>; python_version >= "3.11"
 ```
 
-From AgentProbe 1.11, an app that calls the OpenAI SDK directly installs it with no extra
+From AgentProbe Toolkit 1.11, an app that calls the OpenAI SDK directly installs it with no extra
 (`agentprobe-toolkit==<latest release>`): the sweep doesn't need LangChain. Before 1.11, use the
 `[langchain]` extra for these apps too.
 
@@ -150,7 +150,7 @@ Before calling anything a bug, check it:
 3. **Rule out the test wiring:** a wrong entry point, a wrapper that drops the reply, a fake model
    that hides tools (`bind_tools()` returning itself), a missing `tools_from`.
 4. **Classify** each finding as a confirmed bug, a likely bug, a wiring problem in the test, a
-   deliberate design choice (ask the user), or a wrong result from AgentProbe. For a wrong
+   deliberate design choice (ask the user), or a wrong result from AgentProbe Toolkit. For a wrong
    result, write a local draft of an issue with a minimal repro and show it to the user; don't
    post it, or anything else, on the user's behalf without their approval. They can file it at
    https://github.com/chhayankjain/agentprobe-toolkit/issues.
@@ -188,8 +188,8 @@ tests the script, not the app. Never log or upload `answer`: it's the app's raw,
 
 ## 9. Run it in CI
 
-The test is an ordinary pytest test, so the existing test job runs it once AgentProbe is in the
-dev dependencies. For a separate job with its own line in the checks list, use the AgentProbe
+The test is an ordinary pytest test, so the existing test job runs it once AgentProbe Toolkit is in the
+dev dependencies. For a separate job with its own line in the checks list, use the AgentProbe Toolkit
 GitHub Action (1.11 or later). On pull requests it fails only on failures the base branch doesn't
 have:
 
@@ -210,7 +210,7 @@ jobs:
           install: pip install -e ".[dev]" # installs the project and its test dependencies
 ```
 
-It needs no secrets, and it runs its own release of AgentProbe even when the project pins
+It needs no secrets, and it runs its own release of AgentProbe Toolkit even when the project pins
 another. Inputs and how it decides: https://agentprobe-toolkit.pages.dev/guides/adopt/.
 
 ## Don't

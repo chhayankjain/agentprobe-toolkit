@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/chhayankjain/agentprobe-toolkit/main/docs/assets/logo.svg" alt="" width="72">
+  <img src="https://raw.githubusercontent.com/chhayankjain/agentprobe-toolkit/main/docs/assets/lens.png" alt="" width="72">
 </p>
 
-<h1 align="center">AgentProbe</h1>
+<h1 align="center">AgentProbe Toolkit</h1>
 
 <p align="center">
   <strong>Find agent failures you didn't think to test.</strong>
@@ -27,7 +27,9 @@
 
 ---
 
-Catch runaway model loops, tools that fail without the agent noticing, and empty replies before your users do. Runs offline in pytest: no API keys, no scenarios to write.
+**A tool raises an error. Does your agent recover, or does the request end?**
+
+AgentProbe Toolkit runs your Python agent through tool failures, runaway loops and empty replies offline in pytest. No API keys or scenarios to write. [Try the support bot](https://agentprobe-toolkit.pages.dev/getting-started/#try-the-support-bot) · [Add to CI](https://agentprobe-toolkit.pages.dev/guides/adopt/#or-use-the-github-action)
 
 ```python
 from agentprobe.sweep import sweep
@@ -105,11 +107,11 @@ def test_a_looping_model_is_stopped_at_the_limit():
     assert "limit" in report.result("stuck").answer.lower()
 ```
 
-Adding the sweep to a project you maintain: [Add AgentProbe to an existing project](https://agentprobe-toolkit.pages.dev/guides/adopt/).
+Adding the sweep to a project you maintain: [Add AgentProbe Toolkit to an existing project](https://agentprobe-toolkit.pages.dev/guides/adopt/).
 
 ## Test the failures you already suspect
 
-When you know the failure that matters, say a payment service that's down, make it happen on purpose and check what the agent did about it. AgentProbe wraps the tools your agent already uses (`answer(question, tools)` and a dict `TOOLS` here), fails them deterministically, and checks behavior, not just wording:
+When you know the failure that matters, say a payment service that's down, make it happen on purpose and check what the agent did about it. AgentProbe Toolkit wraps the tools your agent already uses (`answer(question, tools)` and a dict `TOOLS` here), fails them deterministically, and checks behavior, not just wording:
 
 ```python
 from agentprobe.testing import probe
@@ -190,11 +192,11 @@ How wrapping, concurrency, deadlines and cleanup work is documented in [How prob
 
 ## Contributing
 
-Contributions are welcome. [Good first issues](https://github.com/chhayankjain/agentprobe-toolkit/labels/good%20first%20issue) need no model or API key; setup and workflow are in [CONTRIBUTING.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/CONTRIBUTING.md), and the plan is in [ROADMAP.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/ROADMAP.md). If you use AgentProbe on a real agent, feedback in [#68](https://github.com/chhayankjain/agentprobe-toolkit/issues/68) or [Discussions](https://github.com/chhayankjain/agentprobe-toolkit/discussions) is especially valuable. Questions go to [SUPPORT.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/SUPPORT.md); how the project is run is in [GOVERNANCE.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/GOVERNANCE.md).
+Contributions are welcome. [Good first issues](https://github.com/chhayankjain/agentprobe-toolkit/labels/good%20first%20issue) need no model or API key; setup and workflow are in [CONTRIBUTING.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/CONTRIBUTING.md), and the plan is in [ROADMAP.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/ROADMAP.md). If you use AgentProbe Toolkit on a real agent, feedback in [#68](https://github.com/chhayankjain/agentprobe-toolkit/issues/68) or [Discussions](https://github.com/chhayankjain/agentprobe-toolkit/discussions) is especially valuable. Questions go to [SUPPORT.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/SUPPORT.md); how the project is run is in [GOVERNANCE.md](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/GOVERNANCE.md).
 
 ## Research
 
-AgentProbe began as the toolkit behind the peer-reviewed paper: C. Jain, S. Pattnaik and E. Pinsky, "AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents", *Machine Learning and Knowledge Extraction* 8(12), 417 (2026), [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417). The benchmark, failure taxonomy and experiment data are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
+AgentProbe Toolkit grew out of the peer-reviewed paper: C. Jain, S. Pattnaik and E. Pinsky, "AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents", *Machine Learning and Knowledge Extraction* 8(12), 417 (2026), [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417). The benchmark, failure taxonomy and experiment data are in [`research/`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
 
 ## License
 

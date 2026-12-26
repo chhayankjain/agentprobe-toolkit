@@ -1,4 +1,4 @@
-# Contributing to AgentProbe
+# Contributing to AgentProbe Toolkit
 
 Thanks for your interest in contributing! Here's how to get started.
 
@@ -49,7 +49,7 @@ The `tests` session runs the offline test suite and the offline example suites, 
 - [ROADMAP.md](ROADMAP.md) explains what we're building and why, milestone by milestone.
 - [Good first issues](https://github.com/chhayankjain/agentprobe-toolkit/labels/good%20first%20issue) are small and need no model or API key.
 - Every roadmap issue has **Why / Scope / Acceptance criteria / Where to start / Size**. Comment to claim one. We aim to reply within two working days; see the [maintainer service targets](ROADMAP.md#maintainer-service-targets), including what happens when maintainers are away.
-- Have a real agent? Trying AgentProbe on it and reporting friction (#68) is the most valuable contribution right now.
+- Have a real agent? Trying AgentProbe Toolkit on it and reporting friction (#68) is the most valuable contribution right now.
 - [GOVERNANCE.md](GOVERNANCE.md) describes the roles (contributor, triager, reviewer, maintainer) and how to take on more; current maintainers are in [MAINTAINERS.md](MAINTAINERS.md).
 - Changing the stable API? Read the [API stability policy](docs/stability.md) first: removals and renames need a deprecation, and `tests/test_api_snapshot.py` shows exactly what changed.
 

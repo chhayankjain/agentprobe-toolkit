@@ -1,6 +1,6 @@
 # Fault tests on someone else's agent
 
-This example runs AgentProbe against an agent we don't own: the email assistant in
+This example runs AgentProbe Toolkit against an agent we don't own: the email assistant in
 [langchain-ai/agents-from-scratch](https://github.com/langchain-ai/agents-from-scratch), a LangGraph
 tutorial agent with calendar and email tools. Nothing in that repository is edited. The full story
 is in the [case study](../../docs/case-studies/agents-from-scratch.md).
@@ -49,7 +49,7 @@ with both, all four pass.
 
 The assistant builds its model and tools when its module is imported, and has no parameter for
 passing tools in. [`harness.py`](harness.py) imports it with a placeholder OpenAI key and a dead
-OpenAI address, then swaps three module globals for a local model and AgentProbe-wrapped copies of
+OpenAI address, then swaps three module globals for a local model and AgentProbe Toolkit-wrapped copies of
 the same tools. Their prompts and graph run unchanged. Use the same pattern for any agent that
 builds its tools at import time; if you own the agent, add a `tools` parameter instead.
 
@@ -57,4 +57,4 @@ Both helpers are context managers and undo everything on exit (environment varia
 the imported upstream modules, the swapped globals), so the example can run alongside other tests.
 
 `results/evidence_qwen.json` holds the call logs from the original hunt (3 runs per scenario, using
-AgentProbe's own fault classes). `results/validation-2026-11-18.md` records the before/after run.
+AgentProbe Toolkit's own fault classes). `results/validation-2026-11-18.md` records the before/after run.

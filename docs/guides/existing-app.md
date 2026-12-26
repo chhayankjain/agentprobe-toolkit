@@ -1,12 +1,12 @@
 ---
-description: Put AgentProbe's wrapped tools and scripted model into an existing LLM agent app that has no test hooks, using pytest's monkeypatch.
+description: Put AgentProbe Toolkit's wrapped tools and scripted model into an existing LLM agent app that has no test hooks, using pytest's monkeypatch.
 ---
 
-# Use AgentProbe with an existing app
+# Use AgentProbe Toolkit with an existing app
 
 The other guides pass tools and a model straight into the agent. Many apps don't
 take them as arguments: the agent imports its tools and model factory, or builds
-itself once and caches the result. This page shows where to put AgentProbe in
+itself once and caches the result. This page shows where to put AgentProbe Toolkit in
 such an app, using only pytest's standard `monkeypatch` fixture.
 
 The runnable version is in
@@ -117,11 +117,11 @@ This happens when:
                 importlib.reload(agent)  # then rebuild the module from them
     ```
 
-AgentProbe can't find every reference an app has captured, so it doesn't try to
+AgentProbe Toolkit can't find every reference an app has captured, so it doesn't try to
 restore them for you. Clearing caches and rebuilding is part of the test's setup.
 
 ## 4. Check what the app calls directly
 
-AgentProbe only sees the tools you wrapped and the requests sent to the scripted
+AgentProbe Toolkit only sees the tools you wrapped and the requests sent to the scripted
 model. A provider SDK or HTTP client the app calls directly isn't intercepted;
 [Compatibility](../reference/compatibility.md) lists what each path covers.

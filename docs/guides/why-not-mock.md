@@ -6,9 +6,9 @@ description: When unittest.mock is enough to test how an LLM agent handles tool 
 
 You can test fault handling with `unittest.mock`. A correctly written mock test patches the object your agent actually calls, makes it fail, and asserts both that the fault happened and what the agent did about it. If you write that every time, a mock is enough.
 
-The easy version is wrong in quiet ways: the test passes, but the fault never reached the agent, or a different fault did. Below are three of them, each with the correct mock fix and the AgentProbe version. Every example on this page runs in AgentProbe's test suite.
+The easy version is wrong in quiet ways: the test passes, but the fault never reached the agent, or a different fault did. Below are three of them, each with the correct mock fix and the AgentProbe Toolkit version. Every example on this page runs in AgentProbe Toolkit's test suite.
 
-AgentProbe has the same basic requirement as a mock: the agent has to use the tools you hand it. What it adds is that a mistake shows up. A test fails if a declared fault never fired, and its report says exactly what was injected and how often.
+AgentProbe Toolkit has the same basic requirement as a mock: the agent has to use the tools you hand it. What it adds is that a mistake shows up. A test fails if a declared fault never fired, and its report says exactly what was injected and how often.
 
 ## 1. The patch never lands
 
@@ -61,7 +61,7 @@ def test_mock_on_the_agents_reference_catches_it():
     assert flaky.call_count == 1
 ```
 
-**With AgentProbe**, the same mistake (probed copies the agent never sees) fails the test instead of passing, because the declared fault never fired:
+**With AgentProbe Toolkit**, the same mistake (probed copies the agent never sees) fails the test instead of passing, because the declared fault never fired:
 
 ```python
 def test_agentprobe_reports_the_fault_never_fired():
@@ -115,7 +115,7 @@ def test_mock_with_a_call_count_catches_it():
         assert flaky.call_count == 2
 ```
 
-**With AgentProbe** there is nothing extra to remember: every declared fault is required to fire unless you mark it `required=False`.
+**With AgentProbe Toolkit** there is nothing extra to remember: every declared fault is required to fire unless you mark it `required=False`.
 
 ```python
 def test_agentprobe_fails_a_skipped_tool():
@@ -148,7 +148,7 @@ def test_easy_mock_tests_a_different_fault():
     assert down.call_count == 3  # ...but calls 2 and 3 raised StopIteration, not a timeout
 ```
 
-**The mock fix:** pass an exception instance, not a list, so every call raises it: `Mock(side_effect=TimeoutError())`. **With AgentProbe**, the scenario says what it does, and the report counts every injection:
+**The mock fix:** pass an exception instance, not a list, so every call raises it: `Mock(side_effect=TimeoutError())`. **With AgentProbe Toolkit**, the scenario says what it does, and the report counts every injection:
 
 ```python
 def test_agentprobe_injects_the_fault_you_named():
@@ -166,4 +166,4 @@ def test_agentprobe_injects_the_fault_you_named():
 - You unit-test one function that takes its tool as an argument, and you assert the call count and the outcome.
 - You don't need a report of what was injected, or a JSON record for CI.
 
-AgentProbe earns its place when tests run a real agent or framework, when several tools and faults are involved, and when you want a test to fail by default if a fault didn't happen, rather than relying on every test remembering to check.
+AgentProbe Toolkit earns its place when tests run a real agent or framework, when several tools and faults are involved, and when you want a test to fail by default if a fault didn't happen, rather than relying on every test remembering to check.

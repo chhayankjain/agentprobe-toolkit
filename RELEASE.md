@@ -1,6 +1,6 @@
 # Release Process
 
-AgentProbe is published to PyPI as **`agentprobe-toolkit`** (import name `agentprobe`).
+AgentProbe Toolkit is published to PyPI as **`agentprobe-toolkit`** (import name `agentprobe`).
 Releases are built and uploaded by `.github/workflows/release.yml` using PyPI
 [Trusted Publishing](https://docs.pypi.org/trusted-publishers/); no API tokens live in the repo.
 

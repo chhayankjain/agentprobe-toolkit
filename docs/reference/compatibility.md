@@ -1,13 +1,13 @@
 ---
-description: What AgentProbe supports today, per execution path - tool wrapping, the LangChain scripted model and the OpenAI-compatible scripted server - and what is not supported yet.
+description: What AgentProbe Toolkit supports today, per execution path - tool wrapping, the LangChain scripted model and the OpenAI-compatible scripted server - and what is not supported yet.
 ---
 
 # Compatibility
 
-AgentProbe has three ways in: wrapping your tools, scripting the model through
+AgentProbe Toolkit has three ways in: wrapping your tools, scripting the model through
 LangChain, and scripting the model over HTTP. What works depends on the path,
 not only on the framework. Unsupported operations sent through the scripted model
-are rejected and recorded. Calls outside AgentProbe's wrapped tools or scripted
+are rejected and recorded. Calls outside AgentProbe Toolkit's wrapped tools or scripted
 endpoint are not automatically intercepted. Required scenarios that remain
 unexercised fail the gate.
 
@@ -25,7 +25,7 @@ of the environment at these minimums found no known vulnerabilities.)* Every nig
 - the **oldest** supported framework versions, exactly as pinned in
   `.github/compat/minimum.txt`, on Python 3.11 (without the provider SDKs, whose tests skip).
 
-AgentProbe hooks into LangChain's chat-model and tool internals, so this is where a framework
+AgentProbe Toolkit hooks into LangChain's chat-model and tool internals, so this is where a framework
 release that changes them is caught first. Each run's summary lists the versions it tested, and a
 failure opens an issue titled "Nightly compatibility check failed". *Since 1.9.*
 
@@ -41,7 +41,7 @@ failure opens an issue titled "Nightly compatibility check failed". *Since 1.9.*
 | Tools the agent imports at module level | Not directly | The agent has to receive its tools, or the test swaps them in itself. See the [case study](../case-studies/agents-from-scratch.md) |
 | An already-compiled LangGraph graph | Not yet | Build the graph from the wrapped tools ([#64](https://github.com/chhayankjain/agentprobe-toolkit/issues/64)) |
 | MCP tools | Not yet | An MCP fault proxy is planned for a later release, on demand ([#80](https://github.com/chhayankjain/agentprobe-toolkit/issues/80)) |
-| HTTP calls inside a tool | Indirectly | AgentProbe fails or replaces the whole tool call, not individual requests |
+| HTTP calls inside a tool | Indirectly | AgentProbe Toolkit fails or replaces the whole tool call, not individual requests |
 
 ## Running the agent: `p.run()` / `p.arun()`
 
@@ -77,7 +77,7 @@ For agents that call an OpenAI-compatible endpoint directly: point the client's
 
 ## Frameworks without a dedicated adapter
 
-AgentProbe has no adapter for the OpenAI Agents SDK
+AgentProbe Toolkit has no adapter for the OpenAI Agents SDK
 ([#33](https://github.com/chhayankjain/agentprobe-toolkit/issues/33)), CrewAI
 ([#32](https://github.com/chhayankjain/agentprobe-toolkit/issues/32)), Google ADK
 or LlamaIndex. Tool wrapping still works wherever you can hand the framework

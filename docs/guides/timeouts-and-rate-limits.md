@@ -60,7 +60,7 @@ def test_answers_within_budget_despite_a_slow_call():
         result.assert_answer_contains("results for")
 ```
 
-If the agent is still running at the deadline, the result says `deadline_exceeded=True` and `still_running=True`, and answer assertions are *unassessed*, which fails the gate. Python can't stop a thread, so AgentProbe never reports a run that outlived its deadline as passed. Async agents (`await p.arun(...)`) are cancelled at the deadline; see [How probing works](../instrumentation.md#agents-that-are-still-running).
+If the agent is still running at the deadline, the result says `deadline_exceeded=True` and `still_running=True`, and answer assertions are *unassessed*, which fails the gate. Python can't stop a thread, so AgentProbe Toolkit never reports a run that outlived its deadline as passed. Async agents (`await p.arun(...)`) are cancelled at the deadline; see [How probing works](../instrumentation.md#agents-that-are-still-running).
 
 ## Deadlines on a fake clock
 

@@ -1,7 +1,7 @@
 {
-  "name": "AgentProbe",
+  "name": "AgentProbe Toolkit",
   "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
-  "postCreateCommand": "python -m venv .venv && .venv/bin/pip install --upgrade pip && .venv/bin/pip install -e '.[dev,plotting]' pre-commit && .venv/bin/pre-commit install --install-hooks",
+  "postCreateCommand": "python -m venv .venv && .venv/bin/pip install --upgrade pip && .venv/bin/pip install -e '.[dev,plotting]' 'langchain-openai>=1.1.14' pre-commit && .venv/bin/pre-commit install --install-hooks",
   "customizations": {
     "vscode": {
       "extensions": [

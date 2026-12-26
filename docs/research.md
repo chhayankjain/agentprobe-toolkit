@@ -1,10 +1,10 @@
 ---
-description: The AgentProbe benchmark and paper - a failure taxonomy and fault-injection experiments across LangGraph, LangChain and AutoGen configurations.
+description: The AgentProbe Toolkit benchmark and paper - a failure taxonomy and fault-injection experiments across LangGraph, LangChain and AutoGen configurations.
 ---
 
 # Research
 
-AgentProbe began as the toolkit behind the paper *"AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"*, published in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026, 8(12), 417; [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417)).
+AgentProbe Toolkit grew out of the paper *"AgentProbe: Systematic Fault Injection and Observability for Evaluating the Reliability of LLM-Based Intelligent Agents"*, published in *Machine Learning and Knowledge Extraction* (MAKE, MDPI, 2026, 8(12), 417; [doi:10.3390/make8120417](https://doi.org/10.3390/make8120417)).
 
 The benchmark harness, the failure taxonomy, every experiment batch, the paper source and the steps to reproduce its results are in the [`research/` folder on GitHub](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/research).
 

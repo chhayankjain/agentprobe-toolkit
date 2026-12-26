@@ -68,7 +68,7 @@ The scenario plans two failures. If the agent stopped after one call, the scenar
 ## Counting calls
 
 !!! note "Since 1.5"
-    `assert_called_times`, `assert_called_at_most`, `assert_call_order` and `assert_called_with` need AgentProbe 1.5 or later.
+    `assert_called_times`, `assert_called_at_most`, `assert_call_order` and `assert_called_with` need AgentProbe Toolkit 1.5 or later.
 
 ```python
 def test_retries_exactly_once():

@@ -1,10 +1,10 @@
 ---
-description: Install AgentProbe, write your first fault test for a tool-using LLM agent, and read the failure report.
+description: Install AgentProbe Toolkit, write your first fault test for a tool-using LLM agent, and read the failure report.
 ---
 
 # Getting started
 
-This page takes about five minutes and needs no model or API key.
+Run the support bot offline, then try a sweep on your own agent. The examples need no API key.
 
 ## Install
 
@@ -12,9 +12,69 @@ This page takes about five minutes and needs no model or API key.
 pip install "agentprobe-toolkit>=1.11.0" pytest
 ```
 
-Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. Optional extras add LangChain, LangGraph, `sweep()` and a scripted test model (`[langchain]`), tracing export and the fault injectors (`[observability]`), and the research toolkit with the framework adapters (`[research]`).
+Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. The core package includes `sweep()` for apps that call OpenAI Chat Completions directly. Install the `[langchain]` extra for LangChain and LangGraph, including the scripted LangChain model. The `[observability]` and `[research]` extras add tracing and research tools.
 
-## Already have a LangChain or LangGraph agent? Start with a sweep
+## Try the support bot
+
+Run the LangGraph example in a fresh environment without provider credentials. The test supplies a dummy key and AgentProbe Toolkit answers the model requests offline.
+
+```bash
+git clone https://github.com/chhayankjain/agentprobe-toolkit.git
+cd agentprobe-toolkit
+pip install "agentprobe-toolkit[langchain]>=1.11.0" langchain-openai pytest
+python -m pytest examples/sweep -v -s
+```
+
+In [GitHub Codespaces](https://codespaces.new/chhayankjain/agentprobe-toolkit), wait for setup to finish, then run `.venv/bin/python -m pytest examples/sweep -v -s` in the terminal.
+
+The original bot passes its ordinary tests. The sweep finds nine failing scenarios. The fixed bot passes all 16.
+
+<details markdown="1">
+<summary>Read the original bot’s full report</summary>
+
+```text
+AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
+
+3 problems found:
+
+1. If a tool raises, the request ends (7 scenarios)
+   Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
+   e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
+   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
+
+2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
+   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls (the sweep's limit; raise loop_cap= if the agent has a higher one)
+   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
+
+3. The user gets an empty reply (1 scenario)
+   e.g. model returns an empty reply: the request ended without an error, but the user got no visible reply
+   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
+```
+
+A scenario the sweep couldn't exercise is reported as *not tested*, never as passed. Once a finding is fixed, run just that scenario on every pull request. The sweep is experimental: see [Sweep an agent for failures](guides/sweep.md) for what it covers.
+
+</details>
+
+[See the bot and its fixes](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/examples/sweep/support_bot.py) · [Try a streaming keepalive](guides/streaming-keepalive.md)
+
+## Sweep your own agent
+
+### OpenAI Chat Completions
+
+The core install above is enough for an app that already uses the OpenAI Python SDK. Pass the registry your app uses to look up its tools so the sweep can stub them.
+
+```py
+from agentprobe.sweep import sweep
+from my_app import chat
+
+
+def test_the_agent_survives_failures():
+    sweep(chat, "Where is order 42?", tools_from=["my_app.tools:TOOLS"]).assert_ok()
+```
+
+[See the SDK setup](guides/sweep.md#agents-that-call-the-openai-sdk-directly) for plain functions and supported endpoints.
+
+### LangChain and LangGraph
 
 One call runs it through tool errors, timeouts, rate limits, empty results, invalid tool calls, a looping model and an empty reply, with no scenarios to write and no API key:
 
@@ -34,11 +94,11 @@ def test_the_agent_survives_failures():
 
 The report groups what failed by cause, with the usual fix for each. [Sweep an agent for failures](guides/sweep.md) covers what it runs and how to keep a finding fixed. The rest of this page writes a fault test by hand, for a failure you already have in mind.
 
-## The one requirement
+## Write a targeted fault test
 
-AgentProbe needs your agent to **receive its tools**, as an argument, a constructor parameter or a graph you build from a list. A test then hands the agent probed copies instead of the originals. If your agent imports its tools or model at module level, or caches itself, see [Use AgentProbe with an existing app](guides/existing-app.md) and the [case study](case-studies/agents-from-scratch.md). [Compatibility](reference/compatibility.md) lists which tool types, frameworks and model clients each path supports.
+For a targeted fault test, your agent needs to **receive its tools**, as an argument, a constructor parameter or a graph you build from a list. A test then hands the agent probed copies instead of the originals. If your agent imports its tools or model at module level, or caches itself, see [Use AgentProbe Toolkit with an existing app](guides/existing-app.md) and the [case study](case-studies/agents-from-scratch.md). [Compatibility](reference/compatibility.md) lists which tool types, frameworks and model clients each path supports.
 
-## A first fault test
+### A first fault test
 
 Here is a tiny agent with two tools. It stands in for yours.
 
@@ -88,7 +148,7 @@ Save both blocks in one file, for example `test_first.py`, and run `pytest test_
 
 ### Or use the `probe` fixture
 
-AgentProbe ships a pytest plugin (since 1.7; pytest 8 or later), so the same test can take a `probe` fixture instead of the `with` block:
+AgentProbe Toolkit ships a pytest plugin (since 1.7; pytest 8 or later), so the same test can take a `probe` fixture instead of the `with` block:
 
 ```py
 def test_admits_failure_when_payment_service_is_down(probe):
@@ -118,7 +178,7 @@ Now break the agent so it swallows the error and reports success anyway. Change 
     return f"{status} {receipt}"
 ```
 
-Run the same test. It fails on the first assertion that doesn't hold, and pytest shows what happened, what you asserted and what AgentProbe inferred:
+Run the same test. It fails on the first assertion that doesn't hold, and pytest shows what happened, what you asserted and what AgentProbe Toolkit inferred:
 
 ```text
 AssertionError: answer contains "couldn't confirm": answer was 'Order 42 is confirmed and paid. Receipt sent for order 42.'

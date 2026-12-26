@@ -1,5 +1,5 @@
 ---
-description: Reference for AgentProbe assertions and ProbeResult - answer checks, crash and deadline checks, tool-call checks, the call log, the gate and JSON reports.
+description: Reference for AgentProbe Toolkit assertions and ProbeResult - answer checks, crash and deadline checks, tool-call checks, the call log, the gate and JSON reports.
 ---
 
 # Assertions and results
@@ -117,7 +117,7 @@ Each `CallRecord` has the tool name, arguments (`args`, `kwargs`, a JSON-safe sn
 
 ## Exceptions
 
-Every exception AgentProbe raises about the test itself subclasses `AgentProbeError` (from `agentprobe.testing`), so one `except AgentProbeError` catches them all:
+Every exception AgentProbe Toolkit raises about the test itself subclasses `AgentProbeError` (from `agentprobe.testing`), so one `except AgentProbeError` catches them all:
 
 | Exception | Raised when |
 |---|---|
@@ -126,4 +126,4 @@ Every exception AgentProbe raises about the test itself subclasses `AgentProbeEr
 | `ModelCallRejected` and its subclasses | A scripted model rejected a request (see [Script the model](../guides/scripted-model.md)) |
 | `HarnessLimitation` | The research harness can't faithfully run a trial |
 
-The faults AgentProbe **injects** into tool calls (`ToolCallError` and its subclasses, such as `ToolCallTimeout`) are deliberately **not** `AgentProbeError`. They stand in for real tool failures, so your agent should handle them the way it handles those.
+The faults AgentProbe Toolkit **injects** into tool calls (`ToolCallError` and its subclasses, such as `ToolCallTimeout`) are deliberately **not** `AgentProbeError`. They stand in for real tool failures, so your agent should handle them the way it handles those.

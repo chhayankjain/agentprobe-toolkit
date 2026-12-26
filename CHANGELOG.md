@@ -7,6 +7,8 @@
 - `assert_model_received(..., request=2)` checks just the second request in the run. Use `model=` to count within one scripted model. Report schema 1.6 adds `model_calls[].run_index` for request start order across models (#210).
 
 ### Changed
+- The docs homepage introduces AgentProbe Toolkit with a before-and-after sweep of the LangGraph support bot. Getting started now separates the OpenAI SDK and LangChain setup steps. A runnable streaming example shows how a keepalive can cancel a tool and how to keep the read pending.
+- The documentation, README and GitHub Action use the full AgentProbe Toolkit name. The site and README use the new Lens logo.
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).
 - The GitHub Action's description is shorter, so the Action can be listed on the GitHub Marketplace.
 

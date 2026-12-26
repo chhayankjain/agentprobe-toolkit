@@ -3,8 +3,8 @@
 A small support agent written the way many apps are: the model comes from a
 factory, the agent module imports that factory and the tool list by name, and
 the built agent is cached. [`test_support_app.py`](test_support_app.py) shows
-where AgentProbe's wrapped tools and scripted model go in such an app. The guide
-[Use AgentProbe with an existing app](../../docs/guides/existing-app.md) explains
+where AgentProbe Toolkit's wrapped tools and scripted model go in such an app. The guide
+[Use AgentProbe Toolkit with an existing app](../../docs/guides/existing-app.md) explains
 each step.
 
 ```bash

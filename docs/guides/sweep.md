@@ -277,7 +277,7 @@ don't log or upload that output.
 **The sweep stops** instead of carrying on when continuing could be unsafe or meaningless:
 
 - a tool result reaches the model without going through a stub: some code answered the tool call
-  outside AgentProbe, so real tool code may have run once (see *What isn't covered* below);
+  outside AgentProbe Toolkit, so real tool code may have run once (see *What isn't covered* below);
 - a run doesn't finish within `timeout` (default 120 s). Its later model and tool calls are
   refused (see *Work that outlives the sweep*).
 
@@ -444,7 +444,7 @@ report = sweep(chat, "Weather in Austin?", tools_from=["my_app.tools:TOOLS"])
 single function. The stubs keep each function's signature, so arguments the model gets wrong still
 raise `TypeError` the way the real function would. If the agent copied the dict somewhere at
 import time, point at that copy instead; see
-[Use AgentProbe with an existing app](existing-app.md#2-replace-names-where-theyre-used).
+[Use AgentProbe Toolkit with an existing app](existing-app.md#2-replace-names-where-theyre-used).
 
 ## Agents that call LiteLLM
 
@@ -458,7 +458,7 @@ above. No LangChain is needed.
 
 `litellm.responses()` and `litellm.text_completion()` (and their async forms) are refused, never
 sent, like the OpenAI APIs the sweep doesn't serve. A request with your own `mock_response` is
-left alone. AgentProbe never imports LiteLLM itself (importing it can download its price list):
+left alone. AgentProbe Toolkit never imports LiteLLM itself (importing it can download its price list):
 it hooks LiteLLM when your app has imported it, or the moment it does. To keep that download
 out of your tests too, set `LITELLM_LOCAL_MODEL_COST_MAP=True`: LiteLLM then uses the copy it
 ships. A scripted step with
@@ -554,7 +554,7 @@ original registry object is put back afterwards, unless something else replaced 
 Work is recognised by the context it was started from. A thread started from a scenario carries
 the scenario's context; a thread-pool job carries the context of the code that submitted it, so
 pools that existed before the sweep count too; an asyncio task copies its context when it's
-created. AgentProbe's patches stay installed, passing everyone else's calls to the original
+created. AgentProbe Toolkit's patches stay installed, passing everyone else's calls to the original
 code, until all of that work has finished; then everything is restored.
 
 Not recognised: work handed to a thread that existed before the sweep through your own queue,
@@ -587,7 +587,7 @@ hard isolation, run the sweep in its own process.
   `socket.socket.connect` guard in `conftest.py`, or a CI runner without egress), so such a call
   fails at once instead of reaching a provider.
 - Infrastructure your app needs at runtime (a database checkpointer, a memory service) still
-  needs a test stand-in; see [Use AgentProbe with an existing app](existing-app.md).
+  needs a test stand-in; see [Use AgentProbe Toolkit with an existing app](existing-app.md).
 - Model-provider errors (a 429 from the model) aren't swept: interception skips the provider
   SDK's own retries, so the results would be misleading.
 - Streaming is served as one chunk per response.
