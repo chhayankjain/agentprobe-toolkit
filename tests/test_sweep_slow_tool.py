@@ -34,8 +34,9 @@ pytestmark = pytest.mark.filterwarnings(
 
 QUESTION = "Where is order 42?"
 SLOW = 1.0  # seconds the tool takes
-# The streaming route's quiet interval: shorter than the tool, and long enough that the
-# route's other steps (a busy CI runner's included) never reach it.
+# The streaming route's quiet interval while a tool runs: shorter than the tool. The
+# routes only wait with it while a tool is running, so a slow model call on a busy CI
+# runner can't trip it before the tool starts.
 KEEPALIVE = 0.4
 
 
@@ -73,16 +74,18 @@ ASYNC_GRAPH = _graph([track])
 def _sse_route(graph, *, fixed: bool):
     """A streaming route that sends a keepalive while the agent is quiet. The buggy one
     waits with asyncio.wait_for, which cancels the pending read when the keepalive fires;
-    the fixed one keeps that read pending and waits on it with asyncio.wait."""
+    the fixed one keeps that read pending and waits on it with asyncio.wait. Both only
+    send keepalives while a tool runs."""
 
     async def route(question: str) -> str:
         events = graph.astream_events({"messages": [HumanMessage(question)]}, version="v2")
         stream = events.__aiter__()
-        text, pending = "", None
+        text, pending, in_tool = "", None, False
         while True:
+            quiet = KEEPALIVE if in_tool else None
             if fixed:
                 pending = pending or asyncio.ensure_future(stream.__anext__())
-                done, _ = await asyncio.wait({pending}, timeout=KEEPALIVE)
+                done, _ = await asyncio.wait({pending}, timeout=quiet)
                 if not done:
                     continue  # ": keepalive"
                 read, pending = pending, None
@@ -92,11 +95,13 @@ def _sse_route(graph, *, fixed: bool):
                     break
             else:
                 try:
-                    event = await asyncio.wait_for(stream.__anext__(), timeout=KEEPALIVE)
+                    event = await asyncio.wait_for(stream.__anext__(), timeout=quiet)
                 except StopAsyncIteration:
                     break
                 except TimeoutError:
                     continue  # ": keepalive"
+            if event["event"] in ("on_tool_start", "on_tool_end"):
+                in_tool = event["event"] == "on_tool_start"
             if event["event"] == "on_chat_model_stream":
                 chunk = event["data"]["chunk"]
                 if isinstance(chunk, AIMessageChunk) and isinstance(chunk.content, str):

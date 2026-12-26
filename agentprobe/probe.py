@@ -1176,7 +1176,9 @@ class ProbeResult:
         for assertions; reports show the binary parts by type and size instead."""
         if not self._redactor.enabled or self.answer is None:
             return self.answer
-        source = _answer_source(self.raw_output)
+        _, source, key = _answer_parts(self.raw_output)
+        if key is not None and self._redactor.sensitive(key, self.answer):
+            return self._redactor.marker(self.answer)
         if source is None or isinstance(source, str):
             return self.answer
         if isinstance(source, _BINARY):
@@ -3278,33 +3280,55 @@ def _agent_callable(agent: Any, *, prefer_async: bool) -> Callable[..., Any]:
     raise ProbeError(f"{type(agent).__name__} is not callable and has no invoke()")
 
 
-def _answer_source(output: Any) -> Any:
-    """The value :func:`_answer_text` turned into the answer with str(), or None when
-    the answer came from a message or a string."""
-    if isinstance(output, dict):
-        if "output" in output:
-            return _answer_source(output["output"])
-        if output.get("messages"):
-            return None
-    if output is None or isinstance(output, str) or hasattr(output, "content"):
-        return None
-    return output
-
-
 def _answer_text(output: Any) -> str | None:
+    return _answer_parts(output)[0]
+
+
+def _answer_parts(output: Any) -> tuple[str | None, Any, str | None]:
+    """The answer's text; the value it was made from with str() (None when it came
+    from text); and the field it was read from (``"content"`` for a message), so
+    ``redact_keys`` still applies to it. One function picks all three, so reports
+    show what assertions check."""
     if output is None:
-        return None
+        return None, None, None
     if isinstance(output, str):
-        return output
+        return output, None, None
     if isinstance(output, dict):
         if "output" in output:
-            return _answer_text(output["output"])
-        if output.get("messages"):
-            return message_text(output["messages"][-1])
-        return str(output)
+            return _answer_parts(output["output"])
+        messages = output.get("messages")
+        if isinstance(messages, (str, list, tuple)) and not messages:
+            return "", None, None  # an explicitly empty message list: no answer text
+        if messages:
+            # A list of messages (the last one is the answer), or one message on its
+            # own, such as a LangGraph node update. Only that message is read, never
+            # the rest of the state around it.
+            if isinstance(messages, (list, tuple)):
+                messages = messages[-1]
+            return _message_parts(messages)
+        if "role" in output and "content" in output:
+            return _message_parts(output)
+        return str(output), output, None
     if hasattr(output, "content"):
-        return message_text(output)
-    return str(output)
+        return _message_parts(output)
+    return str(output), output, None
+
+
+def _message_parts(message: Any) -> tuple[str, Any, str | None]:
+    """The text of one message: a LangChain message, an OpenAI-style ``{"role",
+    "content"}`` dict, a string, or a list of content blocks. Anything else is its
+    str(), with the value kept so reports can mask binary data in it."""
+    key: str | None = "content"
+    if isinstance(message, dict):
+        content = message["content"] if "content" in message else message
+        key = key if "content" in message else None
+    elif hasattr(message, "content"):
+        content = message.content
+    else:
+        content, key = message, None
+    text = message_text(content)
+    source = None if content is None or isinstance(content, (str, list)) else content
+    return text, source, key
 
 
 def _is_langchain_tool(tool: Any) -> bool:

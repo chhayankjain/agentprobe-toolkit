@@ -352,6 +352,100 @@ class TestProbeResult:
                 == "blk"
             )
 
+    @pytest.mark.parametrize(
+        ("output", "answer"),
+        [
+            ({"messages": {"role": "assistant", "content": "dict one"}}, "dict one"),
+            ({"messages": "plain text"}, "plain text"),
+            (
+                {
+                    "messages": [
+                        {"role": "user", "content": "q"},
+                        {"role": "assistant", "content": "a"},
+                    ]
+                },
+                "a",
+            ),
+            (
+                {
+                    "messages": (
+                        {"role": "assistant", "content": [{"type": "text", "text": "blk"}]},
+                    )
+                },
+                "blk",
+            ),
+            ({"messages": [{"role": "assistant", "content": None}]}, ""),
+            ({"role": "assistant", "content": "top"}, "top"),
+            ({"output": {"role": "assistant", "content": "top"}}, "top"),
+            # Only the selected message is read, never the state around it.
+            ({"messages": 7, "other": "scripted reply"}, "7"),
+            ({"messages": [None]}, ""),
+            ({"messages": [7]}, "7"),
+            ({"messages": [[{"type": "text", "text": "blk"}]]}, "blk"),
+            ({"messages": b"ab"}, "b'ab'"),
+            ({"messages": ""}, ""),
+            ({"messages": []}, ""),
+            ({"messages": ()}, ""),
+        ],
+    )
+    def test_answer_extraction_from_other_message_shapes(self, output, answer):
+        with probe(enforce=False) as p:
+            r = p.run(lambda q: output, "q")
+        assert r.exception is None and r.answer == answer
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            {"messages": b"\x00RAW-BYTES"},
+            {"messages": [{"role": "assistant", "content": b"\x00RAW-BYTES"}]},
+            {"role": "assistant", "content": bytearray(b"\x00RAW-BYTES")},
+            {"messages": 7, "blob": b"\x00RAW-BYTES"},
+        ],
+    )
+    def test_binary_answers_stay_masked_in_reports(self, output):
+        with probe(enforce=False) as p:
+            r = p.run(lambda q: output, "q")
+        r.assert_answer_contains("nothing like this", required=False)
+        report = r.summary() + json.dumps(r.to_dict(), default=str)
+        assert "RAW-BYTES" not in report
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            {"role": "assistant", "content": "top"},
+            {"output": {"role": "assistant", "content": "top"}},
+            {"messages": [{"role": "assistant", "content": "top"}]},
+        ],
+    )
+    def test_report_shows_the_answer_assertions_check(self, output):
+        with probe(enforce=False) as p:
+            r = p.run(lambda q: output, "q")
+        assert r.answer == "top"
+        assert r.to_dict()["observed"]["answer"] == "top"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            {"messages": [{"role": "assistant", "content": "hunter2-in-answer"}]},
+            {"role": "assistant", "content": "hunter2-in-answer"},
+        ],
+    )
+    def test_redact_keys_content_masks_a_message_answer(self, output):
+        with probe(enforce=False, redact_keys=["content"]) as p:
+            r = p.run(lambda q: output, "q")
+        assert r.answer == "hunter2-in-answer"  # assertions still see it
+        r.assert_answer_contains("nothing like this", required=False)
+        report = r.summary() + json.dumps(r.to_dict(), default=str)
+        assert "hunter2" not in report and "[REDACTED:" in report
+
+    def test_answer_extraction_from_a_node_update_with_one_message(self):
+        # A LangGraph node update holds one message, not a list.
+        from langchain_core.messages import AIMessage
+
+        with probe(enforce=False) as p:
+            r = p.run(lambda q: {"messages": AIMessage(content="one message")}, "q")
+        assert r.exception is None and r.answer == "one message"
+
     def test_runnable_with_invoke(self):
         class Agent:
             def invoke(self, x):

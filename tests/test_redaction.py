@@ -93,9 +93,11 @@ def test_custom_rules_and_isolation():
         enforce=False, redact_patterns=[re.compile(r"customer-\d+")], redact_keys=["pin"]
     ) as p:
         tool = p.wrap(lambda data: data)
-        result = p.run(lambda _: tool({"pin": 12345, "text": "customer-123 alice@example.com"}), "")
+        # A long PIN: a short one can turn up by chance in a timing such as 0.1234560001.
+        pin = 73914682057391
+        result = p.run(lambda _: tool({"pin": pin, "text": "customer-123 alice@example.com"}), "")
         encoded = json.dumps(result.to_dict())
-        assert "12345" not in encoded
+        assert str(pin) not in encoded
         assert "customer-123" not in encoded
         assert "alice@example.com" not in encoded
     with probe() as p:

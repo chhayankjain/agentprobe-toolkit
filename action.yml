@@ -1,7 +1,8 @@
 name: AgentProbe failure sweep
+# GitHub Marketplace requires the description to be under 125 characters.
 description: >-
-  Run your agent's AgentProbe tests offline, show which failure scenarios broke on the job
-  page, and on pull requests fail only on scenarios that newly fail compared with the base branch.
+  Run your agent's AgentProbe tests offline and fail pull requests only on failure scenarios
+  that newly break.
 author: AgentProbe contributors
 branding:
   icon: shield

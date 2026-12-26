@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import importlib
+import json
 
 import pytest
 
@@ -1398,3 +1399,28 @@ def test_a_slow_tool_result_delivered_to_the_user_is_not_a_raw_error():
 
 
 # ---- the private LangChain functions the intercept relies on ---------------------------
+
+
+def test_a_replaced_reply_made_of_bytes_is_masked_in_the_warning():
+    def agent(question: str) -> dict:
+        ProviderModel().bind_tools([lookup]).invoke([HumanMessage(question)])
+        return {"messages": [{"role": "assistant", "content": b"\x00RAW-BYTES"}]}
+
+    report = sweep(agent, "q", include=["empty_reply"], followup=False)
+    base = report.results[0]
+    assert base.status == "warn" and "the app replaced it" in base.detail, report.table()
+    assert "RAW-BYTES" not in base.detail and "<bytes, 10 bytes>" in base.detail
+    assert "RAW-BYTES" not in json.dumps(report.to_dict())
+
+
+@pytest.mark.parametrize("empty", ["", [], ()])
+def test_an_app_returning_empty_messages_fails_the_empty_reply_scenario(empty):
+    # The app passes the model's empty reply on as an empty message list; reading the
+    # whole dict instead ("{'messages': []}") would make that look like an answer.
+    def agent(question: str) -> dict:
+        reply = ProviderModel().bind_tools([lookup]).invoke([HumanMessage(question)])
+        return {"messages": [reply] if reply.content else empty}
+
+    report = sweep(agent, "q", include=["empty_reply"], followup=False)
+    row = next(r for r in report.results if r.kind == "empty_reply")
+    assert row.status == "fail" and "empty_answer" in row.causes, report.table()
