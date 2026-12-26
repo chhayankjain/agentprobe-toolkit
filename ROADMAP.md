@@ -1,6 +1,6 @@
 # Roadmap
 
-**Goal:** developers keep AgentProbe tests in their CI because they catch failures they care about.
+**Goal:** developers keep AgentProbe Toolkit tests in their CI because they catch failures they care about.
 
 **Who it's for first:** Python developers building tool-using agents who already use pytest. Their question is concrete: *will my agent still complete the task when this tool fails?*
 
@@ -28,7 +28,7 @@ Live tracking: [milestones](https://github.com/chhayankjain/agentprobe-toolkit/m
 | Time from `pip install` to a passing fault test on your own agent | under 10 minutes, measured with design partners |
 | Design partners who add a fault test to their own agent | 5 |
 | **Retention:** design partners still running meaningful fault tests in CI four weeks later | at least 3 of 5 |
-| Repositories outside the maintainers with AgentProbe tests in CI | 25 within six months of v1.5 |
+| Repositories outside the maintainers with AgentProbe Toolkit tests in CI | 25 within six months of v1.5 |
 
 We also watch issues and PRs from people outside the maintainers as an **engagement indicator**, not a success requirement: a stable tool can keep users without generating many issues. CI retention is the measure that counts.
 
@@ -63,11 +63,11 @@ Details are in the [changelog](CHANGELOG.md).
 
 ## Now: real agents, real friction
 
-Now: AgentProbe on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental since 1.8; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
+Now: AgentProbe Toolkit on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental since 1.8; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe Toolkit adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
 
 ## Planned: 1.10 to 1.12, find agent failures you didn't think to test
 
-Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). AgentProbe runs your agent against tool failures, rate limits, malformed arguments and runaway model loops offline in pytest. You can keep a finding as a regression test by selecting that scenario in a targeted sweep. The next three releases focus on clearer findings, comparisons on pull requests and verified test generation, in that order.
+Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). AgentProbe Toolkit runs your agent against tool failures, rate limits, malformed arguments and runaway model loops offline in pytest. You can keep a finding as a regression test by selecting that scenario in a targeted sweep. The next three releases focus on clearer findings, comparisons on pull requests and verified test generation, in that order.
 
 **1.10: trust and discovery** (released as 1.10.0; delivery checks planned in [design/1.10-delivery-checks-and-mutations.md](design/1.10-delivery-checks-and-mutations.md))
 
@@ -179,7 +179,7 @@ Browse all [good first issues](https://github.com/chhayankjain/agentprobe-toolki
 - **More than one new integration at a time.** Design partners choose (#79, #80, #32, #33).
 - **A public leaderboard.** Expensive, easy to game, and it conflates adapter quality with model quality. Versioned reference results come first.
 - **A general plugin registry.** Designed after several real integrations show what the interface needs (#78 comes first).
-- **Security and prompt-injection fuzzing.** A different problem with different users. AgentProbe stays focused on reliability.
+- **Security and prompt-injection fuzzing.** A different problem with different users. AgentProbe Toolkit stays focused on reliability.
 - **Dashboards** (#31). Reports in CI come first.
 
 These can change when users ask for them. Open a [Discussion](https://github.com/chhayankjain/agentprobe-toolkit/discussions) with your use case.

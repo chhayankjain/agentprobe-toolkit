@@ -1,16 +1,15 @@
-name: AgentProbe failure sweep
+name: AgentProbe Toolkit failure sweep
 # GitHub Marketplace requires the description to be under 125 characters.
 description: >-
-  Run your agent's AgentProbe tests offline and fail pull requests only on failure scenarios
-  that newly break.
-author: AgentProbe contributors
+  Run AgentProbe Toolkit tests offline. Fail CI on regressions when a pull request has a valid baseline.
+author: AgentProbe Toolkit contributors
 branding:
   icon: shield
   color: blue
 
 inputs:
   tests:
-    description: pytest arguments that select the AgentProbe tests (a folder, file or -k expression).
+    description: pytest arguments that select the AgentProbe Toolkit tests (a folder, file or -k expression).
     default: tests
   install:
     description: >-
@@ -38,20 +37,20 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Install AgentProbe and the project
+    - name: Install AgentProbe Toolkit and the project
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         INSTALL: ${{ inputs.install }}
       run: |
-        # The project first, then this action's AgentProbe over whatever version the
-        # project pins (a pin would otherwise bring an older AgentProbe back). The same
+        # The project first, then this action's AgentProbe Toolkit over whatever version the
+        # project pins (a pin would otherwise bring an older AgentProbe Toolkit back). The same
         # version number can hold different code, so it's reinstalled, not skipped.
         bash -c "$INSTALL"
         python -m pip install "${ACTION_PATH}" pytest
         python -m pip install --no-deps --force-reinstall "${ACTION_PATH}"
 
-    - name: Check the tests use this action's AgentProbe
+    - name: Check the tests use this action's AgentProbe Toolkit
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -68,12 +67,12 @@ runs:
         try:
             import agentprobe
         except ImportError:
-            sys.exit("::error::AgentProbe isn't importable after the install step")
+            sys.exit("::error::AgentProbe Toolkit isn't importable after the install step")
         used = pathlib.Path(agentprobe.__file__).parent
         ours = pathlib.Path(os.environ["ACTION_PATH"]) / "agentprobe"
         if digest(used) != digest(ours):
             sys.exit(
-                f"::error::the tests would import the AgentProbe at {used} "
+                f"::error::the tests would import the AgentProbe Toolkit at {used} "
                 f"({agentprobe.__version__}), not this action's: another copy comes first "
                 "(one in the project or on PYTHONPATH, or a version something installed "
                 "after this action's). Results would come from another "
@@ -148,11 +147,11 @@ runs:
         export VIRTUAL_ENV="$BASE_VENV" PATH="$BASE_VENV/bin:$PATH"
         cd "$BASE_DIR" || nobase "no base checkout"
         bash -c "$INSTALL" || nobase "the install command failed on the base branch"
-        # This action's AgentProbe over any version the base branch pins, as for the change.
+        # This action's AgentProbe Toolkit over any version the base branch pins, as for the change.
         python -m pip install "${ACTION_PATH}" pytest \
           && python -m pip install --no-deps --force-reinstall "${ACTION_PATH}" \
-          || nobase "could not install AgentProbe"
-        python -c 'import agentprobe' || nobase "AgentProbe isn't importable on the base branch"
+          || nobase "could not install AgentProbe Toolkit"
+        python -c 'import agentprobe' || nobase "AgentProbe Toolkit isn't importable on the base branch"
         AGENTPROBE_REPORT_KEY=$(cat "$KEYFILE") && export AGENTPROBE_REPORT_KEY
         # TESTS is split the way a shell would (shlex), so quoted arguments such as
         # -k "chat and not slow" stay one argument; then pytest runs as python -m pytest.
@@ -211,6 +210,6 @@ runs:
             *) fail "the comparison with the base branch could not run" ;;
           esac
         elif [ "$HEAD_EXIT" != "0" ]; then
-          fail "AgentProbe tests failed: see the job summary"
+          fail "AgentProbe Toolkit tests failed: see the job summary"
         fi
         echo "regressed=false" >> "$GITHUB_OUTPUT"

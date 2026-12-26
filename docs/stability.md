@@ -1,6 +1,6 @@
 # API stability
 
-AgentProbe follows [semantic versioning](https://semver.org/): within a major version (1.x), upgrading shouldn't break your fault tests. This page says what that promise covers, and how changes are made.
+AgentProbe Toolkit follows [semantic versioning](https://semver.org/): within a major version (1.x), upgrading shouldn't break your fault tests. This page says what that promise covers, and how changes are made.
 
 ## What's covered
 
@@ -10,8 +10,8 @@ AgentProbe follows [semantic versioning](https://semver.org/): within a major ve
 |---|---|
 | `agentprobe.testing` | `probe()`, `Probe`, `ProbeResult` and its assertions, scenarios (`p.on(...)`), records, scripted models, the built-in faults |
 | `agentprobe.faults` | `ToolCallError` and the built-in faults |
-| `agentprobe.script` | Script steps for scripted models: `tool_call`, `tool_calls`, `reply`, `repeat`, `rate_limited`, `timed_out`, and `Seen`, what a computed-arguments function receives (AgentProbe constructs it) |
-| `agentprobe.errors` | `AgentProbeError` (the base class of AgentProbe's own exceptions), `ProbeError`, `HarnessLimitation`, `ParallelToolCallsUnsupported` |
+| `agentprobe.script` | Script steps for scripted models: `tool_call`, `tool_calls`, `reply`, `repeat`, `rate_limited`, `timed_out`, and `Seen`, what a computed-arguments function receives (AgentProbe Toolkit constructs it) |
+| `agentprobe.errors` | `AgentProbeError` (the base class of AgentProbe Toolkit's own exceptions), `ProbeError`, `HarnessLimitation`, `ParallelToolCallsUnsupported` |
 
 For these, the names, the parameters of public functions and methods, and the public attributes of results and records are part of the API. A snapshot test (`tests/test_api_snapshot.py`) guards their structure: exported names, base classes, parameter names, order, kinds and defaults, whether a function or method is async, properties, and public fields of results and records. Changing any of these makes it fail. It doesn't check types, return values or behaviour; those are covered by the rest of the test suite and by review, not by the snapshot.
 
@@ -26,7 +26,7 @@ For these, the names, the parameters of public functions and methods, and the pu
 
 **Not covered:**
 - Modules and names starting with `_`, and anything not in a module's `__all__`.
-- Constructors of classes AgentProbe builds for you: results, records, `ToolScenarios` (from `p.on(...)`) and `ScriptedModel` (from `p.model(...)`). Use their attributes and methods, not their constructors.
+- Constructors of classes AgentProbe Toolkit builds for you: results, records, `ToolScenarios` (from `p.on(...)`) and `ScriptedModel` (from `p.model(...)`). Use their attributes and methods, not their constructors.
 - Exact wording of messages, summaries and `repr()` output.
 - The `research/` directory (experiment scripts and paper material).
 
@@ -48,8 +48,8 @@ To see deprecation warnings in your own test suite, run pytest with `-W error::D
 
 ## Python versions
 
-AgentProbe supports Python 3.11 to 3.15. CI tests all five on Linux, and Python 3.12 on macOS. Windows isn't tested yet. Support for a Python version is dropped only in a minor release after that version reaches its end of life, and the changelog says so in advance.
+AgentProbe Toolkit supports Python 3.11 to 3.15. CI tests all five on Linux, and Python 3.12 on macOS. Windows isn't tested yet. Support for a Python version is dropped only in a minor release after that version reaches its end of life, and the changelog says so in advance.
 
 ## Type hints
 
-The package ships a `py.typed` marker, so type checkers use AgentProbe's annotations. `mypy --strict` passes on the whole package, and CI enforces it.
+The package ships a `py.typed` marker, so type checkers use AgentProbe Toolkit's annotations. `mypy --strict` passes on the whole package, and CI enforces it.

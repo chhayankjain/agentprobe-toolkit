@@ -144,14 +144,14 @@ def run_action(
         }
         env.update({k: _expr(str(v), ctx) for k, v in d.get("env", {}).items()})
         script = d["run"]
-        if d.get("name") == "Install AgentProbe and the project":
+        if d.get("name") == "Install AgentProbe Toolkit and the project":
             script = 'bash -c "$INSTALL"'  # AgentProbe comes from this checkout
         if d.get("id") == "base":  # the base branch's own environment, without pip
             venv = 'python -m venv "$BASE_VENV" || nobase "could not create an environment"'
             pip = (
                 'python -m pip install "${ACTION_PATH}" pytest \\\n'
                 '  && python -m pip install --no-deps --force-reinstall "${ACTION_PATH}" \\\n'
-                '  || nobase "could not install AgentProbe"'
+                '  || nobase "could not install AgentProbe Toolkit"'
             )
             assert venv in script and pip in script
             script = script.replace(
@@ -326,7 +326,9 @@ def test_reordered_cases_are_matched_by_identity_not_position(repo: Path, tmp_pa
 
 def _install_steps() -> tuple[str, str]:
     steps = {d.get("name"): d["run"] for d in ACTION["runs"]["steps"] if "run" in d}
-    return steps["Install AgentProbe and the project"], steps["Run the tests on the base branch"]
+    return steps["Install AgentProbe Toolkit and the project"], steps[
+        "Run the tests on the base branch"
+    ]
 
 
 def test_the_projects_install_runs_before_this_actions_agentprobe():
@@ -343,7 +345,7 @@ def _check_step() -> str:
     return next(
         d["run"]
         for d in ACTION["runs"]["steps"]
-        if d.get("name") == "Check the tests use this action's AgentProbe"
+        if d.get("name") == "Check the tests use this action's AgentProbe Toolkit"
     )
 
 

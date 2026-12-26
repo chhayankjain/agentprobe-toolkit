@@ -1,8 +1,8 @@
 ---
-description: Add AgentProbe's failure sweep to an existing agent project and keep it running in CI - what it installs, what it touches, how it stays compatible with new LangChain releases, and a ready-to-copy GitHub Actions job.
+description: Add AgentProbe Toolkit's failure sweep to an existing agent project and keep it running in CI - what it installs, what it touches, how it stays compatible with new LangChain releases, and a ready-to-copy GitHub Actions job.
 ---
 
-# Add AgentProbe to an existing project
+# Add AgentProbe Toolkit to an existing project
 
 One test file and one dev dependency. This page answers what a maintainer asks before adding
 them: what gets installed, what the tests touch, what happens when LangChain releases a new
@@ -35,7 +35,7 @@ that walks a coding agent (Claude Code, or any agent that reads skill files) thr
 in your repository: checking that the sweep can reach your agent, finding the entry point,
 blocking the network before any of your code runs, writing the test, verifying each finding
 before calling it a bug, and adding the CI job. Copy the `agentprobe-sweep` folder into your
-project's `.claude/skills/` (or your agent's skills folder) and ask the agent to add an AgentProbe
+project's `.claude/skills/` (or your agent's skills folder) and ask the agent to add an AgentProbe Toolkit
 failure sweep.
 
 ## What it installs
@@ -71,7 +71,7 @@ Add it to your dev or test dependencies only; your application never imports it:
 
 ## What the tests touch
 
-- **Offline failure testing.** AgentProbe intercepts supported model calls (LangChain chat models
+- **Offline failure testing.** AgentProbe Toolkit intercepts supported model calls (LangChain chat models
   and the OpenAI SDK) and replaces the tools it can see with local stubs, so the failure scenarios
   run without live provider requests or API costs. A dummy API key is enough for clients that
   insist on one. If a tool result ever reaches the model without going through a stub, the sweep
@@ -79,7 +79,7 @@ Add it to your dev or test dependencies only; your application never imports it:
 - **Scoped instrumentation.** The framework hooks are restored when the intercepted work finishes.
   Background work the agent started stays guarded until it completes, and its late model and tool
   calls are refused.
-- **Compatibility checks.** Before activating interception, AgentProbe checks the framework hooks
+- **Compatibility checks.** Before activating interception, AgentProbe Toolkit checks the framework hooks
   it needs and reports a missing one with an actionable error, without patching anything.
   *(Since 1.9.)*
 
@@ -88,7 +88,7 @@ where interception stops.
 
 ## When LangChain releases a new version
 
-AgentProbe runs nightly compatibility checks against the latest framework and provider SDK
+AgentProbe Toolkit runs nightly compatibility checks against the latest framework and provider SDK
 releases, along with its minimum supported framework versions. The checks cover the unit tests
 and examples, helping identify compatibility issues early. See
 [Framework versions](../reference/compatibility.md#framework-versions) for the tested
@@ -128,9 +128,9 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
 
 ## Run it in CI
 
-The test is an ordinary pytest test, so the job you already have runs it once AgentProbe is in your
+The test is an ordinary pytest test, so the job you already have runs it once AgentProbe Toolkit is in your
 dev dependencies. To give the sweep a job of its own, with its own line in the checks list, put
-its tests in their own folder and add this workflow. It installs AgentProbe explicitly, so it works
+its tests in their own folder and add this workflow. It installs AgentProbe Toolkit explicitly, so it works
 whichever package manager the project uses:
 
 ```yaml
@@ -169,7 +169,7 @@ same code gives the same result on every run.
 
 ### Or use the GitHub Action
 
-The AgentProbe GitHub Action runs your AgentProbe tests, puts every sweep's report on the job page,
+The AgentProbe Toolkit GitHub Action runs your tests, puts every sweep's report on the job page,
 and on a pull request runs the same tests on the base branch and fails only on scenarios that
 **newly** fail, so failures `main` already has don't block anyone. Your tests need no changes:
 `sweep(...).assert_ok()` is enough.
@@ -201,12 +201,12 @@ jobs:
 
 | Input | Default | |
 |---|---|---|
-| `tests` | `tests` | pytest arguments that select the AgentProbe tests, split like a shell command line: quote a multiword value (`tests -k "chat and not slow"`) |
+| `tests` | `tests` | pytest arguments that select the AgentProbe Toolkit tests, split like a shell command line: quote a multiword value (`tests -k "chat and not slow"`) |
 | `install` | `pip install -e .` | the command that installs your project, run in the repository and, on pull requests, in the base branch's copy |
 | `python-version` | `3.12` | 3.11 or later |
 | `compare` | `true` | on pull requests, compare with the base branch and fail only on new failures; `false` fails on any failure |
 
-It installs the AgentProbe version of the action's own release after your `install` command
+It installs the AgentProbe Toolkit version of the action's own release after your `install` command
 (LangChain, if your app uses it, comes from that command), so a version your project pins doesn't replace it; if the tests
 would still import another copy, it stops before running them. It needs only `contents: read`: it posts no comments, so it works on pull requests from forks. Each
 sweep's report is saved (`AGENTPROBE_REPORT_DIR`, below) and uploaded as the `agentprobe-reports`
@@ -243,7 +243,7 @@ a second sweep in the same test or script with the same question and options, or
 why, rather than pairing reports by order. Each report also records `key_id`, a fingerprint of the
 key that reveals nothing about it: folders made with different keys are refused, while a sweep
 whose question or options changed is compared as a new sweep (its failures count as new), and the
-output says so. The key is read when pytest starts and when AgentProbe
+output says so. The key is read when pytest starts and when AgentProbe Toolkit
 is imported, so an app that clears `*_KEY` variables later doesn't lose it. A pull request whose
 sweep finds no tools at all, where the base branch found some, counts as a regression: the sweep no
 longer reaches the agent's tools. A second sweep in the same test gets
