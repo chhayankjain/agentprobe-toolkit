@@ -22,7 +22,8 @@ def test_chat_survives_standard_agent_failures():
 That one call runs your agent through the standard failures for each tool the model is offered
 (up to five by default; `max_tools=` raises it), including tools added later, with no scenarios to
 write: tool errors, timeouts, rate limits and empty results, unknown tools and invalid
-arguments, a model that keeps calling tools, an empty model reply, and a follow-up question in the
+arguments, a model that keeps calling tools, an empty model reply (also after it narrates a tool
+call), and a follow-up question in the
 same session. In one open-source app it ran 31 scenarios in about 3 seconds. See
 [Sweep an agent for failures](sweep.md) for the report and the options, and
 [Keep a finding as a regression test](sweep.md#keep-a-finding-as-a-regression-test) for targeted
@@ -106,7 +107,7 @@ one-line checks for files from PyPI and from GitHub releases.
 A failing sweep tells you what broke and how it's usually fixed, grouped by cause:
 
 ```text
-AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 17 scenarios (7 passed, 10 failed). Tools: lookup_order, refund_order
 
 3 problems found:
 
@@ -115,13 +116,13 @@ AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund
    e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
    Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
 
-2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
-   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls (the sweep's limit; raise loop_cap= if the agent has a higher one)
-   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
-
-3. The user gets an empty reply (1 scenario)
+2. The user gets an empty reply (2 scenarios)
    e.g. model returns an empty reply: the request ended without an error, but the user got no visible reply
    Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
+
+3. A model that keeps calling tools isn't stopped cleanly (1 scenario)
+   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls (the sweep's limit; raise loop_cap= if the agent has a higher one)
+   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
 ```
 
 `print(report.table())` lists every scenario with its model and tool call counts.

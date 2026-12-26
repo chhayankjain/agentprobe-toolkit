@@ -110,8 +110,8 @@ def rate_limited(*, provider, retry_after=1.0)
 def repeat(step, times=None)
 def reply(text)
 def timed_out(*, provider)
-def tool_call(name, args=None, *, raw_args=None, id=None)
-def tool_calls(*calls)
+def tool_call(name, args=None, *, raw_args=None, id=None, text='')
+def tool_calls(*calls, text='')
 
 [agentprobe.errors]
 class AgentProbeError(Exception)

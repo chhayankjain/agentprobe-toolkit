@@ -151,6 +151,10 @@ class Step:
             what = f"inject {what}"
         else:
             what = "tool call " + ", ".join(c.describe(redactor=redactor) for c in self.calls)
+            if self.text:
+                text = redactor.text(self.text) if redactor is not None else self.text
+                text = text if len(text) <= 40 else text[:37] + "..."
+                what += f" with text {text!r}"
         if self.times is None:
             return f"repeat {what} on every call"
         if self.times != 1:
@@ -189,12 +193,19 @@ def _check_call(name: Any, args: Any, raw_args: Any, id: Any) -> ToolCall:
     return ToolCall(name=name, args=frozen_args, raw_args=raw_args, id=id)
 
 
+def _check_text(text: Any) -> str:
+    if not isinstance(text, str):
+        raise ProbeError(f"tool_call text must be a string, got {type(text).__name__}")
+    return text
+
+
 def tool_call(
     name: str,
     args: dict[str, Any] | ComputeArgs | None = None,
     *,
     raw_args: str | None = None,
     id: str | None = None,
+    text: str = "",
 ) -> Step:
     """The model calls tool *name* with *args* (a JSON-serializable dict).
 
@@ -212,23 +223,33 @@ def tool_call(
     ``raw_args`` instead sends the arguments as a string, delivered to your agent
     unchanged: use it for malformed JSON. ``id`` fixes the tool-call ID; by default
     each delivery gets a fresh, unique one.
+
+    ``text`` is sent in the same response as the call, as a model narrates one
+    ("Let me check that order…"). The app gets it as the message's content.
     """
-    return Step(kind="tool_calls", calls=(_check_call(name, args, raw_args, id),))
+    return Step(
+        kind="tool_calls", calls=(_check_call(name, args, raw_args, id),), text=_check_text(text)
+    )
 
 
-def tool_calls(*calls: Step) -> Step:
-    """Several tool calls in one model response. Each argument is a :func:`tool_call`."""
+def tool_calls(*calls: Step, text: str = "") -> Step:
+    """Several tool calls in one model response. Each argument is a :func:`tool_call`;
+    ``text`` is the response's text, sent with the calls."""
     if not calls:
         raise ProbeError("tool_calls needs at least one tool_call(...)")
     collected: list[ToolCall] = []
     for c in calls:
         if not isinstance(c, Step) or c.kind != "tool_calls" or len(c.calls) != 1 or c.times != 1:
             raise ProbeError("tool_calls takes tool_call(...) steps only")
+        if c.text:
+            raise ProbeError(
+                "inside tool_calls(...), put the response's text on tool_calls(..., text=)"
+            )
         collected.append(c.calls[0])
     ids = [c.id for c in collected if c.id is not None]
     if len(ids) != len(set(ids)):
         raise ProbeError("tool calls in one response need distinct ids")
-    return Step(kind="tool_calls", calls=tuple(collected))
+    return Step(kind="tool_calls", calls=tuple(collected), text=_check_text(text))
 
 
 def reply(text: str) -> Step:
