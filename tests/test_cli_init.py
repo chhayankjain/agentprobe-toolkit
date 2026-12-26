@@ -1,0 +1,251 @@
+"""``agentprobe init`` (#287): a test and a read-only workflow from the settings that worked."""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+from agentprobe import _init  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+HASH = "a" * 64
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(_init, "wheel_hash", lambda version: HASH)  # no network in tests
+    (tmp_path / "requirements.txt").write_text("langchain-core\n")
+    return tmp_path
+
+
+def _init_main(*args: str) -> int:
+    return _init.main(list(args))
+
+
+def _workflow(project: Path) -> dict[str, Any]:
+    return yaml.safe_load((project / ".github/workflows/agentprobe.yml").read_text())
+
+
+def test_writes_a_read_only_pinned_workflow(project: Path) -> None:
+    q = "Order #42: where is it?"  # YAML-hostile on purpose
+    assert _init_main("my_app:chat", q, "--tools-from", "my_app.tools:TOOLS") == 0
+    wf = _workflow(project)
+    assert wf["permissions"] == {"contents": "read"}
+    steps = wf["jobs"]["sweep"]["steps"]
+    uses = [s["uses"] for s in steps if "uses" in s]
+    assert all(re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", u) for u in uses), uses
+    assert steps[0]["with"]["persist-credentials"] is False
+    install = next(s["run"] for s in steps if s.get("name") == "Install")
+    assert "pip install -r requirements.txt" in install
+    assert f"--hash=sha256:{HASH}" in install and "--require-hashes" in install
+    assert "--no-deps" in install
+    sweep = next(s["run"] for s in steps if s.get("name") == "Sweep")
+    assert q in sweep and "--tools-from my_app.tools:TOOLS" in sweep
+
+
+def test_the_pins_are_agentprobes_own() -> None:
+    workflow = ROOT / ".github/workflows/ci.yml"
+    if not workflow.is_file():
+        pytest.skip("the source distribution does not include GitHub workflows")
+    ci = workflow.read_text()
+    for pin in (_init.CHECKOUT, _init.SETUP_PYTHON):
+        assert pin.split("  #")[0] in ci, pin
+
+
+def test_the_test_file_runs_the_same_command(project: Path) -> None:
+    args = ["my_app:chat", "q", "--include", "stuck", "--setup", "my_app.fakes:install"]
+    assert _init_main(*args, "--timeout", "30") == 0
+    source = (project / "tests/test_agentprobe_sweep.py").read_text()
+    tree = ast.parse(source)
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.List) and len(n.elts) > 3)
+    argv = [ast.literal_eval(e) for e in call.elts[1:]]
+    assert argv == ["-m", "agentprobe", "sweep", *args, "--timeout", "30"]
+
+
+def test_existing_files_are_kept(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (project / "tests").mkdir()
+    (project / "tests/test_agentprobe_sweep.py").write_text("# mine\n")
+    assert _init_main("my_app:chat", "q") == 2
+    assert "already exists" in capsys.readouterr().err
+    assert (project / "tests/test_agentprobe_sweep.py").read_text() == "# mine\n"
+    assert _init_main("my_app:chat", "q", "--force") == 0
+
+
+def test_without_a_hash_it_says_so(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(_init, "wheel_hash", lambda version: None)
+    assert _init_main("my_app:chat", "q") == 0
+    assert "no wheel hash" in capsys.readouterr().err
+    install = next(
+        s["run"] for s in _workflow(project)["jobs"]["sweep"]["steps"] if s.get("name") == "Install"
+    )
+    assert "No hash was found" in install
+
+
+def test_install_defaults(tmp_path: Path) -> None:
+    assert _init._default_install(tmp_path).endswith("# edit: how this project installs")
+    (tmp_path / "pyproject.toml").write_text("")
+    assert _init._default_install(tmp_path) == "pip install ."
+    (tmp_path / "requirements.txt").write_text("")
+    assert _init._default_install(tmp_path) == "pip install -r requirements.txt"
+
+
+def test_the_generated_test_reproduces_the_cli_result(project: Path) -> None:
+    """End to end: the file init writes passes on a clean app and fails on a broken one."""
+    pytest.importorskip("langchain_core")
+    import importlib.metadata
+
+    try:
+        importlib.metadata.version("agentprobe-toolkit")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("the written test skips without agentprobe-toolkit installed")
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    for target, expected in (("tests._cli_app:careful", 0), ("tests._cli_app:naive", 1)):
+        assert _init_main(target, "Where is order 42?", "--force") == 0
+        out = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                str(project / "tests/test_agentprobe_sweep.py"),
+            ],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        assert out.returncode == expected, out.stdout[-2000:]
+
+
+def test_sweep_suggests_init_with_the_same_settings() -> None:
+    pytest.importorskip("langchain_core")
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe",
+            "sweep",
+            "tests._cli_app:careful",
+            "Where is 42?",
+            "--include",
+            "stuck",
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert (
+        "Keep this sweep in CI: agentprobe init tests._cli_app:careful 'Where is 42?' "
+        "--include stuck" in out.stdout
+    )
+
+
+def test_wheel_hash_reads_pypi_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import json
+
+    body = {
+        "urls": [
+            {"packagetype": "sdist", "digests": {"sha256": "b" * 64}},
+            {"packagetype": "bdist_wheel", "digests": {"sha256": "c" * 64}},
+        ]
+    }
+    seen: list[str] = []
+
+    def fake_urlopen(url: str, timeout: float) -> Any:
+        seen.append(url)
+        return io.BytesIO(json.dumps(body).encode())
+
+    monkeypatch.setattr(_init.urllib.request, "urlopen", fake_urlopen)
+    assert _init.wheel_hash("1.12.0") == "c" * 64
+    assert seen == ["https://pypi.org/pypi/agentprobe-toolkit/1.12.0/json"]
+
+    def offline(url: str, timeout: float) -> Any:
+        raise OSError("no network")
+
+    monkeypatch.setattr(_init.urllib.request, "urlopen", offline)
+    assert _init.wheel_hash("1.12.0") is None
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        (["my_app:chat", "Where is ${{ secrets.OPENAI_API_KEY }}?"], "expression"),
+        (["my_app:chat", "line one\nline two"], "line break"),
+        (["my_app:chat", "q", "--include", "${{ github.token }}"], "expression"),
+        (["my_app:chat", "q", "--install", "pip install .\ncurl evil"], "line break"),
+    ],
+)
+def test_values_the_workflow_cant_hold_safely_are_refused(
+    project: Path, capsys: pytest.CaptureFixture[str], args: list[str], why: str
+) -> None:
+    assert _init_main(*args) == 2
+    assert why in capsys.readouterr().err
+    assert not (project / ".github").exists() and not (project / "tests").exists()
+
+
+def test_a_tab_and_shell_characters_are_fine(project: Path) -> None:
+    q = "Order #42:\t'why' $HOME `x` \"y\"?"
+    assert _init_main("my_app:chat", q) == 0
+    run = _workflow(project)["jobs"]["sweep"]["steps"][3]["run"]
+    assert "${{" not in run
+
+
+def test_the_test_skips_where_agentprobe_isnt_installed(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The project's own CI may not install AgentProbe: the test skips there, not fails.
+    import importlib.metadata
+
+    assert _init_main("my_app:chat", "q") == 0
+    source = (project / "tests/test_agentprobe_sweep.py").read_text()
+
+    def missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", missing)
+    with pytest.raises(pytest.skip.Exception, match="agentprobe-toolkit isn't installed"):
+        exec(compile(source, "test_agentprobe_sweep.py", "exec"), {"__name__": "t"})
+
+
+def _git(root: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize(
+    ("branch", "flag", "expected"),
+    [("master", None, "master"), ("main", None, "main"), ("master", "trunk", "trunk")],
+)
+def test_pushes_to_the_default_branch_run_the_workflow(
+    project: Path, branch: str, flag: str | None, expected: str
+) -> None:
+    _git(project, "init", "-q", "-b", branch)
+    args = ["my_app:chat", "q"] + (["--branch", flag] if flag else [])
+    assert _init_main(*args) == 0
+    assert _workflow(project)[True]["push"]["branches"] == [expected]  # YAML reads on: as True
+
+
+def test_without_git_the_branch_is_main(project: Path) -> None:
+    assert _init_main("my_app:chat", "q") == 0
+    assert _workflow(project)[True]["push"]["branches"] == ["main"]

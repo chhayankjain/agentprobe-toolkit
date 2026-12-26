@@ -58,6 +58,29 @@ tested, and 2 when the sweep couldn't run (the target can't be imported, the app
 a model the sweep serves, or the app ended the process itself, with `sys.exit()` or `os._exit()`:
 an exit status only counts once the sweep has finished and reported).
 
+### Keep it in CI
+
+The command ends with the `agentprobe init` line for the same settings. It writes two files:
+
+```text
+agentprobe init my_app.chat:answer "Where is order 42?" --tools-from my_app.tools:TOOLS
+```
+
+- `tests/test_agentprobe_sweep.py`, a pytest test that runs exactly that `agentprobe sweep`
+  command, so a local `pytest` reports what the command does;
+- `.github/workflows/agentprobe.yml`, a workflow of its own, apart from the project's main CI. It
+  has `permissions: contents: read`, its actions are pinned by commit SHA, and it installs
+  AgentProbe as one wheel pinned by its hash, with `--no-deps` (the core package has no
+  dependencies). It runs the sweep and adds the report to the job page.
+
+`--install` sets the project's install command (by default `pip install -r requirements.txt`,
+or `pip install .`), `--python` the Python version. Existing files are kept unless you pass
+`--force`. The test skips where `agentprobe-toolkit` isn't installed, so the project's own CI
+stays green; the workflow runs on pull requests and on pushes to the repository's default branch
+(from git; `--branch` sets another). A question or option that contains `${{` or a line break is refused: the workflow's
+`run:` step can't hold a line break, and GitHub Actions would evaluate `${{ … }}` before the
+shell runs.
+
 ## What it does
 
 - **Intercepts every LangChain chat model** in the process, wherever your app created it (at

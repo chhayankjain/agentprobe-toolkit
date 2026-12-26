@@ -11,6 +11,9 @@ commands:
   sweep TARGET QUESTION
                       sweep an agent for failures, offline, with no code
                       (python -m agentprobe sweep -h)
+  init TARGET QUESTION
+                      keep a sweep in CI: write a test and a read-only workflow
+                      (python -m agentprobe init -h)
   compare BASE HEAD   compare two saved sweep reports (python -m agentprobe compare -h)
   compare-tests BASE.xml HEAD.xml
                       compare two pytest --junitxml files: exit 1 when a test newly fails
@@ -24,6 +27,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from agentprobe._cli import main as sweep_main
 
         return sweep_main(args[1:])
+    if args and args[0] == "init":
+        from agentprobe._init import main as init_main
+
+        return init_main(args[1:])
     if args and args[0] == "compare":
         from agentprobe.compare import main as compare
 
