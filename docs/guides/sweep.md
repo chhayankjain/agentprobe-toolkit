@@ -26,6 +26,38 @@ The runnable version is
 [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep):
 a LangGraph bot with a real `ChatOpenAI` model and real tools.
 
+## Try it from the command line
+
+Before writing a test, sweep the app as it is, from the project's folder and its Python
+environment (*since 1.12*):
+
+```text
+agentprobe sweep my_app.chat:answer "Where is order 42?"
+agentprobe sweep my_app.agent:support_agent.run "Where is order 42?" --tools-from my_app.tools:TOOLS
+```
+
+`TARGET` is the function that answers a question (`module:function`), or an object's method
+(`module:object.method`); an object with `invoke()` or `run()` is called through it. The options
+are the same as `sweep()`'s: `--tools-from` and `--include` (repeat them), `--output-tools`,
+`--timeout`; `--setup module:function` runs first, to install the app's own test doubles;
+`--json PATH` also saves the report; `--table` prints every scenario. `python -m agentprobe sweep`
+works too.
+
+The app runs in its own Python process, **offline**. Before anything of the app is imported, the
+command replaces provider API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and others) with dummy
+values and blocks all outbound traffic except loopback: a lookup, a connection or a datagram
+(UDP) to another host fails at once. The report lists each blocked host, even when the app caught the error,
+and the error when the sweep can't run lists them too. Proxy settings (`HTTPS_PROXY` and the like, and the
+system proxy that `urllib` and `requests` read) are cleared, so a proxy on this machine can't carry the
+app's requests out; a proxy the app's own code names on loopback would, so don't sweep such a setup offline.
+Loopback stays open, so a local database or service the app talks to is reached; use the app's
+own test doubles for those. `--allow-network` turns all of this off.
+
+The exit status is 0 when every scenario that applies passed, 1 when one failed or wasn't
+tested, and 2 when the sweep couldn't run (the target can't be imported, the app never called
+a model the sweep serves, or the app ended the process itself, with `sys.exit()` or `os._exit()`:
+an exit status only counts once the sweep has finished and reported).
+
 ## What it does
 
 - **Intercepts every LangChain chat model** in the process, wherever your app created it (at

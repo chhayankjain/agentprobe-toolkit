@@ -5,9 +5,12 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 
-USAGE = """usage: python -m agentprobe COMMAND
+USAGE = """usage: agentprobe COMMAND  (or: python -m agentprobe COMMAND)
 
 commands:
+  sweep TARGET QUESTION
+                      sweep an agent for failures, offline, with no code
+                      (python -m agentprobe sweep -h)
   compare BASE HEAD   compare two saved sweep reports (python -m agentprobe compare -h)
   compare-tests BASE.xml HEAD.xml
                       compare two pytest --junitxml files: exit 1 when a test newly fails
@@ -17,6 +20,10 @@ commands:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "sweep":
+        from agentprobe._cli import main as sweep_main
+
+        return sweep_main(args[1:])
     if args and args[0] == "compare":
         from agentprobe.compare import main as compare
 
@@ -72,6 +79,11 @@ def _summary(paths: Sequence[str]) -> int:
         print(report.to_markdown(title))
         report.write_github_summary(title)
     return 0
+
+
+def console() -> None:
+    """The ``agentprobe`` command."""
+    sys.exit(main())
 
 
 if __name__ == "__main__":

@@ -17,7 +17,9 @@ from agentprobe.scripted_model import ModelCallRejected, ScriptExhausted
 
 # Exceptions that simulate failures for the agent to handle. They stand in for
 # real errors, so they must not share a base class with AgentProbe's own errors.
-INJECTED_BASES = ("ToolCallError", "OrchestrationError", "ContextError")
+# NetworkBlocked: what the app sees when `agentprobe sweep` blocks a connection, an OSError
+# like a refused connection, so the app's own handling runs.
+INJECTED_BASES = ("ToolCallError", "OrchestrationError", "ContextError", "NetworkBlocked")
 
 
 def _agentprobe_exceptions() -> list[type[BaseException]]:

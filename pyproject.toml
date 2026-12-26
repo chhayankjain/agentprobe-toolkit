@@ -135,6 +135,9 @@ autogen = [
 
 # The pytest plugin (the `probe` fixture): loaded automatically by pytest;
 # disable with `-p no:agentprobe`.
+[project.scripts]
+agentprobe = "agentprobe.__main__:console"
+
 [project.entry-points.pytest11]
 agentprobe = "agentprobe.pytest_plugin"
 

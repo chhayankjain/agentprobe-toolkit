@@ -1,0 +1,122 @@
+"""Apps for the ``agentprobe sweep`` command tests (run in a child process)."""
+
+from __future__ import annotations
+
+import os
+import socket
+import sys
+
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import tool
+
+from tests.test_intercept import ProviderModel
+
+REAL_RUNS: list[str] = []
+SEEN_KEYS = {"OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY")}
+
+
+@tool
+def order_status(order_id: str) -> str:
+    """Look up an order's status."""
+    REAL_RUNS.append(order_id)
+    return "shipped"
+
+
+_MODEL = ProviderModel().bind_tools([order_status])
+
+
+def _loop(question: str, *, careful: bool) -> str:
+    messages: list = [HumanMessage(question)]
+    for _ in range(8):
+        reply = _MODEL.invoke(messages)
+        messages.append(reply)
+        if not reply.tool_calls:
+            return str(reply.content) or ("Sorry, no answer." if careful else "")
+        for c in reply.tool_calls:
+            try:
+                out = order_status.invoke(c["args"])
+            except Exception as exc:
+                if not careful:
+                    raise
+                out = f"error: {type(exc).__name__}"
+            messages.append(ToolMessage(str(out), tool_call_id=c["id"]))
+    return "Sorry, that took too many steps."
+
+
+def careful(question: str) -> str:
+    return _loop(question, careful=True)
+
+
+def naive(question: str) -> str:
+    return _loop(question, careful=False)
+
+
+def phones_home(question: str) -> str:
+    """Sends telemetry to a real host and ignores the failure."""
+    try:
+        socket.create_connection(("telemetry.example.com", 443), timeout=2).close()
+    except OSError:
+        pass
+    return careful(question)
+
+
+def reports_key(question: str) -> str:
+    """What credential the app saw."""
+    return f"key={SEEN_KEYS['OPENAI_API_KEY']}"
+
+
+class Agent:
+    def run(self, question: str) -> str:
+        return careful(question)
+
+
+agent = Agent()
+SETUP_CALLED: list[bool] = []
+
+
+def setup() -> None:
+    SETUP_CALLED.append(True)
+
+
+def needs_setup(question: str) -> str:
+    if not SETUP_CALLED:
+        raise RuntimeError("setup didn't run")
+    return careful(question)
+
+
+def real_runs_guard(question: str) -> str:
+    answer = careful(question)
+    if REAL_RUNS:
+        sys.stderr.write("REAL TOOL RAN\n")
+    return answer
+
+
+def checks_key(question: str) -> str:
+    if os.environ.get("OPENAI_API_KEY") != "sk-agentprobe-offline":
+        raise RuntimeError("a real key reached the app")
+    return careful(question)
+
+
+def exits(question: str) -> str:
+    """Ends the process from inside the agent."""
+    sys.exit(0)
+
+
+def through_proxy(question: str) -> str:
+    """Makes its own HTTP request (as an app's HTTP client would), honouring proxy settings."""
+    import urllib.request
+
+    try:
+        urllib.request.urlopen("http://api.example.com/v1/chat", timeout=3).close()
+    except OSError:
+        pass
+    return careful(question)
+
+
+def no_model(question: str) -> str:
+    """Phones home and never calls a model the sweep serves."""
+    try:
+        socket.create_connection(("telemetry.example.com", 443), timeout=2).close()
+    except OSError:
+        pass
+    return "hello"
