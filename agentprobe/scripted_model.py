@@ -374,6 +374,8 @@ class ScriptedModel:
         self._attempts = 0
         self._records: list[ModelCallRecord] = []
         self._in_flight = False
+        self._computing_calls: tuple[tuple[str, str | None], ...] = ()
+        self._abandoned_computing: list[tuple[str, str | None]] = []
         self._closed = False
         self._servers: list[ScriptedServer] = []
 
@@ -510,6 +512,7 @@ class ScriptedModel:
             # up the probe's deadline. Reserve the model instead, so an overlapping
             # request is still rejected, and compute outside the lock.
             self._in_flight = True
+            self._computing_calls = tuple((c.name, c.id) for c in step.calls)
             names = {
                 tc["id"]: tc["name"]
                 for r in self._records
@@ -532,7 +535,10 @@ class ScriptedModel:
             )
             with self._lock:
                 self._in_flight = False
+                computing = self._computing_calls
+                self._computing_calls = ()
                 if self._gave_up(abandoned):
+                    self._abandoned_computing.extend(computing)
                     late = self._record_late(messages, tools_offered, front_end, started)
                 else:
                     late = None
@@ -556,7 +562,10 @@ class ScriptedModel:
             raise
         with self._lock:
             self._in_flight = False
+            computing = self._computing_calls
+            self._computing_calls = ()
             if self._gave_up(abandoned):
+                self._abandoned_computing.extend(computing)
                 raise self._record_late(messages, tools_offered, front_end, started)
             return self._serve(
                 pos, step, resolved, exception, messages, tools_offered, front_end, started
@@ -732,6 +741,13 @@ class ScriptedModel:
     def _request_count(self) -> int:
         with self._lock:
             return len(self._records)
+
+    def _unfinished_computing_calls(self) -> tuple[tuple[str, str | None], ...]:
+        """Tool calls of any computed step still running or abandoned in this run."""
+        with self._lock:
+            out = self._computing_calls + tuple(self._abandoned_computing)
+            self._abandoned_computing.clear()
+            return out
 
     @property
     def calls(self) -> list[ModelCallRecord]:
