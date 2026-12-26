@@ -1082,6 +1082,10 @@ class ProbeResult:
     _timeline: dict[tuple[int, int], tuple[int, int | None]] = field(
         default_factory=dict, repr=False, compare=False
     )
+    # Calls of computed steps that hadn't finished: (model, tool, call ID, start).
+    _computing_calls: tuple[tuple[int, str, str | None, int], ...] = field(
+        default=(), repr=False, compare=False
+    )
     _redactor: Redactor = field(default_factory=Redactor, repr=False, compare=False)
     # Report-only registration metadata, including tools that were never called.
     # Exact assertion comparisons continue to use each call's own signature.
@@ -1658,6 +1662,23 @@ class ProbeResult:
             )
         return None
 
+    def _has_matching_computing_call(
+        self,
+        tool: str | None,
+        call_id: str | None,
+        model: int | None,
+        selected: ModelCallRecord | None,
+    ) -> bool:
+        """Whether an unfinished computed step could match the call selector, and, for the
+        occurrence issued by *selected*, started early enough to come before it."""
+        ticks = None if selected is None else self._timeline.get((selected.model, selected.index))
+        return any(
+            (model is None or m_id == model)
+            and (cid == call_id if call_id is not None else name == tool)
+            and (ticks is None or started < ticks[0])
+            for m_id, name, cid, started in self._computing_calls
+        )
+
     def _select_scripted_call(
         self,
         requests: list[ModelCallRecord],
@@ -1667,6 +1688,8 @@ class ProbeResult:
         call_id: str | None,
         occurrence: int | None,
         required: bool,
+        *,
+        model: int | None = None,
     ) -> tuple[str, ModelCallRecord, str] | None:
         """Find the issuing request and call ID or record why selection failed."""
         if call_id is not None:
@@ -1695,8 +1718,8 @@ class ProbeResult:
                 else c["name"] == tool and (args is None or _matches_call_args(c, args))
             )
         ]
+        interrupted = self.still_running or self.cancelled or self.cancel_requested
         if not matches or (occurrence is not None and occurrence > len(matches)):
-            interrupted = self.still_running or self.cancelled or self.cancel_requested
             status = "unassessed" if interrupted else "fail"
             reason = (
                 "no matching scripted tool call"
@@ -1705,16 +1728,24 @@ class ProbeResult:
             )
             self._record(name, status, reason, required)
             return None
-        if occurrence is not None:
-            # Reports group by model. A stable sort keeps parallel calls in reply order.
-            matches.sort(key=lambda pair: pair[0].run_index or 0)
-            issued, cid = matches[occurrence - 1]
-        elif len(matches) > 1:
+        if occurrence is None and len(matches) > 1:
             ids = ", ".join(f"{cid} (model {r.model}, request {r.index})" for r, cid in matches)
             self._record(name, "fail", f"ambiguous call: {ids}", required)
             return None
-        else:
-            issued, cid = matches[0]
+        if occurrence is not None:
+            # Reports group by model. A stable sort keeps parallel calls in reply order.
+            matches.sort(key=lambda pair: pair[0].run_index or 0)
+        issued, cid = matches[(occurrence or 1) - 1]
+        if interrupted and self._has_matching_computing_call(
+            tool, call_id, model, None if occurrence is None else issued
+        ):
+            self._record(
+                name,
+                "unassessed",
+                "a matching computed step was still running when the run was interrupted",
+                required,
+            )
+            return None
         return name, issued, cid
 
     def assert_model_received(
@@ -1764,7 +1795,14 @@ class ProbeResult:
             if request is not None:
                 raise ProbeError("pass request or a call selector, not both")
             selected = self._select_scripted_call(
-                requests, name + " before ", before_call, args, call_id, occurrence, required
+                requests,
+                name + " before ",
+                before_call,
+                args,
+                call_id,
+                occurrence,
+                required,
+                model=model,
             )
             if selected is None:
                 return self
@@ -3301,6 +3339,10 @@ class Probe:
         answer = _answer_text(output) if (finished and error is None) else None
         first_call, model_marks = mark
         with self._lock:
+            models = list(self._models)
+        # Before finish_run(), so none is missed. One that ends in between may be recorded.
+        computing = [(m._id, *call) for m in models for call in m._unfinished_computing_calls()]
+        with self._lock:
             signatures = dict(self._signatures)
             models = list(self._models)
             # The mark must match this snapshot even if another tool starts while
@@ -3310,6 +3352,7 @@ class Probe:
             scenarios = self.scenarios()
             tools = list(self._known_tools)
             model_ends, timeline = self._request_order.finish_run()
+        recorded = {started for started, _ in timeline.values()}
         result = ProbeResult(
             # The sentinel stays internal: an omitted input is reported as None,
             # as before.
@@ -3337,6 +3380,7 @@ class Probe:
             scripted_models=len(models),
             _model_owner=self._request_order.owner,
             _timeline=timeline,
+            _computing_calls=tuple(c for c in computing if c[-1] not in recorded),
             _redactor=self._redactor,
             _signatures=signatures,
         )

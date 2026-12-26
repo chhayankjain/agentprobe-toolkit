@@ -519,3 +519,285 @@ def test_the_gate_doesnt_change_when_a_sync_computation_finishes_after_the_deadl
     assert result.still_running
     assert after == before, f"the gate changed after the timeout: {before} -> {after}"
     assert [r.outcome for r in m.calls] == ["served", "late"]
+
+
+def _settle_calls(m: Any, held: _Held, expected_calls: int) -> None:
+    """Release a held computation and wait until its late record is recorded."""
+    held.release.set()
+    assert held.finished.wait(10)
+    deadline = time.monotonic() + 10
+    while len(m.calls) < expected_calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def _invoke_ignoring_late(llm: Any, text: str) -> None:
+    """Invoke a scripted model in a worker thread, ignoring late-after-close rejection."""
+    from agentprobe.testing import ModelCallAfterProbe
+
+    try:
+        llm.invoke([HumanMessage(text)])
+    except ModelCallAfterProbe:
+        pass
+
+
+def test_interrupted_run_with_matching_computing_step_is_unassessed():
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"),
+            script.reply("Ordered."),
+            allow_unused=True,
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        def run(q: str) -> str:
+            worker = threading.Thread(
+                target=_invoke_ignoring_late, args=(llm_a, "from-a"), daemon=True
+            )
+            worker.start()
+            assert held.started.wait(10), "computed step was never reached"
+            ai_b = llm_b.invoke([HumanMessage("from-b")])
+            llm_b.invoke([ai_b, ToolMessage("placed b1", tool_call_id="b_call")])
+            worker.join()
+            return "done"
+
+        result = p.run(run, "Order", timeout=0.4)
+        assert held.started.is_set()
+        _settle_calls(a, held, 1)
+
+    assert result.still_running
+    result.assert_model_received("from-b", before_call="place", occurrence=1, required=False)
+    result.assert_model_received("from-b", before_call="place", required=False)
+    result.assert_tool_result_delivered(
+        "place", args={"approval_id": "b1"}, occurrence=1, contains="placed b1", required=False
+    )
+    result.assert_tool_result_delivered(
+        "place", args={"approval_id": "b1"}, contains="placed b1", required=False
+    )
+    assert [r.status for r in result.assertions] == ["unassessed"] * 4
+    # Scoping to model b or selecting by non-colliding call_id still passes.
+    result.assert_model_received("from-b", model=b, before_call="place", occurrence=1)
+    result.assert_tool_result_delivered(call_id="b_call", contains="placed b1")
+
+
+def test_interrupted_run_with_unrelated_computing_step_still_selects_call():
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("other", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"),
+            script.reply("Ordered."),
+            allow_unused=True,
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        def run(q: str) -> str:
+            worker = threading.Thread(
+                target=_invoke_ignoring_late, args=(llm_a, "from-a"), daemon=True
+            )
+            worker.start()
+            assert held.started.wait(10), "computed step was never reached"
+            ai_b = llm_b.invoke([HumanMessage("from-b")])
+            llm_b.invoke([ai_b, ToolMessage("placed b1", tool_call_id="b_call")])
+            worker.join()
+            return "done"
+
+        result = p.run(run, "Order", timeout=0.4)
+        _settle_calls(a, held, 1)
+
+    assert result.still_running
+    result.assert_model_received("from-b", before_call="place", occurrence=1)
+    result.assert_model_received("from-b", before_call="place")
+    result.assert_tool_result_delivered(
+        "place", args={"approval_id": "b1"}, occurrence=1, contains="placed b1"
+    )
+
+
+def test_interrupted_run_already_ambiguous_stays_fail_with_computing_step():
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b1"),
+            script.tool_call("place", {"approval_id": "b2"}, id="b2"),
+            allow_unused=True,
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        def run(q: str) -> str:
+            worker = threading.Thread(
+                target=_invoke_ignoring_late, args=(llm_a, "from-a"), daemon=True
+            )
+            worker.start()
+            assert held.started.wait(10), "computed step was never reached"
+            llm_b.invoke([HumanMessage("first-b")])
+            llm_b.invoke([HumanMessage("second-b")])
+            worker.join()
+            return "done"
+
+        result = p.run(run, "Order", timeout=0.4)
+        _settle_calls(a, held, 1)
+
+    assert result.still_running
+    result.assert_model_received("first-b", before_call="place", required=False)
+    result.assert_model_received("first-b", before_call="place", occurrence=1, required=False)
+    assert [r.status for r in result.assertions] == ["fail", "unassessed"]
+
+
+async def test_async_abandoned_computing_step_finishing_during_cancel_grace_is_unassessed():
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"),
+            allow_unused=True,
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        async def run(q: str) -> str:
+            task_a = asyncio.ensure_future(llm_a.ainvoke([HumanMessage("from-a")]))
+            assert await asyncio.to_thread(held.started.wait, 10)
+            await llm_b.ainvoke([HumanMessage("from-b")])
+            try:
+                await task_a
+            except asyncio.CancelledError:
+                # Unblock the abandoned computation before arun() builds the result.
+                await asyncio.to_thread(_settle_calls, a, held, 1)
+                raise
+            return "done"
+
+        result = await p.arun(run, "Order", timeout=0.3, cancel_grace=2.0)
+
+    assert result.deadline_exceeded
+    assert result.cancelled
+    # The selection has a call to pick, and the computation ended before the result.
+    assert [(r.model, r.outcome) for r in result.model_calls] == [(1, "late"), (2, "served")]
+    result.assert_model_received("from-b", before_call="place", occurrence=1, required=False)
+    assert result.assertions[-1].status == "unassessed"
+
+
+@pytest.mark.parametrize("settles", ["between the runs", "in the second run", "after both"])
+async def test_a_computation_abandoned_in_one_run_says_nothing_about_the_next(settles):
+    """The app gave up on that request in the first run, so its call can't be the second's."""
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"), allow_unused=True
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        async def gives_up(q: str) -> str:
+            task = asyncio.ensure_future(llm_a.ainvoke([HumanMessage("from-a")]))
+            assert await asyncio.to_thread(held.started.wait, 10)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return "sorry"
+
+        async def times_out(q: str) -> str:
+            await llm_b.ainvoke([HumanMessage("from-b")])
+            if settles == "in the second run":
+                await asyncio.to_thread(_settle_calls, a, held, 1)
+            await asyncio.sleep(30)
+            return "done"
+
+        first = await p.arun(gives_up, "Order")
+        if settles == "between the runs":
+            await asyncio.to_thread(_settle_calls, a, held, 1)
+        second = await p.arun(times_out, "Order", timeout=0.5, cancel_grace=2.0)
+        await asyncio.to_thread(_settle_calls, a, held, 1)
+
+    assert first.answer == "sorry" and second.cancelled
+    assert (2, "served") in [(r.model, r.outcome) for r in second.model_calls]
+    second.assert_model_received("from-b", before_call="place")
+    second.assert_model_received("from-b", before_call="place", occurrence=1)
+
+
+def test_a_computation_that_can_still_be_served_counts_for_the_next_run():
+    """Its caller still waits, so its call would be one of the second run's."""
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"), allow_unused=True
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        def leaves_it_running(q: str) -> str:
+            threading.Thread(
+                target=_invoke_ignoring_late, args=(llm_a, "from-a"), daemon=True
+            ).start()
+            assert held.started.wait(10)
+            return "done"
+
+        def times_out(q: str) -> str:
+            llm_b.invoke([HumanMessage("from-b")])
+            held.finished.wait(30)
+            return "done"
+
+        p.run(leaves_it_running, "Order")
+        second = p.run(times_out, "Order", timeout=0.5)
+        _settle_calls(a, held, 1)
+
+    assert second.still_running
+    assert [(r.model, r.outcome) for r in second.model_calls] == [(2, "served")]
+    second.assert_model_received("from-b", before_call="place", required=False)
+    second.assert_model_received("from-b", before_call="place", occurrence=1, required=False)
+    assert [r.status for r in second.assertions] == ["unassessed"] * 2
+
+
+def test_a_computation_that_started_later_cannot_be_the_first_occurrence():
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"), allow_unused=True
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+
+        def run(q: str) -> str:
+            llm_b.invoke([HumanMessage("from-b")])
+            _invoke_ignoring_late(llm_a, "from-a")
+            return "done"
+
+        result = p.run(run, "Order", timeout=0.5)
+        _settle_calls(a, held, 1)
+
+    assert result.still_running and held.started.is_set()
+    assert [(r.model, r.outcome) for r in result.model_calls] == [(2, "served")]
+    result.assert_model_received("from-b", before_call="place", occurrence=1)
+    # Without an occurrence the unfinished call would make the selection ambiguous.
+    result.assert_model_received("from-b", before_call="place", required=False)
+    assert [r.status for r in result.assertions] == ["pass", "unassessed"]
+
+
+async def test_a_computation_served_while_the_result_is_built_is_not_also_unfinished(monkeypatch):
+    """Its arguments are in the result then, so they settle which call was meant."""
+    held = _Held()
+    with probe(enforce=False) as p:
+        a = p.model(script.tool_call("place", held), allow_unused=True)
+        b = p.model(
+            script.tool_call("place", {"approval_id": "b1"}, id="b_call"), allow_unused=True
+        )
+        llm_a, llm_b = a.langchain(), b.langchain()
+        finish_run = p._request_order.finish_run
+
+        def served_just_before() -> Any:
+            _settle_calls(a, held, 1)
+            return finish_run()
+
+        async def run(q: str) -> str:
+            threading.Thread(
+                target=_invoke_ignoring_late, args=(llm_a, "from-a"), daemon=True
+            ).start()
+            assert await asyncio.to_thread(held.started.wait, 10)
+            await llm_b.ainvoke([HumanMessage("from-b")])
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(p._request_order, "finish_run", served_just_before)
+        result = await p.arun(run, "Order")
+
+    assert result.cancelled
+    assert [(r.model, r.outcome) for r in result.model_calls] == [(1, "served"), (2, "served")]
+    result.assert_model_received("from-b", before_call="place", args={"approval_id": "b1"})

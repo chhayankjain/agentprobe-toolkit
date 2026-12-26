@@ -267,6 +267,9 @@ def _model_fault_exception(fault: ModelFault) -> BaseException:
 # ---------------------------------------------------------------------------
 
 
+_Computing = tuple[tuple[ToolCall, ...], int, threading.Event | None]
+
+
 class _RequestOrder:
     """One order shared by the scripted models of a probe: when each request started
     and, on the same counter, when each served response was returned. Private: the
@@ -279,7 +282,14 @@ class _RequestOrder:
         self._positions: dict[int, int] = {}
         # (model, index) -> (start tick, return tick or None), for this run's records.
         self._timeline: dict[tuple[int, int], tuple[int, int | None]] = {}
+        # The last tick of the previous run.
+        self._run_start = 0
         self.owner = object()
+
+    def run_start(self) -> int:
+        """Requests of the current run started after this tick."""
+        with self._lock:
+            return self._run_start
 
     def start(self) -> int:
         with self._lock:
@@ -323,6 +333,7 @@ class _RequestOrder:
         with self._lock:
             self._records.clear()
             timeline, self._timeline = self._timeline, {}
+            self._run_start = self._started
             return self._positions.copy(), timeline
 
 
@@ -400,6 +411,11 @@ class ScriptedModel:
         self._attempts = 0
         self._records: list[ModelCallRecord] = []
         self._in_flight = False
+        # The step whose arguments are being computed: its calls, when its request
+        # started, and the event that says its caller stopped waiting.
+        self._computing: _Computing | None = None
+        # The same for computations that ended too late to be served.
+        self._late_computing: list[_Computing] = []
         self._closed = False
         self._servers: list[ScriptedServer] = []
 
@@ -536,6 +552,7 @@ class ScriptedModel:
             # up the probe's deadline. Reserve the model instead, so an overlapping
             # request is still rejected, and compute outside the lock.
             self._in_flight = True
+            self._computing = (step.calls, started, abandoned)
             names = {
                 tc["id"]: tc["name"]
                 for r in self._records
@@ -558,7 +575,9 @@ class ScriptedModel:
             )
             with self._lock:
                 self._in_flight = False
+                self._computing = None
                 if self._gave_up(abandoned):
+                    self._late_computing.append((step.calls, started, abandoned))
                     late = self._record_late(messages, tools_offered, front_end, started)
                 else:
                     late = None
@@ -582,7 +601,9 @@ class ScriptedModel:
             raise
         with self._lock:
             self._in_flight = False
+            self._computing = None
             if self._gave_up(abandoned):
+                self._late_computing.append((step.calls, started, abandoned))
                 raise self._record_late(messages, tools_offered, front_end, started)
             return self._serve(
                 pos, step, resolved, exception, messages, tools_offered, front_end, started
@@ -764,6 +785,21 @@ class ScriptedModel:
     def _request_count(self) -> int:
         with self._lock:
             return len(self._records)
+
+    def _unfinished_computing_calls(self) -> list[tuple[str, str | None, int]]:
+        """Calls of computed steps that weren't served: (tool, call ID, start). One whose
+        caller stopped waiting counts only for the run it started in. With a caller that
+        still waits, its call would be this run's, whichever run started it."""
+        with self._lock:
+            since = self._order.run_start()
+            steps = [*self._late_computing, *([self._computing] if self._computing else [])]
+            self._late_computing.clear()
+            return [
+                (c.name, c.id, started)
+                for calls, started, abandoned in steps
+                if started > since or abandoned is None or not abandoned.is_set()
+                for c in calls
+            ]
 
     @property
     def calls(self) -> list[ModelCallRecord]:

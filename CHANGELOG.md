@@ -13,6 +13,7 @@
 - Sweep: a `tools_from` tool that the app also reaches another way (a copy of the registry, another module's import of it, a closure, an object's attribute) is never called. It's reported as not tested, with the place to name in `tools_from`. A function in a dict beside its name or schema (`{"name": "charge", "fn": charge}`) is stubbed there too, so its tool is still tested. Before, its real code ran in the tool's normal call, and then the sweep stopped (#304).
 - A streamed OpenAI-style chunk whose `content` is a list of blocks, with the model's thinking beside its text, counts as text. It was read as nothing, so the answer came out blank.
 - Sweep: on Python 3.12 and later, a call to a `tools_from` tool's real function is refused before its first line runs, whatever name the app calls it by, and the scenario is reported as not tested. Before, an app that called `charge(...)` and not `TOOLS["charge"](...)` ran the real code, and if it then answered by itself, the sweep didn't notice and ran it again. This also refuses calls the app makes on its own: name the place it calls the function from in `tools_from=` too (#334).
+- `assert_model_received(..., before_call=)` and `assert_tool_result_delivered` no longer pick a call when the run was interrupted while another scripted model was still computing the arguments of a matching one. The result is unassessed, since that call could have been the one meant (#292).
 
 ## [1.12.0] - 2026-12-31
 
