@@ -4,7 +4,7 @@ Ten minutes, no model and no API key. You'll take an ordinary agent, break one o
 
 ## 1. The agent
 
-[`agent.py`](agent.py) answers "did my order go through?" with two tools: `payment_status` and `send_receipt`. It stands in for your agent. The only thing AgentProbe needs is that the agent receives its tools as arguments, so a test can hand it probed copies.
+[`agent.py`](agent.py) answers "did my order go through?" with two tools: `payment_status` and `send_receipt`. It stands in for your agent. The only thing AgentProbe Toolkit needs is that the agent receives its tools as arguments, so a test can hand it probed copies.
 
 ```python
 def answer(question, tools=TOOLS, *, broken=False): ...
@@ -48,7 +48,7 @@ Run it:
 pytest examples/your_agent
 ```
 
-When the `with` block ends, AgentProbe also checks that the fault **actually fired**. If your agent never called `payment_status`, maybe because it answered from a cache, the test fails with "scenario not exercised" instead of passing quietly.
+When the `with` block ends, AgentProbe Toolkit also checks that the fault **actually fired**. If your agent never called `payment_status`, maybe because it answered from a cache, the test fails with "scenario not exercised" instead of passing quietly.
 
 ## 4. Watch it catch a real bug
 
@@ -112,7 +112,7 @@ These assertions check which calls were made, not whether they succeeded, and ea
 
 ## 6. Run it in CI
 
-Copy [`ci.yml`](ci.yml) to `.github/workflows/agent-fault-tests.yml` in your repository. It installs AgentProbe, runs your fault tests, and uploads a JUnit report.
+Copy [`ci.yml`](ci.yml) to `.github/workflows/agent-fault-tests.yml` in your repository. It installs AgentProbe Toolkit, runs your fault tests, and uploads a JUnit report.
 
 ## Using LangChain or LangGraph
 
@@ -128,4 +128,4 @@ One thing this surfaces straight away: LangGraph's prebuilt agent doesn't catch 
 
 ## How it works
 
-[`docs/instrumentation.md`](../../docs/instrumentation.md) explains what AgentProbe guarantees about your tools, its state, cleanup, and agents that are still running when a deadline passes.
+[`docs/instrumentation.md`](../../docs/instrumentation.md) explains what AgentProbe Toolkit guarantees about your tools, its state, cleanup, and agents that are still running when a deadline passes.

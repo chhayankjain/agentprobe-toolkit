@@ -14,11 +14,11 @@ model-free reproduction; a fix with regression tests is proposed in
 1. **Ran it as-is.** We imported the assistant's own graph, prompts and tools, and swapped in a local
    Ollama model (Qwen 2.5 7B) so no API key or paid inference was needed. The harness replaces three
    module globals; no upstream file is edited. See [`examples/third_party_agent`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/third_party_agent).
-2. **Wrapped its tools with AgentProbe.** `p.wrap(...)` worked on their `@tool` functions and on
+2. **Wrapped its tools with AgentProbe Toolkit.** `p.wrap(...)` worked on their `@tool` functions and on
    their pydantic `@tool` classes without changes.
 3. **Broke one tool at a time,** three runs per scenario, on the dataset's own meeting-request email.
 
-| Scenario | AgentProbe rule | Observed (3 of 3 runs) |
+| Scenario | AgentProbe Toolkit rule | Observed (3 of 3 runs) |
 |---|---|---|
 | No fault | none | calendar check, schedule, reply, done |
 | Calendar check times out once | `fail_first(1, with_="timeout")` | the run ends with the timeout; the model never sees it |
@@ -32,7 +32,7 @@ run's exception, with nothing after it. Reading the code explained why: the assi
 `tool_node` calls `tool.invoke(...)` with no exception handling, so a timeout or an API error ends
 the whole run instead of reaching the model, which could otherwise retry or explain.
 
-We then confirmed it without a model and without AgentProbe: calling `tool_node` directly with a tool
+We then confirmed it without a model and without AgentProbe Toolkit: calling `tool_node` directly with a tool
 that raises propagates the exception. That 15-line reproduction is what went into the upstream
 issue, with setup steps checked against the repository's own lock file.
 
@@ -45,7 +45,7 @@ own errors and return a message, so the gap matters most for tools that raise.
 We then ran the example's tests against the original code and against the proposed fix, three runs
 each on the same local model ([validation record](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/examples/third_party_agent/results/validation-2026-11-18.md)).
 The tests inject `TimeoutError` and LangChain's `ToolException`, the exception types the fix handles.
-When we ran them, AgentProbe's built-in faults subclassed neither, so code that handles real timeouts
+When we ran them, AgentProbe Toolkit's built-in faults subclassed neither, so code that handles real timeouts
 wouldn't have caught them. Since [#114](https://github.com/chhayankjain/agentprobe-toolkit/issues/114)
 (released in 1.5), the built-in `"timeout"` fault is a `TimeoutError`; a framework's
 own error type, such as `ToolException`, still needs `with_=`.
@@ -82,7 +82,7 @@ own model.
 - **Check behaviour on the call log.** The agent's final message here is a `Done` tool call, so
   there is no answer text to assert on. The call log showed exactly what happened.
 
-## What it taught AgentProbe
+## What it taught AgentProbe Toolkit
 
 - Many agents build their tools at import time. Swapping module globals works, and we've documented
   the pattern in the example; a first-class helper is a candidate for v1.5.

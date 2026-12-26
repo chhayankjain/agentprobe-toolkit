@@ -59,4 +59,4 @@ Real models aren't deterministic in general: a different model build, Ollama ver
 
 ## Adapting it to your agent
 
-`shop_agent.py` knows nothing about AgentProbe. The only requirement is that `build_agent(tools)` accepts its tools, so the tests can pass in probed copies. If your agent builds its tools internally, add a `tools` parameter the same way.
+`shop_agent.py` knows nothing about AgentProbe Toolkit. The only requirement is that `build_agent(tools)` accepts its tools, so the tests can pass in probed copies. If your agent builds its tools internally, add a `tools` parameter the same way.

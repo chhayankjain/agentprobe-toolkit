@@ -1,12 +1,12 @@
 ---
-description: Run LLM agent fault tests in GitHub Actions or any CI. AgentProbe tests are ordinary pytest tests and need no model or API key with scripted agents.
+description: Run LLM agent fault tests in GitHub Actions or any CI. AgentProbe Toolkit tests are ordinary pytest tests and need no model or API key with scripted agents.
 ---
 
 # Run fault tests in CI
 
 Fault tests are ordinary pytest tests, so any CI runs them. With plain-Python or scripted agents they need no model and no API key.
 
-Adding the failure sweep to a project you maintain? [Add AgentProbe to an existing project](adopt.md) covers what it installs, what it touches and a ready-to-copy job.
+Adding the failure sweep to a project you maintain? [Add AgentProbe Toolkit to an existing project](adopt.md) covers what it installs, what it touches and a ready-to-copy job.
 
 ## GitHub Actions
 
@@ -44,7 +44,7 @@ jobs:
 ```
 
 The job can only read the repository, its actions are pinned to commits, the checkout doesn't
-keep the job's Git credentials, and the AgentProbe version is exact. To pin every test
+keep the job's Git credentials, and the AgentProbe Toolkit version is exact. To pin every test
 dependency by hash as well, list them in a file such as `requirements-test.in` and lock it with
 `pip-compile --generate-hashes requirements-test.in` (from pip-tools) or `uv pip compile
 --generate-hashes`, then install with `pip install --require-hashes -r requirements-test.txt`.

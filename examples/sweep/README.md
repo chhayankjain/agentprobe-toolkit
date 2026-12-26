@@ -5,7 +5,7 @@
 `support_bot.py` is a small LangGraph bot built the usual way: a real `ChatOpenAI` model and
 real tools, created at import time. Its ordinary pytest tests (`test_support_bot.py`) pass on
 LangGraph's default setup: the bot answers from the real order lookup and handles small talk.
-One AgentProbe sweep of the same bot finds 9 failing scenarios across three problems:
+One AgentProbe Toolkit sweep of the same bot finds 9 failing scenarios across three problems:
 
 - a tool failure ends the request;
 - a model that keeps calling tools runs past 60 model calls;

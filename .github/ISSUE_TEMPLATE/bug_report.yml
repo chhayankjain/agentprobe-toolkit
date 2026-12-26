@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in AgentProbe
+description: Report a bug in AgentProbe Toolkit
 labels: [bug]
 body:
   - type: markdown
@@ -45,7 +45,7 @@ body:
       label: Environment
       description: Include Python version, OS, and relevant package versions.
       placeholder: |
-        - AgentProbe: 1.7.1 (python -c "import agentprobe; print(agentprobe.__version__)")
+        - AgentProbe Toolkit: 1.7.1 (python -c "import agentprobe; print(agentprobe.__version__)")
         - Python: 3.12.x
         - OS: macOS 15 / Ubuntu 24.04
         - pytest: 8.x

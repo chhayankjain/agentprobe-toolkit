@@ -16,7 +16,7 @@ from agentprobe.sweep import sweep  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 # Every page that shows this example's sweep output. The output is published as real, so a
 # change to the sweep's wording has to update these pages too.
-PAGES = ["README.md", "examples/sweep/README.md", "docs/index.md", "docs/guides/adopt.md"]
+PAGES = ["README.md", "examples/sweep/README.md", "docs/getting-started.md", "docs/guides/adopt.md"]
 
 
 @pytest.fixture(scope="module")
@@ -43,3 +43,17 @@ def test_the_published_output_matches_a_real_run(default_report, page):
     output = str(default_report)
     for block in blocks:
         assert block in output, f"{page} shows sweep output that a real run doesn't print"
+
+
+def test_homepage_comparison_matches_both_runs(default_report):
+    page = REPO / "docs/index.md"
+    if not page.exists():
+        pytest.skip("the docs aren't here")
+    text = page.read_text()
+    fixed = sweep(chat, "Where is order 42?")
+    for report in (default_report, fixed):
+        assert str(report).splitlines()[0] in text
+    for line in str(default_report).splitlines():
+        if line.startswith(("1. ", "2. ", "3. ")):
+            assert line in text
+    fixed.assert_ok()

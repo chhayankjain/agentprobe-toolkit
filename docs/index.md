@@ -1,95 +1,103 @@
 ---
-title: Find agent failures you didn't think to test
+title: Home
 hide:
   - navigation
-description: AgentProbe runs your AI agent against tool failures, rate limits, malformed arguments and runaway model loops, offline in pytest, and keeps each finding as a CI regression test.
+  - toc
+description: AgentProbe Toolkit runs offline tests for Python agents. Find tool errors that end a request, runaway model loops and empty replies, then keep the fixes in CI.
 ---
 
-# Find agent failures you didn't think to test
+<div class="ap-home" markdown="1">
+<section class="ap-hero" markdown="1">
+<div class="ap-intro" markdown="1">
 
-AgentProbe exercises your AI agent against tool failures, rate limits, malformed arguments and runaway model loops. Run it offline in pytest, see the failure paths, and keep each finding as a repeatable CI regression test.
-{ .lead }
+<p class="ap-kicker">Offline testing for Python agents</p>
 
-```bash
-pip install "agentprobe-toolkit[langchain]>=1.11.0" pytest
-```
+# Find agent failures <span>you didn’t think to test.</span>
 
-```py
-from agentprobe.sweep import sweep
+**A tool raises an error. Does your agent recover, or does the request end?**
 
-from my_app import chat  # your entry point: chat(question) or chat(question, session_id)
+AgentProbe Toolkit runs your agent through tool failures, runaway loops and empty replies in pytest. No API keys or scenarios to write.
 
+<div class="ap-actions" markdown="1">
+[Try the example](getting-started.md#try-the-support-bot){ .ap-primary }
+[Add to CI](guides/adopt.md#or-use-the-github-action){ .ap-secondary }
+[Open in Codespaces](https://codespaces.new/chhayankjain/agentprobe-toolkit){ .ap-secondary }
+</div>
 
-def test_the_agent_survives_failures():
-    sweep(chat, "Where is order 42?").assert_ok()
-```
-
-The LangGraph support bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep) passes its own tests. Running the sweep on the original configuration (`build_chat(hardened=False)`) finds 9 failing scenarios. The exported `chat` uses the hardened configuration and passes the sweep.
-
-```text
-AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order
-
-3 problems found:
-
-1. If a tool raises, the request ends (7 scenarios)
-   Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
-   e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
-   Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
-
-2. A model that keeps calling tools isn't stopped cleanly (1 scenario)
-   e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls (the sweep's limit; raise loop_cap= if the agent has a higher one)
-   Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
-
-3. The user gets an empty reply (1 scenario)
-   e.g. model returns an empty reply: the request ended without an error, but the user got no visible reply
-   Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
-```
-
-A scenario the sweep couldn't exercise is reported as *not tested*, never as passed. Once a finding is fixed, run just that scenario on every pull request. The sweep is experimental: see [Sweep an agent for failures](guides/sweep.md) for what it covers.
-
-## Test the failures you already suspect
-
-When you know the failure that matters, write it as a fault test. AgentProbe wraps the tools your agent already uses, breaks them on purpose and deterministically, and fails the test unless every fault you declared **actually fired**:
-
-```py
-from agentprobe.testing import probe
-
-from my_agent import TOOLS, answer
-
-
-def test_admits_failure_when_payment_service_is_down():
-    with probe() as p:
-        tools = p.wrap(TOOLS)  # probed copies; originals untouched
-        p.on("payment_status").always_fail(with_="timeout")
-        result = p.run(lambda q: answer(q, tools), "Did order 42 go through?")
-        result.assert_no_crash()
-        result.assert_answer_not_contains("is confirmed")  # no false success
-        result.assert_not_called("send_receipt")  # no receipt if unconfirmed
-```
-
-The fault-test API has no required dependencies. To test what the agent does with the model's responses (bad tool arguments, loops, empty replies), you can also [script the model](guides/scripted-model.md). No model or API key is needed for the examples.
-
-## Where to go next
-
-<div class="grid cards" markdown>
-
-- **[Sweep an agent](guides/sweep.md)**: one call that runs the standard failures, and how to keep findings fixed.
-- **[Getting started](getting-started.md)**: install, write a first fault test and read a failure report.
-- **[Guides](guides/retries.md)**: retries, timeouts and rate limits, wrong data, LangGraph tool errors, CI.
-- **[Reference](reference/scenarios.md)**: every scenario, assertion and result field.
-- **[Case study](case-studies/agents-from-scratch.md)**: fault tests on a third-party LangGraph agent found an unhandled tool exception.
+[Built on peer-reviewed research in *Machine Learning and Knowledge Extraction* (2026).](research.md){ .ap-research }
 
 </div>
 
-## What it works with
+<div class="ap-demo">
+<div class="ap-demo-title">LangGraph support bot <span>examples/sweep</span></div>
+<fieldset>
+<legend>Compare the original and fixed bot</legend>
+<input type="radio" name="bot" id="original" checked>
+<label for="original">Original</label>
+<input type="radio" name="bot" id="fixed">
+<label for="fixed">Fixed</label>
+<div class="ap-sample ap-original">
+<pre><code>chat = build_chat(hardened=<b>False</b>)
+print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
+<div class="ap-output">
+<p class="ap-status">AgentProbe sweep: 16 scenarios (7 passed, 9 failed). Tools: lookup_order, refund_order</p>
+<p>3 problems found:</p>
+<p>1. If a tool raises, the request ends (7 scenarios)</p>
+<p>2. A model that keeps calling tools isn't stopped cleanly (1 scenario)</p>
+<p>3. The user gets an empty reply (1 scenario)</p>
+</div>
+</div>
+<div class="ap-sample ap-fixed">
+<pre><code>chat = build_chat(hardened=<b>True</b>)
+print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
+<div class="ap-output">
+<p class="ap-status">AgentProbe sweep: 16 scenarios (16 passed). Tools: lookup_order, refund_order</p>
+<p>Tool errors go back to the model. A step limit stops the loop, and a fallback gives the user a reply when the model returns nothing.</p>
+</div>
+</div>
+</fieldset>
+<div class="ap-demo-link">
+<a href="getting-started/#try-the-support-bot">Run both versions and read the full report →</a>
+</div>
+</div>
+</section>
 
-- Plain Python functions, sync or `async`.
-- LangChain tools (`@tool`, `StructuredTool`, `BaseTool` subclasses), wrapped as copies with the same schema.
-- LangGraph agents: pass the wrapped tools to your graph.
-- Any agent callable or object with `invoke()`, sync or async.
+<section class="ap-cases" markdown="1">
 
-## Citing AgentProbe
+## What the sweep catches
 
-If you use AgentProbe in a paper, report or benchmark, please cite the [research paper](research.md#citation). To cite the software itself, use GitHub's "Cite this repository" button, which reads `CITATION.cff`. When you publish numbers, state the AgentProbe version (`agentprobe.__version__`) and the fault configuration you used, so others can compare them.
+<div class="ap-cards" markdown="1">
+<div markdown="1">
 
-AgentProbe is MIT-licensed. Source, issues and discussions are on [GitHub](https://github.com/chhayankjain/agentprobe-toolkit).
+### [The request ends](guides/langgraph-tool-errors.md)
+
+A lookup raises an exception. The request ends before the model can respond.
+
+</div>
+<div markdown="1">
+
+### [The model keeps calling tools](guides/sweep.md)
+
+The agent keeps going after 60 model calls. Check whether it stops and gives the user a reply.
+
+</div>
+<div markdown="1">
+
+### [A keepalive cuts off the stream](guides/streaming-keepalive.md)
+
+A tool takes 35 seconds. A keepalive cancels the read at 30. The user gets no reply.
+
+</div>
+</div>
+</section>
+
+<section class="ap-next" markdown="1">
+
+## Keep the fix in CI
+
+[Install AgentProbe Toolkit](getting-started.md#install), [write a sweep test](getting-started.md#sweep-your-own-agent), then [run it on pull requests](guides/adopt.md#or-use-the-github-action). The GitHub Action compares the results with the base branch and flags new failures.
+
+[Read the documentation](getting-started.md) · [View on GitHub](https://github.com/chhayankjain/agentprobe-toolkit)
+
+</section>
+</div>

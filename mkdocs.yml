@@ -1,4 +1,4 @@
-site_name: agentprobe-toolkit
+site_name: AgentProbe Toolkit
 site_description: Find agent failures you didn't think to test. Run your AI agent against tool failures, rate limits, malformed arguments and runaway model loops, offline in pytest.
 site_url: https://agentprobe-toolkit.pages.dev/
 repo_url: https://github.com/chhayankjain/agentprobe-toolkit
@@ -8,8 +8,8 @@ copyright: MIT License
 
 theme:
   name: material
-  logo: assets/logo.svg
-  favicon: assets/logo.svg
+  logo: assets/lens.png
+  favicon: assets/favicon.png
   font:
     text: Inter
     code: JetBrains Mono
@@ -41,6 +41,7 @@ theme:
 
 extra_css:
   - stylesheets/extra.css
+  - stylesheets/home.css
 
 markdown_extensions:
   - admonition
@@ -57,25 +58,27 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Getting started: getting-started.md
-  - Guides:
-      - Sweep an agent for failures (experimental): guides/sweep.md
-      - Why not just mock?: guides/why-not-mock.md
-      - Test that your agent retries: guides/retries.md
-      - Simulate timeouts and rate limits: guides/timeouts-and-rate-limits.md
-      - Test wrong or stale tool data: guides/wrong-data.md
-      - LangGraph tool errors: guides/langgraph-tool-errors.md
-      - Inject the exceptions your code handles: guides/real-exceptions.md
-      - Script the model: guides/scripted-model.md
-      - Use AgentProbe with an existing app: guides/existing-app.md
-      - Run fault tests in CI: guides/ci.md
-      - Add AgentProbe to an existing project: guides/adopt.md
-  - Reference:
-      - Scenarios: reference/scenarios.md
-      - Assertions and results: reference/assertions.md
-      - Compatibility: reference/compatibility.md
-      - How probing works: instrumentation.md
-      - API stability: stability.md
+  - Documentation:
+      - Getting started: getting-started.md
+      - Guides:
+          - Sweep an agent for failures (experimental): guides/sweep.md
+          - Streaming keepalives: guides/streaming-keepalive.md
+          - Why not just mock?: guides/why-not-mock.md
+          - Test that your agent retries: guides/retries.md
+          - Simulate timeouts and rate limits: guides/timeouts-and-rate-limits.md
+          - Test wrong or stale tool data: guides/wrong-data.md
+          - LangGraph tool errors: guides/langgraph-tool-errors.md
+          - Inject the exceptions your code handles: guides/real-exceptions.md
+          - Script the model: guides/scripted-model.md
+          - Use AgentProbe Toolkit with an existing app: guides/existing-app.md
+          - Run fault tests in CI: guides/ci.md
+          - Add AgentProbe Toolkit to an existing project: guides/adopt.md
+      - Reference:
+          - Scenarios: reference/scenarios.md
+          - Assertions and results: reference/assertions.md
+          - Compatibility: reference/compatibility.md
+          - How probing works: instrumentation.md
+          - API stability: stability.md
   - Case study: case-studies/agents-from-scratch.md
   - Research: research.md
 
