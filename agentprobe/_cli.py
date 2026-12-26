@@ -56,9 +56,12 @@ PROXY_VARS = frozenset(
 _CALL_METHODS = ("invoke", "run")
 
 
-def parser() -> argparse.ArgumentParser:
+def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.ArgumentParser:
+    """The sweep's arguments. ``for_init``: only the settings ``agentprobe init`` keeps
+    (no output options, and always offline)."""
     p = argparse.ArgumentParser(
         prog=PROG,
+        add_help=add_help,
         description=(
             "Sweep an agent for failures with no code: run it through the standard tool and "
             "model failures, offline, and print what broke. TARGET is the function that "
@@ -99,11 +102,13 @@ def parser() -> argparse.ArgumentParser:
         metavar="MODULE:FUNCTION",
         help="call this first, after the network guard, to install the app's test doubles",
     )
-    p.add_argument("--json", metavar="PATH", help="also save the report as JSON")
-    p.add_argument("--table", action="store_true", help="also print every scenario")
     p.add_argument(
         "--timeout", type=float, default=120.0, help="seconds per scenario (default 120)"
     )
+    if for_init:
+        return p
+    p.add_argument("--json", metavar="PATH", help="also save the report as JSON")
+    p.add_argument("--table", action="store_true", help="also print every scenario")
     p.add_argument(
         "--allow-network",
         action="store_true",
@@ -282,6 +287,13 @@ def _child(args: argparse.Namespace) -> int:
         print(report.table())
     for tip in _next_steps(report, args):
         print(f"\nNext: {tip}")
+    if not args.allow_network:
+        import shlex
+
+        from agentprobe._init import sweep_args
+
+        when = "Keep this sweep in CI" if report.ok and not report.gaps else "Once it passes"
+        print(f"\n{when}: {shlex.join(['agentprobe', 'init', *sweep_args(args)])}")
     if args.json:
         report.save(args.json)
     try:

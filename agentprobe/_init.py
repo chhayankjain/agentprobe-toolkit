@@ -1,0 +1,264 @@
+"""``agentprobe init TARGET QUESTION``: keep a sweep in CI.
+
+Writes two files from the same settings ``agentprobe sweep`` took:
+
+- a pytest file that runs exactly that command, so a local ``pytest`` and CI see the same
+  result as the command line;
+- a GitHub Actions workflow of its own, apart from the project's main CI: read-only
+  permissions, actions pinned by commit SHA, and AgentProbe installed as one hash-pinned
+  wheel with no dependencies.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import urllib.request
+from collections.abc import Sequence
+from pathlib import Path
+
+PROG = "agentprobe init"
+
+#: The actions the workflow uses, pinned by commit SHA (the same pins as AgentProbe's own CI).
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1"
+SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0"
+
+TEST_PATH = "tests/test_agentprobe_sweep.py"
+WORKFLOW_PATH = ".github/workflows/agentprobe.yml"
+
+
+def parser() -> argparse.ArgumentParser:
+    from agentprobe._cli import parser as sweep_parser
+
+    p = argparse.ArgumentParser(
+        prog=PROG,
+        parents=[sweep_parser(add_help=False, for_init=True)],
+        description=(
+            "Keep a sweep in CI: write a pytest file that runs `agentprobe sweep` with these "
+            "settings, and a separate read-only GitHub Actions workflow that runs it. Run "
+            "`agentprobe sweep` with the same arguments first, to see what it reports."
+        ),
+    )
+    p.add_argument(
+        "--install",
+        metavar="COMMAND",
+        help="the workflow's command to install the project (default: from requirements.txt "
+        "or pyproject.toml)",
+    )
+    p.add_argument("--python", default="3.12", help="the workflow's Python version")
+    p.add_argument(
+        "--branch",
+        help="the branch whose pushes run the workflow (default: the repository's default "
+        "branch, from git; main if git doesn't say)",
+    )
+    p.add_argument("--test-path", default=TEST_PATH, help=f"default: {TEST_PATH}")
+    p.add_argument("--workflow-path", default=WORKFLOW_PATH, help=f"default: {WORKFLOW_PATH}")
+    p.add_argument("--force", action="store_true", help="overwrite files that exist")
+    return p
+
+
+def sweep_args(args: argparse.Namespace) -> list[str]:
+    """The ``agentprobe sweep`` arguments these settings stand for."""
+    out = [args.target, args.question]
+    for flag, values in (
+        ("--tools-from", args.tools_from),
+        ("--include", args.include),
+        ("--output-tools", args.output_tools),
+    ):
+        for v in values:
+            out += [flag, v]
+    if args.setup:
+        out += ["--setup", args.setup]
+    if args.timeout != 120.0:
+        out += ["--timeout", f"{args.timeout:g}"]
+    return out
+
+
+def default_branch(root: Path) -> str:
+    """The repository's default branch: what origin/HEAD points at, else the branch checked
+    out, else ``main``."""
+    for cmd in (
+        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+    ):
+        try:
+            out = subprocess.run(
+                cmd, cwd=root, capture_output=True, text=True, timeout=10, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        name = out.stdout.strip().removeprefix("origin/")
+        if out.returncode == 0 and name:
+            return name
+    return "main"
+
+
+def _default_install(root: Path) -> str:
+    if (root / "requirements.txt").is_file():
+        return "pip install -r requirements.txt"
+    if (root / "pyproject.toml").is_file():
+        return "pip install ."
+    return "pip install -r requirements.txt  # edit: how this project installs"
+
+
+def wheel_hash(version: str) -> str | None:
+    """The sha256 of AgentProbe's wheel for *version*, from PyPI; None if unavailable."""
+    url = f"https://pypi.org/pypi/agentprobe-toolkit/{version}/json"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310 - fixed https URL
+            data = json.load(resp)
+    except (OSError, ValueError):
+        return None
+    for f in data.get("urls") or []:
+        if f.get("packagetype") == "bdist_wheel":
+            digest = (f.get("digests") or {}).get("sha256")
+            if isinstance(digest, str) and len(digest) == 64:
+                return digest
+    return None
+
+
+def test_file(args: argparse.Namespace) -> str:
+    argv = "".join(
+        f"\n            {json.dumps(a)}," for a in ["-m", "agentprobe", "sweep", *sweep_args(args)]
+    )
+    return f'''"""Written by `agentprobe init`: the app's failure sweep, kept as a test.
+
+It runs `agentprobe sweep` with the settings below, in its own process and offline (dummy
+provider keys, no network but loopback), so it reports here exactly what the command
+reports. To see the full report: {shlex.join(["agentprobe", "sweep", *sweep_args(args)])}
+"""
+
+import subprocess
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+import pytest
+
+try:
+    version("agentprobe-toolkit")
+except PackageNotFoundError:
+    # The project's own CI may not install AgentProbe; its workflow
+    # (.github/workflows/agentprobe.yml) runs this sweep with AgentProbe installed.
+    pytest.skip("agentprobe-toolkit isn't installed here", allow_module_level=True)
+
+
+def test_agentprobe_sweep():
+    out = subprocess.run(
+        [
+            sys.executable,{argv}
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+'''
+
+
+def workflow(
+    args: argparse.Namespace, version: str, digest: str | None, install: str, branch: str = "main"
+) -> str:
+    command = shlex.join(["python", "-m", "agentprobe", "sweep", *sweep_args(args)])
+    if digest:
+        pin = (
+            "          # AgentProbe's core has no dependencies: one wheel, pinned by its hash.\n"
+            f'          echo "agentprobe-toolkit=={version} --hash=sha256:{digest}" '
+            '> "$RUNNER_TEMP/agentprobe.txt"\n'
+            "          pip install --no-deps --only-binary=:all: --require-hashes "
+            '-r "$RUNNER_TEMP/agentprobe.txt"'
+        )
+    else:
+        pin = (
+            "          # No hash was found on PyPI for this version: pin a released version by\n"
+            "          # its hash (see the release's files on pypi.org) before relying on this.\n"
+            f"          pip install --no-deps agentprobe-toolkit=={version}"
+        )
+    return f"""name: Agent fault sweep
+
+# Written by `agentprobe init`. Offline: AgentProbe stands in for every model and tool, with
+# dummy provider keys and no network but loopback, so no key or service is used. Kept apart
+# from the project's main CI so the test tool never runs with that workflow's tokens.
+on:
+  push:
+    branches: [{json.dumps(branch)}]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only: this job can't push, comment or publish anything.
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Actions pinned by commit SHA, so a moved tag can't change what runs.
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - uses: {SETUP_PYTHON}
+        with:
+          python-version: "{args.python}"
+      - name: Install
+        run: |
+          {install}
+{pin}
+      - name: Sweep
+        run: |
+          {command} --json "$RUNNER_TEMP/agentprobe-sweep.json"
+      - name: Report on the job page
+        if: always()
+        run: python -m agentprobe summary "$RUNNER_TEMP/agentprobe-sweep.json" || true
+"""
+
+
+def _unsafe(values: Sequence[str]) -> str | None:
+    """Why these values can't go into the workflow's ``run:`` block, or None. A line break
+    ends the YAML block early, and ``${{`` starts a GitHub Actions expression, which the
+    runner evaluates before the shell runs (``${{ secrets.X }}`` would put a secret into
+    the command line of a workflow meant to use none)."""
+    for v in values:
+        if "${{" in v:
+            return f"{v!r} contains '${{{{', which GitHub Actions would evaluate as an expression"
+        if any(c in v for c in "\r\n") or any(ord(c) < 32 and c != "\t" for c in v):
+            return (
+                f"{v!r} contains a line break or control character, which the workflow can't hold"
+            )
+    return None
+
+
+def main(argv: Sequence[str]) -> int:
+    from agentprobe import __version__
+
+    args = parser().parse_args(list(argv))
+    problem = _unsafe([*sweep_args(args), *(v for v in (args.install, args.branch) if v)])
+    if problem:
+        print(f"{PROG}: error: {problem}; change it and run init again", file=sys.stderr)
+        return 2
+    root = Path.cwd()
+    test_path, workflow_path = root / args.test_path, root / args.workflow_path
+    existing = [p for p in (test_path, workflow_path) if p.exists()]
+    if existing and not args.force:
+        names = ", ".join(str(p.relative_to(root)) for p in existing)
+        print(f"{PROG}: error: {names} already exists; pass --force to overwrite", file=sys.stderr)
+        return 2
+    digest = wheel_hash(__version__)
+    install = args.install or _default_install(root)
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    workflow_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(test_file(args), encoding="utf-8")
+    branch = args.branch or default_branch(root)
+    workflow_path.write_text(workflow(args, __version__, digest, install, branch), encoding="utf-8")
+    print(f"Wrote {test_path.relative_to(root)} and {workflow_path.relative_to(root)}.")
+    if not digest:
+        print(
+            f"Warning: no wheel hash for agentprobe-toolkit {__version__} on PyPI; the workflow "
+            "installs it without one. Pin a released version by its hash before relying on it.",
+            file=sys.stderr,
+        )
+    print(f"Check the install step ({install!r}), then commit both files.")
+    return 0
