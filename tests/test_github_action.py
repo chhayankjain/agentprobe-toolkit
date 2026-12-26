@@ -191,6 +191,12 @@ def repo(tmp_path: Path) -> Path:
     return repo
 
 
+def test_the_action_can_be_listed_on_the_marketplace():
+    # The Marketplace rejects a release whose action.yml description is 125 characters or more.
+    assert len(ACTION["description"]) < 125
+    assert ACTION["branding"]["icon"] and ACTION["branding"]["color"]
+
+
 def test_a_push_fails_on_any_failure_and_shows_it(repo: Path, tmp_path: Path):
     _commit(repo, RAISES, "an agent that doesn't catch tool errors")
     ctx = run_action(repo, tmp_path, event="push")

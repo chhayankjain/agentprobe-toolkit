@@ -8,6 +8,11 @@
 
 ### Changed
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).
+- The GitHub Action's description is shorter, so the Action can be listed on the GitHub Marketplace.
+
+### Fixed
+- `p.run` and `p.arun` read the answer from more agent outputs. A LangGraph node update with one message (`{"messages": message}`) no longer crashes the run, `{"messages": "text"}` gives the text, not its last character, and an OpenAI-style `{"role", "content"}` dict gives its content, not the dict's repr. An empty `messages` value (`""`, `[]`) is an empty answer, so the sweep's empty-reply check catches it, where the dict's repr used to read as an answer. Only the selected message is read, never the rest of the state around it. The report shows the same answer the assertions check, binary content in it is shown by type and size as elsewhere (also in the sweep's warning that the app replaced the reply), and an answer read from a message's `content` is masked when `redact_keys` includes `content`.
+- Tests that failed by chance on a slow or unlucky CI run: two slow-tool tests (their keepalive now applies only while the tool runs) and a redaction test whose PIN could turn up inside a timing value.
 
 ## [1.11.0] - 2026-12-24
 

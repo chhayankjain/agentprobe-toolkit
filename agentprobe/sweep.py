@@ -2688,6 +2688,9 @@ def sweep(
         return report
     expected = discovery.policy.text_reply or REPLY
     answer = getattr(discovery.first, "answer", None)
+    # Shown as reports show it: binary content by type and size.
+    shown_answer = getattr(discovery.first, "_shown_answer", None)
+    shown = shown_answer() if callable(shown_answer) else answer
     swapped = (
         isinstance(answer, str)
         and expected not in answer
@@ -2701,7 +2704,7 @@ def sweep(
             status="warn" if swapped else "pass",
             detail=(
                 "the agent replied, but not with the model's answer: the app replaced it "
-                f"(with a canned or error message?): {_REDACTOR.text(str(answer))[:120]!r}"
+                f"(with a canned or error message?): {_REDACTOR.text(str(shown))[:120]!r}"
                 if swapped
                 else "replied"
             ),

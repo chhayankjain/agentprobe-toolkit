@@ -181,7 +181,9 @@ gh attestation verify /tmp/verify/agentprobe_toolkit-X.Y.Z-py3-none-any.whl \
     --repo chhayankjain/agentprobe-toolkit
 ```
 
-Then edit the generated GitHub release notes: start them with a one-line summary and, if the release has one, the CHANGELOG's upgrade note, so people upgrading see what can change for them before the list of PRs.
+Then edit the generated GitHub release: tick **Publish this Action to the GitHub Marketplace**
+(primary category Testing, second Continuous integration) so the Marketplace lists this version, and
+start the notes with a one-line summary and, if the release has one, the CHANGELOG's upgrade note, so people upgrading see what can change for them before the list of PRs.
 
 Don't re-run the release workflow for a tag after editing its notes: with
 `generate_release_notes: true`, a re-run replaces the existing notes, manual edits included. If a
