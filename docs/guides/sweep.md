@@ -591,3 +591,8 @@ hard isolation, run the sweep in its own process.
 - Model-provider errors (a 429 from the model) aren't swept: interception skips the provider
   SDK's own retries, so the results would be misleading.
 - Streaming is served as one chunk per response.
+- Only native tool calls are scripted (the `tool_calls` field of a chat completion, or a LangChain
+  `AIMessage.tool_calls`). Agents that prompt the model to write tool calls as text—for example,
+  in a ReAct format (`Thought:` / `Action:` / `Action Input:`)—can't have those tools faulted by a
+  sweep, because the app parses each call out of the reply text. Where the framework offers both
+  modes, switch the agent to its native function-calling mode for the sweep.
