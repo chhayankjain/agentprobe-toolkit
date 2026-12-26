@@ -268,19 +268,32 @@ def _model_fault_exception(fault: ModelFault) -> BaseException:
 
 
 class _RequestOrder:
-    """One start order shared by the scripted models of a probe."""
+    """One order shared by the scripted models of a probe: when each request started
+    and, on the same counter, when each served response was returned. Private: the
+    reports' ``run_index`` is the start order alone."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._started = 0
         self._records: list[tuple[int, ModelCallRecord]] = []
         self._positions: dict[int, int] = {}
+        # (model, index) -> (start tick, return tick or None), for this run's records.
+        self._timeline: dict[tuple[int, int], tuple[int, int | None]] = {}
         self.owner = object()
 
     def start(self) -> int:
         with self._lock:
             self._started += 1
             return self._started
+
+    def returned(self, record: ModelCallRecord) -> None:
+        """The served response for *record* was built and handed back to the caller (a
+        tick after every request that started before it)."""
+        with self._lock:
+            self._started += 1
+            started = self._timeline.get((record.model, record.index))
+            if started is not None:
+                self._timeline[(record.model, record.index)] = (started[0], self._started)
 
     def record(self, started: int, record: ModelCallRecord) -> None:
         with self._lock:
@@ -293,11 +306,14 @@ class _RequestOrder:
                 pos -= 1
             record.run_index = pos + 1
             self._records.insert(pos, (started, record))
+            self._timeline[(record.model, record.index)] = (started, None)
 
-    def finish_run(self) -> dict[int, int]:
+    def finish_run(self) -> tuple[dict[int, int], dict[tuple[int, int], tuple[int, int | None]]]:
+        """Each model's request count, and this run's timeline; starts the next run."""
         with self._lock:
             self._records.clear()
-            return self._positions.copy()
+            timeline, self._timeline = self._timeline, {}
+            return self._positions.copy(), timeline
 
 
 class ScriptedModel:
@@ -695,6 +711,11 @@ class ScriptedModel:
     def _end(self) -> None:
         with self._lock:
             self._in_flight = False
+
+    def _handed_back(self, record: ModelCallRecord) -> None:
+        """The front end finished building *record*'s response and is handing it to the
+        caller: from now on the app can see its tool call IDs."""
+        self._order.returned(record)
 
     def _reject_unsupported(
         self,

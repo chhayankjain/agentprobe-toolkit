@@ -9,6 +9,9 @@
 ### Changed
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).
 
+### Fixed
+- `assert_tool_result_delivered` no longer reports a result as ambiguous because another model reused the call ID in a call that came back only after the follow-up request: what counts is when the app could first see a call (its response built and handed back), not when its request started.
+
 ## [1.11.0] - 2026-12-24
 
 > **Upgrading:** in GitHub Actions, the pytest plugin now adds a section to the job summary listing the tests that used the `probe` fixture. Turn it off with `pytest --agentprobe-summary=off`.
