@@ -369,3 +369,43 @@ def test_batch_matching_sees_through_redaction_without_revealing_it(repeat, stat
     shown = str(report) + report.table() + result.detail
     assert "test@example.com" not in shown  # the email the sweep sent stays redacted
     assert REAL_RUNS == []
+
+
+def narration_fallback_sdk_agent(question: str) -> str:
+    """Keeps the last text the model wrote, so a narrated call's line becomes the answer
+    when the model's final turn is empty."""
+    messages: list = [{"role": "user", "content": question}]
+    last_text = ""
+    for _ in range(8):
+        reply = (
+            client.chat.completions.create(model="gpt-4o-mini", messages=messages, tools=SCHEMAS)
+            .choices[0]
+            .message
+        )
+        messages.append(reply)
+        last_text = reply.content or last_text
+        if not reply.tool_calls:
+            return last_text
+        for call in reply.tool_calls:
+            out = TOOLS[call.function.name](**json.loads(call.function.arguments))
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
+    return last_text
+
+
+@pytest.mark.parametrize(
+    ("agent", "status"), [(narration_fallback_sdk_agent, "fail"), (hardened_sdk_agent, "pass")]
+)
+def test_the_narration_reaches_an_sdk_app_as_message_content(agent, status):
+    REAL_RUNS.clear()
+    args = ("s1",) if agent is hardened_sdk_agent else ()
+    report = sweep(
+        lambda q: agent(q, *args),
+        "Weather in Austin?",
+        tools_from=TOOLS_FROM,
+        include=["narration"],
+    )
+    row = next(r for r in report.results if r.kind == "narration")
+    assert row.status == status, report.table()
+    if status == "fail":
+        assert row.causes == ["narration_as_answer"]
+    assert REAL_RUNS == []

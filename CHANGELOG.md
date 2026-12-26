@@ -5,6 +5,9 @@
 ### Added
 - `assert_model_received(..., before_call="place")` checks the input that prompted a tool call. Both this assertion and `assert_tool_result_delivered` accept `occurrence=` to select a repeated call (#210).
 - `assert_model_received(..., request=2)` checks just the second request in the run. Use `model=` to count within one scripted model. Report schema 1.6 adds `model_calls[].run_index` for request start order across models (#210).
+- `script.tool_call(..., text=)` and `script.tool_calls(..., text=)` send text in the same response as the tool calls, as a model narrates a call ("Let me check that order…"). The app gets it as the message's content (#286).
+- A sweep scenario, `narration`: the model writes a line next to a tool call, the tool returns, and the model's next turn is empty. It fails when the user gets that line as the answer (new cause `narration_as_answer`), gets no reply, or the request ends with an exception; an app that asks the model again or sends its own message passes. It runs once, on the first working tool by name. A full sweep now runs this scenario too, so an app that shows the narration as its answer newly fails (#286).
+- `compare` (and the GitHub Action) lists a failure of a scenario kind that the base report's AgentProbe release never ran, such as `narration` against a report 1.11 saved, under "Failing a scenario new in this AgentProbe version", and doesn't count it as newly failing: upgrading AgentProbe doesn't fail a comparison with reports an older release saved. A kind the base did run, or any report without a readable version, counts as before.
 
 ### Changed
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).

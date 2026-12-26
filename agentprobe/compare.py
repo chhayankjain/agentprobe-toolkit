@@ -21,6 +21,7 @@ tool doesn't turn an unchanged result into a new failure.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -60,6 +61,9 @@ class Comparison:
 
     #: Failing now, and not failing in the base (passed, warned, untested or new).
     newly_failing: list[Change] = field(default_factory=list)
+    #: Failing in a kind of scenario the base report's (older) AgentProbe version didn't
+    #: run at all: shown, but not counted as newly failing, since the change didn't cause it.
+    new_in_version: list[Change] = field(default_factory=list)
     #: Tested in the base, not tested now: a coverage gap the change introduced.
     newly_untested: list[Change] = field(default_factory=list)
     #: Failing in the base, passing or warning now.
@@ -90,6 +94,7 @@ class Comparison:
             (
                 self.tools_gone,
                 self.newly_failing,
+                self.new_in_version,
                 self.newly_untested,
                 self.fixed,
                 self.other,
@@ -102,6 +107,7 @@ class Comparison:
     def _sections(self) -> list[tuple[str, list[Change]]]:
         return [
             ("Newly failing", self.newly_failing),
+            ("Failing a scenario new in this AgentProbe version", self.new_in_version),
             ("No longer tested", self.newly_untested),
             ("Fixed", self.fixed),
             ("Other changes", self.other),
@@ -178,9 +184,15 @@ def compare(base: SweepReport, head: SweepReport) -> Comparison:
     new = _grouped(head)
     shared = _shared_names(list(old) + list(new))
     out = Comparison()
+    base_kinds = {r.kind for r in base.results}
     for key, heads in new.items():
         bases = old.get(key, [])
         label = _label(key, shared)
+        if not bases and key[1] not in base_kinds and _added_since(key[1], base):
+            out.new_in_version += [Change(label, None, h) for h in heads if h.status == "fail"]
+            heads = [h for h in heads if h.status != "fail"]
+            if not heads:
+                continue
         if len(heads) == 1 and len(bases) <= 1:
             _sort(out, Change(label, bases[0] if bases else None, heads[0]))
         else:
@@ -193,11 +205,27 @@ def compare(base: SweepReport, head: SweepReport) -> Comparison:
     return out
 
 
+def _version(text: str) -> tuple[int, int, int] | None:
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", text)
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def _added_since(kind: str, base: SweepReport) -> bool:
+    """*kind* is a scenario AgentProbe added after the version that saved *base*, so that
+    version couldn't have run it. Only a saved report with a readable version qualifies;
+    a kind with no recorded release always counts, as does every failure otherwise."""
+    from agentprobe.sweep import _KIND_ADDED_IN
+
+    added = _version(_KIND_ADDED_IN.get(kind, ""))
+    saved = _version(getattr(base, "_agentprobe_version", ""))
+    return added is not None and saved is not None and saved < added
+
+
 _Key = tuple[str, str, "str | None", "str | None"]
 
 # Scenarios the sweep runs once, on a tool it picks: adding, removing or reordering the
 # app's tools can change the pick, so they're matched by kind, not by the tool they used.
-_ONE_PER_SWEEP = frozenset({"batch", "stuck", "invalid_args"})
+_ONE_PER_SWEEP = frozenset({"batch", "stuck", "invalid_args", "narration"})
 _INVALID_ARGS = "model sends invalid arguments"
 
 

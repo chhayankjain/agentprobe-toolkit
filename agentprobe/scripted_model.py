@@ -619,7 +619,7 @@ class ScriptedModel:
             for k, c in enumerate(resolved, start=1)
         )
         served = Served(
-            content=step.text if step.kind == "reply" else "",
+            content=step.text if step.kind in ("reply", "tool_calls") else "",
             tool_calls=calls,
             exception=exception,
         )

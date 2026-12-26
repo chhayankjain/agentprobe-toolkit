@@ -54,6 +54,7 @@ Then it runs each scenario in a fresh probe:
 | the model asks for two calls at once and one fails | a call that already succeeded runs again, or the request ends with the exception |
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
 | the model returns an empty reply | the request ends with an exception |
+| the model writes a line next to a tool call ("Let me check…"), then its turn after the result is empty (*since 1.12*) | the user gets that line as the answer, or no reply, or the request ends with an exception |
 | with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
 
 The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
@@ -161,7 +162,9 @@ two scenarios can share a name.
 scenario: what newly fails, what is no longer tested, what was fixed, what's new or gone, and
 which scenarios now take more model calls. It exits 1 when a scenario newly fails, or when the
 newer report finds no tools where the older one found some (every tool's scenarios gone, so
-nothing could fail). Failures the base branch already has don't block a pull request. `--markdown` prints a table, and
+nothing could fail). Failures the base branch already has don't block a pull request, and neither
+does a failure of a scenario that the release which saved the base report didn't have yet (it's
+listed under "Failing a scenario new in this AgentProbe version"). `--markdown` prints a table, and
 `--summary` also adds it to the GitHub Actions job page. *Experimental since 1.11.*
 
 ```text
@@ -173,7 +176,7 @@ More model calls (1):
 ```
 
 In Python, `agentprobe.compare.compare(base_report, head_report)` returns the same comparison:
-`.newly_failing`, `.newly_untested`, `.fixed`, `.new`, `.gone`, `.more_model_calls`, `.regressed`
+`.newly_failing`, `.new_in_version`, `.newly_untested`, `.fixed`, `.new`, `.gone`, `.more_model_calls`, `.regressed`
 and `.to_markdown()`.
 
 In a pull request job, have the sweep test save its report to a path from the environment, run it
@@ -210,7 +213,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
