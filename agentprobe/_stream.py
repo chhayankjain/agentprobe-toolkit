@@ -7,8 +7,8 @@ events can't pass for a non-empty reply.
 
 from __future__ import annotations
 
+import codecs
 import json
-import re
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,7 +24,7 @@ _TEXT_MODES = ("values", "updates", "messages")
 _OTHER_MODES = ("custom", "debug", "tasks", "checkpoints", "events")
 
 #: A server-sent-events line (``data: …``, ``event: …``, a ``:`` comment).
-_SSE_LINE = re.compile(r"^(?:(?:data|event|id|retry):|:)")
+_SSE_FIELDS = ("data:", "event:", "id:", "retry:", ":")
 
 _BINARY = (bytes, bytearray, memoryview)
 
@@ -47,17 +47,65 @@ class StreamedOutput:
     #: Some text came from a message's ``content`` field, so ``redact_keys`` naming
     #: ``content`` applies to the answer, as for a non-streamed message.
     _from_content: bool = field(default=False, repr=False)
+    # Only an unfinished field name can keep the stream undecided. Preserve each
+    # piece's origin so plain bytes never turn into part of a text answer.
+    _lead: list[tuple[str, bool]] = field(default_factory=list, repr=False)
+    _decided: bool = field(default=False, repr=False)
+    _utf8_tail: bytes = field(default=b"", repr=False)
+    _sse: list[str] | None = field(default=None, repr=False)
+    _line: list[str] = field(default_factory=list, repr=False)
+    _after_cr: bool = field(default=False, repr=False)
 
     def _add(self, item: Any) -> None:
         self.items.append(item)
+        if item is None:
+            return
+        if not isinstance(item, _BINARY):
+            self._end_bytes()
+            if not isinstance(item, str):
+                self._settle()
         if not _read(item, self):
             self._unparsed(item)
 
+    def _end_bytes(self) -> None:
+        if self._utf8_tail:
+            self._utf8_tail = b""
+            self._unparsed_name("bytes")
+
+    def _settle(self) -> None:
+        if not self._lead:
+            return
+        self._decided = True
+        for text, binary in self._lead:
+            if binary:
+                self._unparsed_name("bytes")
+            else:
+                self._chunks.append(text)
+        self._lead.clear()
+
     def _unparsed(self, item: Any) -> None:
+        self._unparsed_name(_type_name(item))
+
+    def _unparsed_name(self, name: str) -> None:
         if len(self.unparsed) < 20:
-            self.unparsed.append(_type_name(item))
+            self.unparsed.append(name)
+
+    @property
+    def _answered(self) -> bool:
+        """The stream stated its final answer (a state snapshot, an ``output``, a final
+        message), even an empty one: what the user got is known."""
+        return self._snapshot is not None
 
     def _finish(self) -> StreamedOutput:
+        self._end_bytes()
+        self._settle()
+        if self._sse is not None:
+            if self._line:
+                self._unparsed_name("an incomplete server-sent event")
+            elif self._sse:
+                # Some servers omit the last blank line.
+                _read_event("\n".join(self._sse), self)
+            self._sse = None
         chunks = "".join(self._chunks)
         self.text = chunks if chunks else (self._snapshot or "")
         return self
@@ -130,9 +178,19 @@ def _message_text(message: Any, out: StreamedOutput) -> str | None:
     return None
 
 
+def _unwrap(value: Any) -> Any:
+    """LangGraph's ``Overwrite(value)`` (a node replacing a channel's value instead of
+    adding to it): the value it writes."""
+    cls = type(value)
+    if cls.__name__ == "Overwrite" and cls.__module__.startswith("langgraph"):
+        return getattr(value, "value", value)
+    return value
+
+
 def _last_answer(messages: Any, out: StreamedOutput) -> str | None:
     """The answer in a state snapshot's ``messages``: the last message, as ``p.run`` reads
     a non-streamed result."""
+    messages = _unwrap(messages)
     if isinstance(messages, (list, tuple)):
         if not messages:
             return ""
@@ -159,12 +217,17 @@ def _read(item: Any, out: StreamedOutput) -> bool:
     if isinstance(item, str):
         return _read_text(item, out)
     if isinstance(item, _BINARY):
-        # Bytes are read only as server-sent events in UTF-8, never decoded otherwise.
+        # Decode complete code points only. Keep up to three bytes for the next chunk.
+        data = out._utf8_tail + bytes(item)
+        out._utf8_tail = b""
+        if not data:
+            return out._sse is not None
         try:
-            text = bytes(item).decode("utf-8")
+            text, used = codecs.utf_8_decode(data, "strict", False)
         except UnicodeDecodeError:
             return False
-        return _is_sse(text) and _read_sse(text, out)
+        out._utf8_tail = data[used:]
+        return not text or _read_text(text, out, binary=True)
     if isinstance(item, tuple):
         return _read_tuple(item, out)
     if hasattr(item, "choices"):
@@ -201,38 +264,69 @@ def _read_tuple(item: tuple[Any, ...], out: StreamedOutput) -> bool:
     return False
 
 
-def _is_sse(text: str) -> bool:
-    lines = [line for line in text.splitlines() if line.strip()]
-    return bool(lines) and all(_SSE_LINE.match(line) for line in lines)
-
-
-def _read_text(text: str, out: StreamedOutput) -> bool:
-    if _is_sse(text):
-        return _read_sse(text, out)
-    out._chunks.append(text)
-    return True
-
-
-def _read_sse(text: str, out: StreamedOutput) -> bool:
-    """Server-sent events: each ``data:`` payload. ``[DONE]`` ends the stream; JSON is read
-    by the same rules as any item (an OpenAI chunk, an assistant message); plain text is
-    text. JSON of an unknown shape isn't read."""
-    for line in text.splitlines():
-        if not line.startswith("data:"):
-            continue  # event names, IDs, comments
-        data = line[5:].removeprefix(" ")
-        if data.strip() == "[DONE]":
-            continue
-        try:
-            value = json.loads(data)
-        except ValueError:
-            out._chunks.append(data)
-            continue
-        if isinstance(value, str):
-            out._chunks.append(value)
-        elif not (isinstance(value, dict) and _read_dict(value, out)):
+def _read_text(text: str, out: StreamedOutput, *, binary: bool = False) -> bool:
+    if not text:
+        return True
+    if not out._decided:
+        out._lead.append((text, binary))
+        prefix = "".join(part for part, _ in out._lead)
+        if prefix.startswith(_SSE_FIELDS):
+            out._decided = True
+            out._sse = []
+            out._lead.clear()
+            text = prefix
+        elif any(field.startswith(prefix) for field in _SSE_FIELDS):
+            return True
+        else:
+            out._settle()
+            return True
+    if out._sse is None:
+        if binary:
             return False
+        out._chunks.append(text)
+        return True
+
+    # Process each line once, even when a long event arrives one character at a
+    # time. A CR ends a line; ignore the paired LF even in the next chunk.
+    if out._after_cr:
+        text = text.removeprefix("\n")
+    out._after_cr = text.endswith("\r")
+    *lines, tail = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for part in lines:
+        out._line.append(part)
+        line = "".join(out._line)
+        out._line.clear()
+        if line:
+            out._sse.append(line)
+        elif out._sse:
+            _read_event("\n".join(out._sse), out)
+            out._sse.clear()
+    if tail:
+        out._line.append(tail)
     return True
+
+
+def _read_event(event: str, out: StreamedOutput) -> None:
+    """One server-sent event: its ``data:`` lines joined. ``[DONE]`` ends the stream; JSON
+    is read by the same rules as any item (an OpenAI chunk, an assistant message); plain
+    text is text. An event whose JSON has a shape AgentProbe doesn't know is listed as
+    unparsed, and the events after it are still read."""
+    lines = [line for line in event.split("\n") if line.startswith("data:")]
+    if not lines:
+        return  # event names, IDs, comments, a keepalive
+    data = "\n".join(line[5:].removeprefix(" ") for line in lines)
+    if data.strip() == "[DONE]":
+        return
+    try:
+        value = json.loads(data)
+    except ValueError:
+        out._chunks.append(data)
+        return
+    if isinstance(value, str):
+        out._chunks.append(value)
+    elif not (isinstance(value, dict) and _read_dict(value, out)):
+        shape = _type_name(value)
+        out._unparsed_name(f"a server-sent event of {shape}")
 
 
 def _read_choices(choices: Any, out: StreamedOutput) -> bool:
@@ -282,7 +376,7 @@ def _read_dict(item: dict[str, Any], out: StreamedOutput) -> bool:
         if not updates and None not in values:
             return False
         for update in updates:
-            messages = update["messages"]
+            messages = _unwrap(update["messages"])
             messages = list(messages) if isinstance(messages, (list, tuple)) else [messages]
             for m in messages:
                 if _is_assistant(m):
@@ -292,7 +386,7 @@ def _read_dict(item: dict[str, Any], out: StreamedOutput) -> bool:
                     else:
                         out._snapshot = text
                 elif not (
-                    isinstance(getattr(m, "type", None), str)
+                    (isinstance(getattr(m, "type", None), str) and hasattr(m, "content"))
                     or (isinstance(m, dict) and isinstance(m.get("role"), str))
                 ):
                     out._unparsed(m)  # a message of no kind it knows: listed, not dropped

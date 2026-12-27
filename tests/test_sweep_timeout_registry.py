@@ -287,3 +287,32 @@ def test_an_app_replacement_survives_a_later_overlapping_sweep():
     assert first.late == ["InterceptClosedError"]
     _intercept._prune()
     assert MOD.TOOLS is mine  # not the registry the first sweep saw
+
+
+def test_async_generator_ignoring_cancellation_cannot_block_loop_shutdown():
+    release, done, late = threading.Event(), threading.Event(), []
+
+    async def agent(question: str):
+        try:
+            while not release.is_set():
+                try:
+                    await asyncio.sleep(0.01)
+                except asyncio.CancelledError:
+                    continue
+            _late_lookup(release, late, done)
+        finally:
+            done.set()
+        yield "late"
+
+    # Release even on a regression so a broken shutdown cannot hang the suite.
+    watchdog = threading.Timer(4, release.set)
+    watchdog.start()
+    try:
+        report = sweep(agent, "q", tools_from=[SPEC], session="", timeout=0.1)
+        assert not release.is_set(), "sweep waited for async loop shutdown"
+        assert [r.kind for r in report.failures] == ["hang"]
+    finally:
+        watchdog.cancel()
+        release.set()
+    assert done.wait(5)
+    assert late == ["InterceptClosedError"] and not MOD.REAL

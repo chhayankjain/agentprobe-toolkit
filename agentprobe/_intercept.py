@@ -567,6 +567,19 @@ def _streams(model: Any, run_manager: Any, *, async_api: bool, kwargs: dict[str,
         return False
 
 
+def _same_id(result: Any, chunk: Any, run_manager: Any) -> None:
+    """Give the streamed chunk and the final message one ID, LangChain's for this run, as a
+    real provider's stream has: a consumer that drops a message it already streamed (such
+    as LangGraph's "messages" stream mode) then shows the reply once, not twice."""
+    message = result.generations[0].message
+    run_id = getattr(run_manager, "run_id", None)
+    # LangChain's own form for a run's message ID (``LC_ID_PREFIX``, "lc_run-").
+    message_id = message.id or (f"lc_run--{run_id}" if run_id is not None else None)
+    if message_id is not None:
+        message.id = message_id
+        chunk.message.id = message_id
+
+
 def _token(message: Any) -> tuple[str, Any]:
     """The scripted response as one streamed token: its text and chunk."""
     from langchain_core.outputs import ChatGenerationChunk
@@ -1230,6 +1243,7 @@ def _install() -> None:
                 result = _chat_result(message)
                 if _streams(self, run_manager, async_api=False, kwargs=kwargs):
                     text, chunk = _token(message)
+                    _same_id(result, chunk, run_manager)
                     # The callback can act on the tool call before the hook returns.
                     returned()
                     run_manager.on_llm_new_token(text, chunk=chunk)
@@ -1247,6 +1261,7 @@ def _install() -> None:
                 result = _chat_result(message)
                 if _streams(self, run_manager, async_api=True, kwargs=kwargs):
                     text, chunk = _token(message)
+                    _same_id(result, chunk, run_manager)
                     # The callback can act on the tool call before the hook returns.
                     returned()
                     await run_manager.on_llm_new_token(text, chunk=chunk)

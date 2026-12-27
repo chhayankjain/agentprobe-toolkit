@@ -68,7 +68,9 @@ def test_sse_text_bytes_and_unknown_json() -> None:
 
     with probe() as p:
         r = p.run(unknown, Q)
-    assert r.answer == "" and r.raw_output.unparsed == ["str"]
+    assert r.answer == "" and r.raw_output.unparsed == [
+        "a server-sent event of dict with keys 'type', 'pct'"
+    ]
 
 
 # ---- a graph step that returns nothing -------------------------------------------------
@@ -291,3 +293,40 @@ def test_an_unreadable_follow_up_is_not_tested_not_failed() -> None:
     assert base.status == "untested", report.table()
     assert "follow-up's reply is unknown" in base.detail
     assert not report.failures, report.table()
+
+
+def test_stream_detection_waits_for_text_and_commits_to_plain_text_early() -> None:
+    from agentprobe._stream import StreamedOutput, consume
+
+    event = 'data: {"output": ""}\n\n'
+    assert consume(iter([None, event]))._answered
+    out = StreamedOutput()
+    out._add(None)
+    out._add("da")
+    out._add("isy")
+    assert out._decided
+    out._add(" chain")
+    assert out._finish().text == "daisy chain"
+
+
+def test_sse_utf8_and_line_breaks_at_every_byte_boundary() -> None:
+    from agentprobe._stream import consume
+
+    body = 'data: {"output": "café"}\r\n\r\ndata: [DONE]\r\n\r\n'.encode()
+    for cut in range(1, len(body)):
+        out = consume(iter([body[:cut], body[cut:]]))
+        assert out.text == "café" and not out.unparsed, (cut, out)
+    out = consume(iter([body, b"\xc3"]))
+    assert out.text == "café" and out.unparsed == ["bytes"]
+    out = consume(iter(['data: {"output": ""}\r\n\r', "\ndata: [DONE]\r\n\r\n"]))
+    assert out._answered and not out.text
+
+
+def test_mixed_bytes_and_strings_keep_only_readable_text() -> None:
+    from agentprobe._stream import consume
+
+    for prefix in (b"", b"\x00", b"da"):
+        out = consume(iter([prefix, "Hello"]))
+        assert out.text == "Hello" and out.unparsed == ["bytes"]
+    out = consume(iter([b"da", "ta: Hello", b"\n\n"]))
+    assert out.text == "Hello" and not out.unparsed

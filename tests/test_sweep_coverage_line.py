@@ -44,7 +44,7 @@ def test_some_and_all() -> None:
     both = _report(_row("tool_fault", "pass", "a"), _row("tool_error_reply", "warn", "b"))
     assert both.coverage_line() == "Tool faults ran on both tools."
     one = _report(_row("tool_fault", "pass", "a"), tools=("a",))
-    assert one.coverage_line() == "Tool faults ran on the tool."
+    assert one.coverage_line() == "Tool faults ran on a."
 
 
 def test_no_line_without_tools_or_per_tool_scenarios() -> None:
@@ -56,7 +56,7 @@ def test_tools_past_max_tools_count_as_not_faulted() -> None:
     report = _report(_row("tool_fault", "pass", "a"), _row("tool_fault", "fail", "b"))
     report.untested_tools = ["c"]  # offered, but past max_tools=2
     assert report.coverage_line() == (
-        "Tool faults ran on 2 of 3 tools (a and b); not on c (see Not tested; c past max_tools)."
+        "Tool faults ran on 2 of 3 tools (a and b); not on c (past max_tools)."
     )
 
 
@@ -103,7 +103,7 @@ def test_include_normal_call_only_says_nothing_about_faults() -> None:
     report = sweep(careful, "Where is order 42?", include=["normal_call"])
     assert report.coverage_line() is None, str(report)
     full = sweep(careful, "Where is order 42?", include=["normal_call", "tool_fault"])
-    assert full.coverage_line() == "Tool faults ran on the tool."
+    assert full.coverage_line() == "Tool faults ran on order_status."
 
 
 def test_a_fault_counts_when_the_tool_ran_with_it_whatever_the_verdict() -> None:
@@ -122,7 +122,7 @@ def test_the_line_shows_when_every_offered_tool_is_past_max_tools() -> None:
     report._faults_asked = True
     assert report.coverage_line() == (
         "No tool fault ran on any of the 2 tools, so this report doesn't show yet how the "
-        "agent handles a failing tool (see Not tested; a and b past max_tools)."
+        "agent handles a failing tool (past max_tools)."
     )
 
 
@@ -152,3 +152,11 @@ def test_a_damaged_fault_record_is_rejected(field, value) -> None:
     data = {**_report().to_dict(), field: value}
     with pytest.raises(ProbeError, match="malformed"):
         SweepReport.from_dict(data)
+
+
+def test_not_tested_is_named_only_when_the_report_has_that_section() -> None:
+    # b's fault rows weren't asked for, so nothing is listed as not tested.
+    report = _report(_row("tool_fault", "pass", "a"), _row("normal_call", "pass", "b"))
+    report._faults_asked = True
+    assert not report.gaps
+    assert report.coverage_line() == "Tool faults ran on 1 of 2 tools (a); not on b."

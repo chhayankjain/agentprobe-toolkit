@@ -31,6 +31,8 @@ conversation, not that a real model would answer well.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
 import functools
 import importlib
 import inspect
@@ -39,6 +41,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -47,6 +50,7 @@ from typing import Any, ParamSpec
 
 from agentprobe._redaction import Redactor
 from agentprobe._text import exc_text, message_text
+from agentprobe._threads import start_daemon
 from agentprobe.errors import AgentProbeError, ProbeError
 
 #: Redacts app text the sweep repeats (exception messages, replies), as reports do.
@@ -212,6 +216,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "The user gets the model's narration as the answer",
         "when the model's turn after a tool result is empty, don't fall back to the text it "
         'wrote next to its tool call ("Let me check..."): ask the model again or send your '
+        "own message.",
+    ),
+    "tool_result_as_answer": (
+        "The user gets a tool's raw result as the answer",
+        "when the model's turn after a tool result is empty, don't fall back to the last "
+        "message in the conversation (the tool's output): ask the model again or send your "
         "own message.",
     ),
     "empty_reply": (
@@ -394,20 +404,30 @@ class SweepReport:
         past = [t for t in self.untested_tools if t not in self.tools]
         offered = [*self.tools, *past]
         ran, total = self.faulted_tools, len(offered)
-        where = "see Not tested" + (f"; {_and(_some(past))} past max_tools" if past else "")
+        missing = [t for t in offered if t not in ran]
+
+        def where() -> str:
+            # Point at the "Not tested" section only when the report prints one, and name
+            # tools past max_tools only when they aren't the whole list just given.
+            parts = ["see Not tested"] if self.gaps else []
+            if past:
+                parts.append(
+                    "past max_tools" if past == missing else f"{_and(_some(past))} past max_tools"
+                )
+            return f" ({'; '.join(parts)})" if parts else ""
+
         if not ran:
             which = offered[0] if total == 1 else f"any of the {total} tools"
             return (
                 f"No tool fault ran on {which}, so this report doesn't show yet how the agent "
-                f"handles a failing tool ({where})."
+                f"handles a failing tool{where()}."
             )
         if len(ran) == total:
-            every = {1: "the tool", 2: "both tools"}.get(total, f"all {total} tools")
+            every = {1: offered[0], 2: "both tools"}.get(total, f"all {total} tools")
             return f"Tool faults ran on {every}."
-        missing = [t for t in offered if t not in ran]
         return (
             f"Tool faults ran on {len(ran)} of {total} tools ({_and(_some(ran))}); not on "
-            f"{_and(_some(missing))} ({where})."
+            f"{_and(_some(missing))}{where()}."
         )
 
     def causes(self) -> dict[str, list[ScenarioResult]]:
@@ -1216,6 +1236,14 @@ class _Policy:
         #: Tool-call ID -> position in ``calls`` (the scenario's requested calls), so an
         #: execution that answers one of them is identified exactly.
         self.issued_ops: dict[str, int] = {}
+        #: Tool-call ID -> which reply issued it (1, 2, ...): the sweep sends the scenario's
+        #: calls again to a request that binds their tools but hasn't answered them (another
+        #: agent's fresh conversation), and those are new requests, not the earlier ones.
+        self.issued_reply: dict[str, int] = {}
+        self.requested_replies = 0
+        #: Time order narrows the candidate replies for an ID-less execution. A later
+        #: request carrying the result under the new ID corroborates a fresh batch.
+        self.reply_seq: list[int] = []
         self.after_tool = 0
         self.first_turn_after_tool: int | None = None
         #: error_retry / error_persist: how many times the model asks for the call, the
@@ -1252,7 +1280,7 @@ class _Policy:
                     self.deliveries[cid] = self._carried(messages, cid)
                 if _holds_call(messages, cid):
                     self.continued.add(cid)
-        elif self.kind == "slow":
+        elif self.kind == "slow" or len(self.calls) > 1:
             for cid in self.issued_ops:
                 if cid not in self.deliveries:
                     found = self._carried(messages, cid)
@@ -1396,11 +1424,19 @@ class _Policy:
 
     def _issue(self, message: Any, *, requested: bool = False) -> Any:
         """Remember the IDs of the tool calls this reply asks for."""
-        for i, call in enumerate(getattr(message, "tool_calls", None) or []):
+        calls = getattr(message, "tool_calls", None) or []
+        if requested and calls:
+            from agentprobe._intercept import current_scope
+
+            self.requested_replies += 1
+            probe = getattr(current_scope(), "probe", None)
+            self.reply_seq.append(int(getattr(probe, "_seq", 0)))
+        for i, call in enumerate(calls):
             self.issued.add(call["id"])
             self.issued_sig[call["id"]] = _sig(call)
             if requested:  # the scenario's own calls, in order (not a finishing call)
                 self.issued_ops[call["id"]] = i
+                self.issued_reply[call["id"]] = self.requested_replies
         return message
 
     def _retry(
@@ -1627,6 +1663,14 @@ def _is_async(agent: Callable[..., Any]) -> bool:
     )
 
 
+def _runs_async(agent: Callable[..., Any]) -> bool:
+    """The agent runs on an event loop: a coroutine function, or an async generator
+    function (a streaming route). Both turns of a scenario then share one loop, as they
+    do in a server, so state the app binds to its loop between turns keeps working."""
+    call = getattr(agent, "__call__", None)
+    return _is_async(agent) or inspect.isasyncgenfunction(agent) or inspect.isasyncgenfunction(call)
+
+
 def _stub_one(
     p: Any,
     fn: Any,
@@ -1784,6 +1828,14 @@ def _registry_names(obj: Any) -> set[str]:
     return {str(getattr(t, "name", None) or getattr(t, "__name__", "")) for t in items} - {""}
 
 
+class _LoopTimeout(Exception):
+    """The agent blocked its event loop or its shutdown past the turn deadline."""
+
+    def __init__(self, followup: bool) -> None:
+        super().__init__()
+        self.followup = followup
+
+
 class _Runner:
     def __init__(
         self,
@@ -1879,22 +1931,44 @@ class _Runner:
         after a run that didn't finish: the probe is closed and the run is still going."""
         if rules is not None:
             rules(p)
-        if _is_async(self.agent):
+        if _runs_async(self.agent):
+            from agentprobe.probe import _finite_number
+
+            budget = _finite_number("timeout", self.timeout, low=0.0)
+            grace = 1.0
+            followup_start: float | None = None
 
             async def call(question: str) -> Any:
-                return await self.agent(question, **extra)
+                result = self.agent(question, **extra)
+                # An async generator is returned as it is: p.arun reads it on this loop.
+                return await result if inspect.isawaitable(result) else result
 
             async def turns() -> tuple[Any, Any]:
-                first = await p.arun(call, self.question, timeout=self.timeout)
+                nonlocal followup_start
+                first = await p.arun(call, self.question, timeout=budget, cancel_grace=grace)
                 policy.new_turn()
                 second = None
-                # An async run past its deadline was cancelled (not still running), but the
-                # probe is closed all the same: no follow-up, as for a sync run.
+                # A timed-out turn closes the probe even if it ignores cancellation.
                 if self.followup and not first.still_running and not first.deadline_exceeded:
-                    second = await p.arun(call, policy.followup_question, timeout=self.timeout)
+                    followup_start = time.monotonic()
+                    second = await p.arun(
+                        call, policy.followup_question, timeout=budget, cancel_grace=grace
+                    )
                 return first, second
 
-            first, second = asyncio.run(turns())
+            # asyncio.run waits for cancelled tasks again during shutdown. Bound that
+            # wait outside the loop. The intercept tracks its daemon thread, keeping
+            # late calls refused and registry stubs installed until the thread exits.
+            ctx = contextvars.copy_context()
+            worker = start_daemon(lambda: ctx.run(asyncio.run, turns()))
+            limit = budget + grace
+            concurrent.futures.wait([worker], timeout=limit)
+            if not worker.done() and followup_start is not None:
+                remaining = followup_start + limit - time.monotonic()
+                concurrent.futures.wait([worker], timeout=max(0.0, remaining))
+            if not worker.done():
+                raise _LoopTimeout(followup_start is not None)
+            first, second = worker.result()
             return _Run(policy, first, second, question=self.question)
 
         def call_sync(question: str) -> Any:
@@ -2196,11 +2270,20 @@ def _unread_stream(result: Any) -> str | None:
             f"the agent streamed at least {len(out.items)} items, so AgentProbe stopped "
             "reading before the end"
         )
-    if out.unparsed and not out.text.strip():
+    if out.unparsed and not out.text.strip() and not out._answered:
         kinds = _and(_some(list(dict.fromkeys(out.unparsed))))
+        if any(
+            k.startswith(("a server-sent event", "an incomplete server-sent")) for k in out.unparsed
+        ):
+            advice = (
+                "Send the reply's text as events AgentProbe reads (plain text, an OpenAI "
+                "chunk or an assistant message as JSON), or sweep the function behind the "
+                "route"
+            )
+        else:
+            advice = "Yield the reply's text (strings or message chunks), or return it"
         return (
-            f"the agent streamed items AgentProbe can't read ({kinds}) and no text it can. "
-            "Yield the reply's text (strings or message chunks), or return it"
+            f"the agent streamed items AgentProbe can't read ({kinds}) and no text it can. {advice}"
         )
     return None
 
@@ -2777,38 +2860,41 @@ def sweep(
 
     def execute(pol: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
         """Run one scenario; stop the sweep if it didn't finish."""
-        run = runner.run(pol, rules)
 
         def late(result: Any) -> bool:
-            # Still running (a sync run's thread), or cancelled at the deadline (async).
             return result is not None and (result.still_running or result.deadline_exceeded)
 
-        followup_hung = late(run.followup)
-        if late(run.first) or followup_hung:
-            which = "the follow-up question's turn" if followup_hung else "the run"
-            hung = run.followup if followup_hung else run.first
-            what = (
-                f"was still running after {timeout:g} s"
-                if hung.still_running
-                else f"didn't finish within {timeout:g} s and was cancelled"
+        try:
+            run = runner.run(pol, rules)
+        except _LoopTimeout as exc:
+            followup_hung = exc.followup
+            running = True
+            stopped = None
+        else:
+            followup_hung = late(run.followup)
+            if not late(run.first) and not followup_hung:
+                return run
+            running = (run.followup if followup_hung else run.first).still_running
+            stopped = run
+
+        which = "the follow-up question's turn" if followup_hung else "the run"
+        if running:
+            what = f"was still running after {timeout:g} s"
+            after = "later model and tool calls from it are refused"
+        else:
+            what = f"didn't finish within {timeout:g} s and was cancelled"
+            after = "the sweep stopped there"
+        report.results.append(
+            ScenarioResult(
+                "the run didn't finish",
+                "fail",
+                f"{which} {what} (scenario: {_scenario_label(pol)}); {after}",
+                model_calls=pol.first_requests,
+                kind="hang",
+                causes=["hang"],
             )
-            after = (
-                "later model and tool calls from it are refused"
-                if hung.still_running
-                else "the sweep stopped there"
-            )
-            report.results.append(
-                ScenarioResult(
-                    "the run didn't finish",
-                    "fail",
-                    f"{which} {what} (scenario: {_scenario_label(pol)}); {after}",
-                    model_calls=pol.first_requests,
-                    kind="hang",
-                    causes=["hang"],
-                )
-            )
-            raise _Stop(run)
-        return run
+        )
+        raise _Stop(stopped)
 
     try:
         discovery = execute(policy("reply"))
@@ -4138,6 +4224,14 @@ def _narration_scenario(
             "the user got the model's narration (the text next to its tool call) as the answer",
             ["narration_as_answer"],
         )
+    elif status in ("pass", "warn") and isinstance(answer, str) and answer.strip() == STUB_RESULT:
+        # The sweep's stub returned that text: the app fell back to the tool's output.
+        status, detail, causes = (
+            "fail",
+            "the user got the tool's raw result as the answer (the app fell back to the last "
+            "message in the conversation)",
+            ["tool_result_as_answer"],
+        )
     elif status in ("pass", "warn") and not run.policy.first_narration_emptied:
         # Nothing went wrong, but the empty turn this scenario is about was never served.
         status, detail, causes = (
@@ -4240,9 +4334,9 @@ def _batch_scenario(
     elif ambiguous:
         status, detail = (
             "untested",
-            f"can't tell whether {ambiguous} retried the failed call or ran a call that had "
-            "already succeeded again: the app gave both requested calls the same arguments, "
-            "and this execution has no tool-call ID the sweep issued",
+            f"can't tell whether {ambiguous} ran a call that had already succeeded again: "
+            "the execution has no issued tool-call ID and the evidence doesn't identify "
+            "which reply and call it answered",
         )
     elif not calls:
         status, detail = "untested", "the agent didn't run the tool calls, so nothing failed"
@@ -4257,6 +4351,16 @@ def _batch_scenario(
             "untested",
             f"the failure hit a call the model didn't ask for ({injected.tool} with other "
             "arguments), so neither requested call failed",
+        )
+    elif not succeeded and any(
+        c.outcome == "returned" and not c.injected and c.tool == pair[1 - failed][0] for c in calls
+    ):
+        status, detail = (
+            "untested",
+            f"the other call in the batch ({pair[1 - failed][0]}) ran and returned, but with "
+            "arguments the model didn't send and no tool-call ID the sweep issued, so it "
+            "can't be tied to the requested call: whether a failure next to a successful "
+            "call is handled wasn't shown",
         )
     elif not succeeded:
         status, detail = (
@@ -4375,16 +4479,29 @@ class _CallIdentity:
         matches executions of both requested calls (the app gave them the same
         arguments) could be a retry or a repeat, so it's reported as ambiguous, not
         guessed either way."""
-        issued = self.run.policy.issued_ops
-        keys = [
-            (
-                self.requested_call(c) if (c._tool_call_id or "") in issued else None,
-                self._operation(c),
-            )
-            for c in calls
-        ]
+        policy = self.run.policy
+        issued = policy.issued_ops
 
-        def same(a: tuple[int | None, str], b: tuple[int | None, str]) -> bool:
+        def request(c: Any) -> tuple[int, int] | None:
+            # Which reply issued the call, and its position there. The sweep may send the
+            # scenario's calls again to a fresh conversation (another agent): running each
+            # of those answers a new request, not an earlier one again.
+            cid = c._tool_call_id or ""
+            if cid in issued:
+                position = self.requested_call(c)
+                return None if position is None else (policy.issued_reply.get(cid, 0), position)
+            if cid or len(policy.reply_seq) < 2:
+                return None  # an ID the sweep didn't issue, or the calls were issued once
+            # No ID: a candidate reply only. Before crediting a second execution
+            # to a fresh batch below, also check where its result went.
+            position = self.requested_call(c)
+            reply = sum(1 for seq in policy.reply_seq if seq < c.started_seq)
+            return None if position is None or reply == 0 else (reply, position)
+
+        Key = tuple[tuple[int, int] | None, str]
+        keys: list[Key] = [(request(c), self._operation(c)) for c in calls]
+
+        def same(a: Key, b: Key) -> bool:
             if a[0] is not None and b[0] is not None:
                 return a[0] == b[0]
             return a[1] == b[1]
@@ -4395,8 +4512,13 @@ class _CallIdentity:
             j
             for j, key in enumerate(keys)
             if key[0] is None
-            and len({k[0] for k in keys if k[0] is not None and k[1] == key[1]}) > 1
+            and len({k[0][1] for k in keys if k[0] is not None and k[1] == key[1]}) > 1
         ]
+        delivered = {
+            (policy.issued_reply[cid], position)
+            for cid, position in issued.items()
+            if any(_carries(text, STUB_RESULT) for text in policy.deliveries.get(cid, []))
+        }
         repeated: dict[str, int] = {}
         clear = [j for j in range(len(keys)) if j not in ambiguous]
         for n, j in enumerate(clear):
@@ -4407,6 +4529,21 @@ class _CallIdentity:
                 i for i in earlier if calls[i].outcome == "returned" and not calls[i].injected
             ]
             if not returned:
+                # A fresh batch may have been requested and discarded before the
+                # app retried the old one. Order alone cannot distinguish them.
+                candidate, operation = keys[j]
+                if (
+                    candidate is not None
+                    and not calls[j]._tool_call_id
+                    and candidate not in delivered
+                    and any(
+                        keys[i][1] == operation
+                        and calls[i].outcome == "returned"
+                        and not calls[i].injected
+                        for i in clear[:n]
+                    )
+                ):
+                    ambiguous.append(j)
                 continue
             root = returned[0]
             repeated[self._shown(calls[root])] = sum(1 for i in clear if same(keys[root], keys[i]))
