@@ -42,11 +42,12 @@ import pathlib
 import re
 import sys
 import time
+import types
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, ParamSpec
+from typing import Any, NoReturn, ParamSpec
 
 from agentprobe._redaction import Redactor
 from agentprobe._text import exc_text, message_text
@@ -4574,3 +4575,16 @@ __all__ = [
     "example_args",
     "sweep",
 ]
+
+
+class _SweepModule(types.ModuleType):
+    def __call__(self, *args: Any, **kwargs: Any) -> NoReturn:
+        raise TypeError(
+            "'agentprobe.sweep' is a module, not the sweep() function; "
+            "use `from agentprobe.sweep import sweep`."
+        )
+
+
+_registered_module = sys.modules.get(__name__)
+if _registered_module is not None and _registered_module.__dict__ is globals():
+    _registered_module.__class__ = _SweepModule
