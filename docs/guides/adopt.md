@@ -108,6 +108,7 @@ A failing sweep tells you what broke and how it's usually fixed, grouped by caus
 
 ```text
 AgentProbe sweep: 17 scenarios (7 passed, 10 failed). Tools: lookup_order, refund_order
+Tool faults ran on both tools.
 
 3 problems found:
 

@@ -54,6 +54,7 @@ Each comes with the usual fix. The example's exported `chat` applies those fixes
 
 ```text
 AgentProbe sweep: 17 scenarios (7 passed, 10 failed). Tools: lookup_order, refund_order
+Tool faults ran on both tools.
 
 3 problems found:
 

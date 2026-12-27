@@ -152,9 +152,16 @@ question and dropping the new one.
 
 ## Reading the report
 
-`print(report)` groups failed scenarios by cause, with the usual fix for each:
+`print(report)` starts with the counts and, under them, how many tools a fault actually ran on
+(*since 1.12*). Read that line before the passes: a sweep where no tool fault ran says nothing yet
+about failing tools, however many scenarios passed. The line is left out when the agent offered
+no tools, or when the sweep asked for no tool fault (`include=["stuck"]`, say). Then it groups failed scenarios by cause, with
+the usual fix for each:
 
 ```text
+AgentProbe sweep: 16 scenarios (5 passed, 11 failed). Tools: lookup_order, refund
+Tool faults ran on both tools.
+
 3 problems found:
 
 1. If a tool raises, the request ends (7 scenarios)
@@ -216,6 +223,10 @@ base's version couldn't run from a new failure; for older reports it uses the sa
 `agentprobe_version`. Keep baselines as the sweep wrote them: a report loaded and saved
 again by a version before 1.12 loses `supported_kinds` and takes that version's number, so
 `compare` would treat it as that version's report.
+
+Schema 1.1 also adds `faults_asked` and `faulted_tools`: whether the sweep asked for tool
+faults, and the tools a fault actually ran on. A loaded report prints the same tool-fault line
+as the sweep did; for a report saved before 1.1, the line is inferred from its rows.
 
 ### Compare a pull request with main
 

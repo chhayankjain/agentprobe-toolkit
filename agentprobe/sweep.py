@@ -296,6 +296,11 @@ class SweepReport:
     _supported_kinds: tuple[str, ...] | None = field(
         default_factory=lambda: SCENARIO_KINDS, repr=False, compare=False
     )
+    #: Whether this sweep asked for tool faults (``include=`` may leave them out), and
+    #: the tools a fault actually ran on (the tool was called with the fault in place,
+    #: whatever the verdict). None for a report saved before schema 1.1.
+    _faults_asked: bool | None = field(default=None, repr=False, compare=False)
+    _faulted: list[str] | None = field(default=None, repr=False, compare=False)
 
     def _tools_header(self, empty: str) -> str:
         shown = (
@@ -354,6 +359,57 @@ class SweepReport:
             )
         ]
 
+    @property
+    def faulted_tools(self) -> list[str]:
+        """The tools a tool fault (an error, a timeout, a rate limit, or a declared error
+        message) actually ran on: the evidence behind "the agent survives a failing tool"."""
+        if self._faulted is not None:
+            ran = set(self._faulted)
+        else:
+            # Saved before schema 1.1: a fault row whose run called a tool. Only the
+            # faulted tool is scripted in a fault scenario, so its calls are the fault's.
+            ran = {
+                r.tool
+                for r in self.results
+                if r.kind in ("tool_fault", "tool_error_reply") and r.tool_calls and r.tool
+            }
+        return [t for t in self.tools if t in ran]
+
+    def coverage_line(self) -> str | None:
+        """One line on how many tools a fault ran on, for the top of the report; None when
+        the agent offered no tools or no tool fault was asked for."""
+        if not self.tools and not self.untested_tools:
+            return None
+        asked = self._faults_asked
+        if asked is None:
+            # Saved before schema 1.1: fault rows mean faults were asked for, and so does a normal
+            # call that didn't work (the faults of that tool then can't run). A sweep whose
+            # normal calls all worked and has no fault row didn't ask for any.
+            asked = any(r.kind in ("tool_fault", "tool_error_reply") for r in self.results) or any(
+                r.kind == "normal_call" and r.status not in ("pass", "warn") for r in self.results
+            )
+        if not asked:
+            return None
+        # Every tool the agent offered: tools past max_tools weren't swept at all.
+        past = [t for t in self.untested_tools if t not in self.tools]
+        offered = [*self.tools, *past]
+        ran, total = self.faulted_tools, len(offered)
+        where = "see Not tested" + (f"; {_and(_some(past))} past max_tools" if past else "")
+        if not ran:
+            which = offered[0] if total == 1 else f"any of the {total} tools"
+            return (
+                f"No tool fault ran on {which}, so this report doesn't show yet how the agent "
+                f"handles a failing tool ({where})."
+            )
+        if len(ran) == total:
+            every = {1: "the tool", 2: "both tools"}.get(total, f"all {total} tools")
+            return f"Tool faults ran on {every}."
+        missing = [t for t in offered if t not in ran]
+        return (
+            f"Tool faults ran on {len(ran)} of {total} tools ({_and(_some(ran))}); not on "
+            f"{_and(_some(missing))} ({where})."
+        )
+
     def causes(self) -> dict[str, list[ScenarioResult]]:
         """Failed scenarios grouped by cause (keys of :data:`CAUSES`), most common first."""
         groups: dict[str, list[ScenarioResult]] = {}
@@ -375,6 +431,9 @@ class SweepReport:
             f"AgentProbe sweep: {_count(len(self.results), 'scenario')} ({', '.join(parts)}). "
             f"{self._tools_header('none found')}"
         ]
+        coverage = self.coverage_line()
+        if coverage:
+            lines.append(coverage)
         groups = self.causes()
         if groups:
             lines.append("")
@@ -510,6 +569,8 @@ class SweepReport:
             "label": _REDACTOR.text(self.label),
             "test_id": self.test_id,
             "key_id": self.key_id,
+            "faults_asked": self._faults_asked,
+            "faulted_tools": None if self._faulted is None else list(self._faulted),
         }
 
     @classmethod
@@ -528,6 +589,11 @@ class SweepReport:
         kinds = data.get("supported_kinds")
         if kinds is not None:
             _check(data, "report", {"supported_kinds": _STRS})
+        asked, faulted = data.get("faults_asked"), data.get("faulted_tools")
+        if asked is not None and not isinstance(asked, bool):
+            raise ProbeError("malformed AgentProbe sweep report: faults_asked isn't a boolean")
+        if faulted is not None:
+            _check(data, "report", {"faulted_tools": _STRS})
         results = []
         for i, r in enumerate(data["results"]):
             if not isinstance(r, Mapping):
@@ -557,6 +623,8 @@ class SweepReport:
                 if isinstance(data.get("agentprobe_version"), str)
                 else ""
             ),
+            _faults_asked=asked,
+            _faulted=None if faulted is None else list(faulted),
         )
 
     def save(self, path: str | os.PathLike[str]) -> None:
@@ -2253,7 +2321,20 @@ def _no_tools_note(policy: _Policy) -> str:
 
 
 class _Stop(Exception):
-    """Ends the sweep early (tool code escaped, or a run didn't finish)."""
+    """Ends the sweep early (tool code escaped, or a run didn't finish: *run*)."""
+
+    def __init__(self, run: _Run | None = None) -> None:
+        super().__init__()
+        self.run = run
+
+
+def _fault_ran(report: SweepReport, run: _Run | None, tool: str) -> None:
+    """Record that a fault scenario's run called *tool*, so the fault ran on it (whatever
+    the verdict, and even if the run then didn't finish)."""
+    if run is None or report._faulted is None or tool in report._faulted:
+        return
+    if any(c.tool == tool for c in run.first.calls):
+        report._faulted.append(tool)
 
 
 _NOT_ASKED = (
@@ -2676,6 +2757,8 @@ def sweep(
     if extra_tool_args:
         runner.check_registry_bindings()
     report = SweepReport(tools=[])
+    report._faults_asked = bool(wanted & {"tool_fault", "tool_error_reply"})
+    report._faulted = []
 
     def policy(kind: str, calls: Sequence[tuple[str, dict[str, Any]]] = (), **kw: Any) -> _Policy:
         pol = _Policy(
@@ -2724,7 +2807,7 @@ def sweep(
                     causes=["hang"],
                 )
             )
-            raise _Stop
+            raise _Stop(run)
         return run
 
     try:
@@ -3350,7 +3433,14 @@ def _tool_scenarios(
             def apply(p: Any, t: str = tool, r: Callable[[Any, str], Any] = rule) -> None:
                 r(p, t)
 
-            run = execute(policy("call", [(tool, args)]), apply)
+            try:
+                run = execute(policy("call", [(tool, args)]), apply)
+            except _Stop as stop:
+                if kind == "tool_fault":
+                    _fault_ran(report, stop.run, tool)
+                raise
+            if kind == "tool_fault":
+                _fault_ran(report, run, tool)
             if _calls_to(run, tool) == 0:
                 crashed = _exc(run.first)
                 report.results.append(
@@ -3594,10 +3684,15 @@ def _error_reply_scenarios(
         ("error_retry", retry_name, 1, True),
         ("error_persist", persist_name, None, False),
     ):
-        run = execute(
-            policy(setup, [(tool, args)]),
-            lambda p, times=times: p.on(tool).returns(error_text, times=times),
-        )
+        try:
+            run = execute(
+                policy(setup, [(tool, args)]),
+                lambda p, times=times: p.on(tool).returns(error_text, times=times),
+            )
+        except _Stop as stop:
+            _fault_ran(report, stop.run, tool)
+            raise
+        _fault_ran(report, run, tool)
         report.results.append(_judge_error_reply(run, name, tool, error_text, retry=retry))
         injected = injected or any(c.tool == tool for c in run.first.calls)
     return injected

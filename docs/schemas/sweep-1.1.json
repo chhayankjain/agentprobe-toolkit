@@ -171,6 +171,23 @@
     "key_id": {
       "type": "string",
       "description": "A fingerprint of the key the test_id was made with (a hash that reveals nothing about the key), empty without one. Reports with different ones can't be matched. Optional."
+    },
+    "faults_asked": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Since 1.1. Whether the sweep asked for any tool-fault scenario (include= or exclude= can leave them out). Optional; absent or null in reports that don't record it."
+    },
+    "faulted_tools": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Since 1.1. The tools a fault actually ran on: the tool was called with the fault in place, whatever the scenario's verdict. Optional; absent or null in reports that don't record it."
     }
   }
 }

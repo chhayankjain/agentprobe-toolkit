@@ -115,6 +115,9 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
         f"**{_count(len(results), 'scenarios')}:** {', '.join(parts) or 'none ran'}. "
         f"**Tools:** {tools}",
     ]
+    coverage = report.coverage_line()
+    if coverage:
+        lines += ["", cell(coverage, 1000)]
     if report.untested_tools:
         n = len(report.untested_tools)
         lines.append(

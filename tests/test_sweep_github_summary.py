@@ -48,6 +48,8 @@ EXPECTED = """\
 
 **3 scenarios:** 1 passed, 1 failed, 1 not tested. **Tools:** <code>search</code>, <code>lookup\\_order</code>
 
+Tool faults ran on 1 of 2 tools (search); not on lookup\\_order (see Not tested).
+
 **1. If a tool raises, the request ends** (1 scenario)
 - Errors on search.
 - e.g. *search raises an error*: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503

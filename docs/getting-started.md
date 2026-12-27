@@ -34,6 +34,7 @@ The original bot passes its ordinary tests. The sweep finds ten failing scenario
 
 ```text
 AgentProbe sweep: 17 scenarios (7 passed, 10 failed). Tools: lookup_order, refund_order
+Tool faults ran on both tools.
 
 3 problems found:
 
