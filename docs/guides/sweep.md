@@ -109,6 +109,7 @@ Then it runs each scenario in a fresh probe:
 | the model asks for two calls at once and one fails | a call that already succeeded runs again, or the request ends with the exception |
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
 | the model returns an empty reply | the request ends with an exception |
+| the model writes a line next to a tool call ("Let me check…"), then its turn after the result is empty (*since 1.12*) | the user gets that line as the answer, or no reply, or the request ends with an exception |
 | with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
 
 The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
@@ -204,11 +205,17 @@ report.assert_ok()
 
 It holds the tools, the counts per status and each scenario's name, status, detail, kind, tool,
 fault, causes and model and tool call counts. Text is redacted as in the printed report, and the
-agent's raw `answer` is left out. The layout carries `schema_version` (currently 1.0) and is
-published as a [JSON Schema](../schemas/sweep-1.0.json), also in the package as
-`agentprobe/schemas/sweep-1.0.json`; within 1.x, fields are only added. A scenario's name, kind,
-tool and fault stay the same between runs with the same tools: match scenarios on all four, since
-two scenarios can share a name.
+agent's raw `answer` is left out. The layout carries `schema_version` (currently 1.1) and is
+published as a [JSON Schema](../schemas/sweep-1.1.json), also in the package as
+`agentprobe/schemas/sweep-1.1.json`. Within 1.x, fields are only added, and reports saved as
+1.0 still load. Match scenarios on name, kind, tool and fault, since two can share a name.
+
+Schema 1.1 adds `supported_kinds`: the scenario kinds the AgentProbe version that ran the
+sweep supports, including those this sweep left out. `compare` uses it to tell a scenario the
+base's version couldn't run from a new failure; for older reports it uses the saved
+`agentprobe_version`. Keep baselines as the sweep wrote them: a report loaded and saved
+again by a version before 1.12 loses `supported_kinds` and takes that version's number, so
+`compare` would treat it as that version's report.
 
 ### Compare a pull request with main
 
@@ -216,7 +223,9 @@ two scenarios can share a name.
 scenario: what newly fails, what is no longer tested, what was fixed, what's new or gone, and
 which scenarios now take more model calls. It exits 1 when a scenario newly fails, or when the
 newer report finds no tools where the older one found some (every tool's scenarios gone, so
-nothing could fail). Failures the base branch already has don't block a pull request. `--markdown` prints a table, and
+nothing could fail). Failures the base branch already has don't block a pull request, and neither
+does a failure of a scenario that the release which saved the base report didn't have yet (it's
+listed under "Failing a scenario new in this AgentProbe version"). `--markdown` prints a table, and
 `--summary` also adds it to the GitHub Actions job page. *Experimental since 1.11.*
 
 ```text
@@ -228,7 +237,7 @@ More model calls (1):
 ```
 
 In Python, `agentprobe.compare.compare(base_report, head_report)` returns the same comparison:
-`.newly_failing`, `.newly_untested`, `.fixed`, `.new`, `.gone`, `.more_model_calls`, `.regressed`
+`.newly_failing`, `.new_in_version`, `.newly_untested`, `.fixed`, `.new`, `.gone`, `.more_model_calls`, `.regressed`
 and `.to_markdown()`.
 
 In a pull request job, have the sweep test save its report to a path from the environment, run it
@@ -265,7 +274,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.

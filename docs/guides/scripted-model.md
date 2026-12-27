@@ -139,12 +139,26 @@ The server supports **one** request: `POST {base_url}/chat/completions`, without
 
 | Step | Behavior |
 |---|---|
-| `script.tool_call(name, args=None, *, raw_args=None, id=None)` | One tool call. `args` is a dict, or a function that computes it from what the model has received (see below). `raw_args` is a string delivered unchanged, such as malformed JSON. By default every delivery gets a fresh, unique ID. |
-| `script.tool_calls(*calls)` | Several tool calls in one response |
+| `script.tool_call(name, args=None, *, raw_args=None, id=None, text="")` | One tool call. `args` is a dict, or a function that computes it from what the model has received (see below). `raw_args` is a string delivered unchanged, such as malformed JSON. By default every delivery gets a fresh, unique ID. `text` is sent in the same response, as a model narrates a call ("Let me check that order…"); *since 1.12*. |
+| `script.tool_calls(*calls, text="")` | Several tool calls in one response, with the response's `text` |
 | `script.reply(text)` | A final text answer. `reply("")` is the empty reply. |
 | `script.rate_limited(provider=..., retry_after=...)` | A provider-shaped HTTP 429 exception, built by the installed SDK from a response with the provider's JSON error body and a `retry-after` header. |
 | `script.timed_out(provider=...)` | A provider-shaped timeout exception raised immediately. |
 | `script.repeat(step, times=None)` | The step `times` times, or on every later call. An unbounded `repeat` must come last and needs `max_calls`. |
+
+### A model that narrates, then goes quiet
+
+Models often write a line next to a tool call, and the turn after the tool result can come
+back empty. An app that keeps the last text it saw then shows the narration as the answer:
+
+```py
+m = p.model(
+    script.tool_call("order_status", {"order_id": "42"}, text="Let me check that order."),
+    script.reply(""),
+)
+r = p.run(lambda q: my_app.answer(q, llm=m.langchain()), "Where is order 42?")
+assert r.answer != "Let me check that order."
+```
 
 ### Pass a value your app creates during the run
 

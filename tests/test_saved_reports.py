@@ -108,3 +108,36 @@ def test_this_code_compares_cleanly_with_a_saved_sweep(version, tmp_path, capsys
     assert len(list(head.glob("*.json"))) == 2
     code = cli(["compare", str(version / "sweep"), str(head)])
     assert code == 0, capsys.readouterr().out
+
+
+def _release(text: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in text.split(".")[:3])
+
+
+@pytest.mark.parametrize("version", SWEEPS, ids=lambda p: p.name)
+def test_each_new_kind_records_the_release_that_shipped_it(version):
+    """``sweep._KIND_ADDED_IN`` must name the release a kind first shipped in: a release
+    before it never saved that kind, and one from it on did (the saved app has tools, so
+    every kind gets a row). A wrong release would hide real failures in ``compare``."""
+    from agentprobe.sweep import _KIND_ADDED_IN
+
+    kinds = {
+        r["kind"]
+        for path in (version / "sweep").glob("*.json")
+        for r in json.loads(path.read_text(encoding="utf-8"))["results"]
+    }
+    for kind, added in _KIND_ADDED_IN.items():
+        if _release(version.name) < _release(added):
+            assert kind not in kinds, f"{version.name} saved {kind!r}, added in {added}?"
+        else:
+            assert kind in kinds, f"{version.name} didn't save {kind!r}, said to ship in {added}"
+
+
+def test_each_new_kind_ships_in_this_release_or_a_later_one():
+    from agentprobe import __version__
+    from agentprobe.sweep import _KIND_ADDED_IN
+
+    for kind, added in _KIND_ADDED_IN.items():
+        assert _release(added) >= _release(__version__) or any(v.name == added for v in SWEEPS), (
+            f"{kind!r} is said to ship in {added}, before this version ({__version__})"
+        )

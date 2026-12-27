@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -350,3 +351,85 @@ def test_a_picked_scenario_that_newly_fails_is_still_a_regression():
     result = compare(_picked("alpha", stuck="pass"), _picked("aardvark", stuck="fail"))
     assert _names(result.newly_failing) == ["model keeps calling tools"]
     assert result.regressed
+
+
+# ---- a scenario kind added after the release that saved the base ------------------------
+
+_NARRATED = "model narrates a tool call, then returns an empty reply"
+
+
+def _saved(version: str, *results: ScenarioResult) -> SweepReport:
+    data = SweepReport(tools=["search"], results=list(results)).to_dict()
+    data.pop("supported_kinds")  # reports written before schema 1.1
+    data["agentprobe_version"] = version
+    return SweepReport.from_dict(data)
+
+
+def _narration(status: str) -> ScenarioResult:
+    return ScenarioResult(_NARRATED, status, f"{status} detail", 1, kind="narration")
+
+
+@pytest.mark.parametrize(
+    ("version", "base_has_kind", "regressed"),
+    [
+        ("1.11.0", False, False),  # 1.11.0 never ran it: shown, not counted
+        ("1.12.0", False, True),  # a release that runs it saved no row: counts
+        ("1.11.0", True, True),  # the base ran it (main before the release): counts
+        ("not a version", False, True),  # unreadable: counts
+        ("1.11.0???", False, True),  # a valid release only as a prefix: counts
+        ("1.11.0rc1", False, False),  # a pre-release of 1.11.0 never ran it either
+    ],
+)
+def test_a_failure_of_a_kind_the_base_release_never_ran(version, base_has_kind, regressed):
+    base_rows = [_r("no faults (plain reply)", "pass")]
+    if base_has_kind:
+        base_rows.append(_narration("pass"))
+    base = _saved(version, *base_rows)
+    head = _report(_r("no faults (plain reply)", "pass"), _narration("fail"))
+    result = compare(base, head)
+    assert result.regressed is regressed
+    if regressed:
+        assert _names(result.newly_failing) == [_NARRATED]
+    else:
+        assert _names(result.new_in_version) == [_NARRATED] and not result.newly_failing
+        assert "Failing a scenario new in this AgentProbe version (1)" in str(result)
+        assert "changed, no new failures" in str(result)
+        assert "new in this AgentProbe version" in result.to_markdown()
+
+
+def test_saving_a_base_that_excluded_narration_does_not_hide_a_regression(tmp_path):
+    base = _report(_r("no faults (plain reply)", "pass"))
+    head = _report(*base.results, _narration("fail"))
+    path = tmp_path / "base.json"
+    base.save(path)
+    assert compare(SweepReport.load(path), head).regressed
+
+
+def test_rewriting_a_report_with_no_version_keeps_it_unknown(tmp_path):
+    data = SweepReport(tools=["search"], results=[_r("no faults (plain reply)", "pass")]).to_dict()
+    data.pop("supported_kinds")
+    data.pop("agentprobe_version")  # a file that didn't say which version wrote it
+    path = tmp_path / "base.json"
+    SweepReport.from_dict(data).save(path)  # loaded and written out again
+    assert json.loads(path.read_text())["agentprobe_version"] == ""
+    head = _report(_r("no faults (plain reply)", "pass"), _narration("fail"))
+    assert compare(SweepReport.load(path), head).regressed
+
+
+def test_a_live_base_report_counts_every_failure():
+    base = _report(_r("no faults (plain reply)", "pass"))  # made by this code: no version
+    head = _report(_r("no faults (plain reply)", "pass"), _narration("fail"))
+    assert compare(base, head).regressed
+
+
+def test_every_scenario_kind_since_1_11_records_its_release():
+    from agentprobe.sweep import _KIND_ADDED_IN, SCENARIO_KINDS
+
+    released_in_1_11 = {
+        "normal_call", "tool_fault", "tool_empty", "unknown_tool", "invalid_args",
+        "batch", "stuck", "empty_reply", "tool_error_reply", "tool_slow",
+    }  # fmt: skip
+    assert set(SCENARIO_KINDS) - released_in_1_11 <= set(_KIND_ADDED_IN), (
+        "a new scenario kind needs its first release in sweep._KIND_ADDED_IN, so comparing "
+        "with a report an older release saved doesn't count its failures as new"
+    )

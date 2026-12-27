@@ -53,8 +53,8 @@ from agentprobe.errors import AgentProbeError, ProbeError
 _REDACTOR = Redactor()
 
 #: The layout of :meth:`SweepReport.to_dict`. Within 1.x, fields are only added, and each
-#: addition bumps the minor number. Published as ``agentprobe/schemas/sweep-1.0.json``.
-SWEEP_SCHEMA_VERSION = "1.0"
+#: addition bumps the minor number. Published as ``agentprobe/schemas/sweep-1.1.json``.
+SWEEP_SCHEMA_VERSION = "1.1"
 #: The fields of each result in :meth:`SweepReport.to_dict`, in order. ``answer`` is left
 #: out: it's the app's raw output, unredacted.
 _RESULT_FIELDS = (
@@ -76,6 +76,8 @@ REPLY = "AgentProbe sweep: final reply."
 FOLLOWUP_QUESTION = "AgentProbe sweep follow-up: what is 2 + 2?"
 FOLLOWUP_REPLY = "AgentProbe sweep: 2 + 2 = 4."
 STUB_RESULT = "AgentProbe stub result: no data."
+#: The text the model writes next to its tool call in the narration scenario.
+NARRATION = "AgentProbe sweep: let me check that for you."
 
 #: Every scenario that uses an error text from ``tools_catch_errors`` says so in its name:
 #: the text is the user's declaration, and the tool's own code never runs.
@@ -206,6 +208,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "when a limit or an error stops the run. A streaming route must send that message "
         "too, even when no tokens were streamed.",
     ),
+    "narration_as_answer": (
+        "The user gets the model's narration as the answer",
+        "when the model's turn after a tool result is empty, don't fall back to the text it "
+        'wrote next to its tool call ("Let me check..."): ask the model again or send your '
+        "own message.",
+    ),
     "empty_reply": (
         "An empty model reply ends the request",
         "handle a reply with no text and no tool calls (route it to a final answer).",
@@ -280,6 +288,14 @@ class SweepReport:
     #: Which key the ``test_id`` was made with: a hash of the key that reveals nothing
     #: about it, empty without a key. Two reports with different ones can't be matched.
     key_id: str = ""
+    #: The version that produced a loaded report ("" when the file didn't say), or None
+    #: for a report made by this code. Used to compare with reports that predate
+    #: supported_kinds, and kept when the report is written out again.
+    _agentprobe_version: str | None = field(default=None, repr=False, compare=False)
+    # The producer's capabilities, independent of which scenarios the caller selected.
+    _supported_kinds: tuple[str, ...] | None = field(
+        default_factory=lambda: SCENARIO_KINDS, repr=False, compare=False
+    )
 
     def _tools_header(self, empty: str) -> str:
         shown = (
@@ -478,7 +494,12 @@ class SweepReport:
         counts = Counter(r.status for r in self.results)
         return {
             "schema_version": SWEEP_SCHEMA_VERSION,
-            "agentprobe_version": __version__,
+            "agentprobe_version": (
+                __version__ if self._agentprobe_version is None else self._agentprobe_version
+            ),
+            "supported_kinds": list(self._supported_kinds)
+            if self._supported_kinds is not None
+            else None,
             "tools": list(self.tools),
             "untested_tools": list(self.untested_tools),
             "counts": {s: counts[s] for s, _ in _STATUS_WORDS},
@@ -504,6 +525,9 @@ class SweepReport:
         _check(data, "report", {"tools": _STRS, "results": list})
         _check(data, "report", {"notes": _STRS, "untested_tools": _STRS}, optional=True)
         _check(data, "report", {"label": str, "test_id": str, "key_id": str}, optional=True)
+        kinds = data.get("supported_kinds")
+        if kinds is not None:
+            _check(data, "report", {"supported_kinds": _STRS})
         results = []
         for i, r in enumerate(data["results"]):
             if not isinstance(r, Mapping):
@@ -527,6 +551,12 @@ class SweepReport:
             label=data.get("label", ""),
             test_id=data.get("test_id", ""),
             key_id=data.get("key_id", ""),
+            _supported_kinds=tuple(kinds) if kinds is not None else None,
+            _agentprobe_version=(
+                data["agentprobe_version"]
+                if isinstance(data.get("agentprobe_version"), str)
+                else ""
+            ),
         )
 
     def save(self, path: str | os.PathLike[str]) -> None:
@@ -732,6 +762,7 @@ _PASS_LABELS = {
     "batch": "two-call batch",
     "stuck": "stuck model stopped",
     "empty_reply": "empty model reply",
+    "narration": "narration, then an empty reply",
     "tool_error_reply": "error messages (simulated, declared)",
     "tool_slow": "slow tool waited for",
 }
@@ -1036,6 +1067,11 @@ class _Policy:
         self.output_conflicts: set[str] = set()
         self.text_reply = text_reply
         self.calls = list(calls)
+        #: The narration scenario: text sent with the scripted call, and whether the empty
+        #: turn after its result was served.
+        self.call_text = NARRATION if kind == "narrate" else ""
+        self.narration_emptied = False
+        self.first_turn_emptied = False
         #: Issued tool-call ID -> (tool, arguments), to recognise a call the app re-filed
         #: under an ID of its own.
         self.issued_sig: dict[str, tuple[str, str]] = {}
@@ -1301,8 +1337,15 @@ class _Policy:
             self.first_turn = (self.requests, self.capped)
             self.first_turn_scripted = self.scripted
             self.first_turn_after_tool = self.after_tool
+            self.first_turn_emptied = self.narration_emptied
         self.turn_requests = 0
         self.turn_tool_requests = 0
+
+    @property
+    def first_narration_emptied(self) -> bool:
+        """The narration scenario's empty turn was served in the scenario's own turn (a
+        model call during the follow-up question doesn't count for it)."""
+        return self.narration_emptied if self.first_turn is None else self.first_turn_emptied
 
     @property
     def first_requests(self) -> int:
@@ -1439,6 +1482,12 @@ class _Policy:
         if self.kind == "empty":
             self.scripted += 1
             return _ai("")
+        if self.kind == "narrate" and answered and self.issued and not self.narration_emptied:
+            # The turn after the narrated call's result comes back empty, once; if the app
+            # asks again, the model answers.
+            self.narration_emptied = True
+            self.scripted += 1
+            return _ai("")
         if self.kind == "reply" or answered or not self.calls:
             return self._issue(self._finish(kwargs, schemas))
         if len(self.calls) > 1 and kwargs.get("parallel_tool_calls") is False:
@@ -1446,7 +1495,7 @@ class _Policy:
             # time: a real model never returns two calls to it. Nothing is issued.
             self.serial = True
             return self._issue(self._finish(kwargs, schemas))
-        return self._issue(_ai(calls=self.calls), requested=True)
+        return self._issue(_ai(self.call_text, calls=self.calls), requested=True)
 
 
 # ---- running scenarios ---------------------------------------------------------------
@@ -2029,6 +2078,7 @@ def _scenario_label(pol: _Policy) -> str:
         "reply": "the plain reply",
         "stuck": "model keeps calling tools",
         "empty": "model returns an empty reply",
+        "narrate": "model narrates a tool call, then returns an empty reply",
         "slow": "a slow tool",
     }.get(pol.kind, "a tool scenario")
     tools = _and(list(dict.fromkeys(name for name, _ in pol.calls)))
@@ -2128,6 +2178,11 @@ _UNVERIFIED = (
 
 #: Scenario kinds a sweep can run, for ``sweep(..., include=[...])``. The plain-reply
 #: baseline always runs: every scenario is measured against it.
+#: The release each scenario kind first ran in, for kinds added since 1.11.0 (the first
+#: release that saved reports): comparing with a report an older release saved, a failure
+#: of a kind it never ran isn't counted as newly failing. Every new kind goes here.
+_KIND_ADDED_IN: dict[str, str] = {"narration": "1.12.0"}
+
 SCENARIO_KINDS: tuple[str, ...] = (
     "normal_call",
     "tool_fault",
@@ -2137,6 +2192,7 @@ SCENARIO_KINDS: tuple[str, ...] = (
     "batch",
     "stuck",
     "empty_reply",
+    "narration",
     "tool_error_reply",
     "tool_slow",
 )
@@ -3056,6 +3112,7 @@ def _tool_scenarios(
                     )
                 )
             blocked(tool, detail, base)
+            unusable.add(tool)  # its normal call didn't work: no use for later scenarios
             continue
         if exc:
             # A crash before the tool was even called: nothing was made to fail. Reported
@@ -3786,6 +3843,63 @@ def _model_scenarios(
                 causes=causes,
             )
         )
+
+    # After the plain empty reply: an app that fails both is shown with the simpler one.
+    if "narration" in wanted:
+        _narration_scenario(report, execute, policy, names, covered, args_for, unusable)
+
+
+def _narration_scenario(
+    report: SweepReport,
+    execute: Callable[..., _Run],
+    policy: Callable[..., _Policy],
+    names: list[str],
+    covered: list[str],
+    args_for: Callable[[str], dict[str, Any]],
+    unusable: set[str] | frozenset[str],
+) -> None:
+    """The model writes a line next to a tool call ("Let me check..."), the tool returns,
+    and the model's next turn is empty. The user must not get the narration as the answer
+    (or nothing at all)."""
+    name = "model narrates a tool call, then returns an empty reply"
+    working = sorted(t for t in covered if t not in unusable)
+    if not working:
+        report.results.append(
+            ScenarioResult(
+                name,
+                "untested" if names else "n/a",
+                (
+                    "not run: no tool's normal call ran"
+                    if covered
+                    else "not run: no stub covers any tool"
+                )
+                if names
+                else "no tools",
+                kind="narration",
+            )
+        )
+        return
+    tool = working[0]
+    run = execute(policy("narrate", [(tool, args_for(tool))]))
+    status, detail, causes = _exercised(run, _crash(run, "empty_reply", ok="handled"))
+    answer = getattr(run.first, "answer", None)
+    if status in ("pass", "warn") and isinstance(answer, str) and answer.strip() == NARRATION:
+        status, detail, causes = (
+            "fail",
+            "the user got the model's narration (the text next to its tool call) as the answer",
+            ["narration_as_answer"],
+        )
+    elif status in ("pass", "warn") and not run.policy.first_narration_emptied:
+        # Nothing went wrong, but the empty turn this scenario is about was never served.
+        status, detail, causes = (
+            "untested",
+            "the agent didn't ask the model again after the tool result, so the empty turn "
+            "wasn't served",
+            [],
+        )
+    report.results.append(
+        _result(name, run, kind="narration", status=status, detail=detail, tool=tool, causes=causes)
+    )
 
 
 def _batch_scenario(

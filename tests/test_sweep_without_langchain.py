@@ -136,7 +136,7 @@ def test_a_hardened_sdk_agent_passes_every_scenario_with_follow_ups():
         no_langchain_loaded()
         """
     )
-    assert out.strip() == "16 True"
+    assert out.strip() == "17 True"
 
 
 def test_a_streaming_sdk_agent_is_swept():
