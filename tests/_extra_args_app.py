@@ -71,6 +71,11 @@ def chat_reasoning(question: str) -> str:
     return _run(question, "reasoning")
 
 
+def chat_bracket(question: str) -> str:
+    """The framework's field has a name a naive list parser would cut short."""
+    return _run(question, "thought]")
+
+
 def chat_optional(question: str) -> str:
     """The framework's field is optional in the schema."""
     return _run(question, "thought", optional=True)

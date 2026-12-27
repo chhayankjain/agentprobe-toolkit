@@ -292,3 +292,30 @@ def test_no_model_found_still_lists_the_blocked_connections() -> None:
     assert out.returncode == 2, out.stdout + out.stderr
     assert "never called a chat model" in out.stderr
     assert _blocked_hosts(out.stderr) == {"telemetry.example.com"}
+
+
+def test_extra_tool_args_flag_and_hint() -> None:
+    target, registry = "tests._extra_args_app:chat", "tests._extra_args_app:TOOLS"
+    without = cli(target, Q, "--tools-from", registry)
+    assert without.returncode == 1
+    assert "add --extra-tool-args thought." in without.stdout
+    with_flag = cli(target, Q, "--tools-from", registry, "--extra-tool-args", "thought")
+    assert with_flag.returncode == 0, with_flag.stdout
+    assert "--extra-tool-args thought" in with_flag.stdout  # kept in the init line
+
+
+def test_an_odd_field_name_never_stops_the_report(tmp_path) -> None:
+    # The tip is advice: a field name with a bracket or a leading dash is named correctly,
+    # and the JSON report is written whatever the tip parser makes of it.
+    out_path = tmp_path / "report.json"
+    out = cli(
+        "tests._extra_args_app:chat_bracket",
+        Q,
+        "--tools-from",
+        "tests._extra_args_app:TOOLS",
+        "--json",
+        str(out_path),
+    )
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert out_path.is_file()
+    assert "add --extra-tool-args 'thought]'." in out.stdout

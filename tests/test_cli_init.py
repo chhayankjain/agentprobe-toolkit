@@ -249,3 +249,67 @@ def test_pushes_to_the_default_branch_run_the_workflow(
 def test_without_git_the_branch_is_main(project: Path) -> None:
     assert _init_main("my_app:chat", "q") == 0
     assert _workflow(project)[True]["push"]["branches"] == ["main"]
+
+
+# ---- values that look like options, or break Python, and the pinned release -----------
+
+
+@pytest.mark.parametrize(
+    ("argv", "want"),
+    [
+        # A value that starts with "-" is joined with "=", or argparse reads it as an option.
+        (
+            ["my_app:chat", "q", "--extra-tool-args=-thought", "--include=-x"],
+            ["my_app:chat", "q", "--include=-x", "--extra-tool-args=-thought"],
+        ),
+        # A question that starts with "-" comes after "--".
+        (
+            ["my_app:chat", "--", "-5 apples: how many?"],
+            ["--", "my_app:chat", "-5 apples: how many?"],
+        ),
+    ],
+)
+def test_the_command_init_writes_parses_back_to_the_same_settings(
+    argv: list[str], want: list[str]
+) -> None:
+    from agentprobe._cli import parser
+
+    args = _init.parser().parse_args(argv)
+    tokens = _init.sweep_args(args)
+    assert tokens == want
+    again = parser().parse_args(tokens)
+    for name in ("target", "question", "include", "extra_tool_args"):
+        assert getattr(again, name) == getattr(args, name), name
+
+
+def test_a_question_python_would_misread_stays_data(project: Path) -> None:
+    # Triple quotes and a backslash escape in a docstring would break or change the file.
+    q = 'Say """hi""" and \\N{BOGUS} please'
+    assert _init_main("my_app:chat", q, "--extra-tool-args", 'th"""ought') == 0
+    source = (project / "tests/test_agentprobe_sweep.py").read_text()
+    tree = ast.parse(source)  # it parses
+    doc = ast.get_docstring(tree) or ""
+    assert "BOGUS" not in doc and "ought" not in doc  # no app values in the docstring
+    strings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}
+    assert q in strings and 'th"""ought' in strings  # passed to the command unchanged
+
+
+@pytest.mark.parametrize(
+    ("version", "extra", "warned"),
+    [("1.11.0", False, True), ("1.12.0", True, False), ("1.12.0rc1", False, False)],
+)
+def test_a_release_that_cant_run_the_command_is_named(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+    extra: bool,
+    warned: bool,
+) -> None:
+    import agentprobe
+
+    monkeypatch.setattr(agentprobe, "__version__", version)
+    flags = ["--extra-tool-args", "thought"] if extra else []
+    assert _init_main("my_app:chat", "q", *flags) == 0
+    err = capsys.readouterr().err
+    assert ("older than 1.12.0" in err) is warned, err

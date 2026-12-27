@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -60,21 +61,57 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+#: The first release with ``agentprobe sweep`` and each of its options: a workflow that
+#: pins an older release can't run the command.
+SINCE = {"sweep": (1, 12, 0), "--extra-tool-args": (1, 12, 0)}
+
+
+def flag(name: str, value: str) -> list[str]:
+    """*name* and *value* as command-line tokens. A value that starts with ``-`` is joined
+    with ``=``, or the parser would read it as another option."""
+    return [f"{name}={value}"] if value.startswith("-") else [name, value]
+
+
 def sweep_args(args: argparse.Namespace) -> list[str]:
-    """The ``agentprobe sweep`` arguments these settings stand for."""
-    out = [args.target, args.question]
-    for flag, values in (
+    """The ``agentprobe sweep`` arguments these settings stand for. If the target or the
+    question starts with ``-``, they come last, after ``--``, so neither reads as an option."""
+    options: list[str] = []
+    for name, values in (
         ("--tools-from", args.tools_from),
         ("--include", args.include),
         ("--output-tools", args.output_tools),
+        ("--extra-tool-args", args.extra_tool_args),
     ):
         for v in values:
-            out += [flag, v]
+            options += flag(name, v)
     if args.setup:
-        out += ["--setup", args.setup]
+        options += flag("--setup", args.setup)
     if args.timeout != 120.0:
-        out += ["--timeout", f"{args.timeout:g}"]
-    return out
+        options += ["--timeout", f"{args.timeout:g}"]
+    positional = [args.target, args.question]
+    if any(v.startswith("-") for v in positional):
+        return [*options, "--", *positional]
+    return [*positional, *options]
+
+
+def _release(version: str) -> tuple[int, int, int] | None:
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def too_old(version: str, args: argparse.Namespace) -> str | None:
+    """What the pinned *version* can't run of this command, or None."""
+    have = _release(version)
+    need = [SINCE["sweep"]] + ([SINCE["--extra-tool-args"]] if args.extra_tool_args else [])
+    first = max(need)
+    if have is None or have >= first:
+        return None
+    return (
+        f"agentprobe-toolkit {version} (this install) is older than "
+        f"{'.'.join(map(str, first))}, the first release whose `agentprobe sweep` takes "
+        "these settings, so the workflow, which installs this version, can't run the "
+        "command. Run init again with that release or later installed"
+    )
 
 
 def default_branch(root: Path) -> str:
@@ -128,8 +165,10 @@ def test_file(args: argparse.Namespace) -> str:
 
 It runs `agentprobe sweep` with the settings below, in its own process and offline (dummy
 provider keys, no network but loopback), so it reports here exactly what the command
-reports. To see the full report: {shlex.join(["agentprobe", "sweep", *sweep_args(args)])}
+reports. The command, to see the full report, is in the comment below.
 """
+
+# {shlex.join(["agentprobe", "sweep", *sweep_args(args)])}
 
 import subprocess
 import sys
@@ -254,6 +293,9 @@ def main(argv: Sequence[str]) -> int:
     branch = args.branch or default_branch(root)
     workflow_path.write_text(workflow(args, __version__, digest, install, branch), encoding="utf-8")
     print(f"Wrote {test_path.relative_to(root)} and {workflow_path.relative_to(root)}.")
+    old = too_old(__version__, args)
+    if old:
+        print(f"Warning: {old}.", file=sys.stderr)
     if not digest:
         print(
             f"Warning: no wheel hash for agentprobe-toolkit {__version__} on PyPI; the workflow "

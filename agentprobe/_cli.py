@@ -10,10 +10,13 @@ fail at the guard, and the report lists every blocked attempt.
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib
 import inspect
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -96,6 +99,14 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
         default=[],
         metavar="NAME",
         help="a forced function that is an output schema with no code behind it",
+    )
+    p.add_argument(
+        "--extra-tool-args",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="an argument the app adds to every tool schema and removes before the call "
+        "(such as thought); repeat for several",
     )
     p.add_argument(
         "--setup",
@@ -187,6 +198,26 @@ def _agent(obj: Any, spec: str) -> Any:
     )
 
 
+#: The list a report suggests (``declare extra_tool_args=['thought']``): a Python list of
+#: string literals, quotes and brackets inside the names included.
+_DECLARE = re.compile(
+    r"declare extra_tool_args=(\[(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^\]'\"])*\])"
+)
+
+
+def _declared_names(text: str) -> list[str]:
+    """The field names the report suggests declaring, or [] if it suggests none or the
+    list can't be read (the tip is advice: it never stops the report)."""
+    m = _DECLARE.search(text)
+    if not m:
+        return []
+    try:
+        names = ast.literal_eval(m.group(1))
+    except (ValueError, SyntaxError):
+        return []
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
 def _next_steps(report: Any, args: argparse.Namespace) -> list[str]:
     tips = []
     text = str(report)
@@ -199,6 +230,15 @@ def _next_steps(report: Any, args: argparse.Namespace) -> list[str]:
         tips.append(
             "The agent forces a finishing function: if it's an output schema with no code, "
             "add --output-tools NAME (the report names it)."
+        )
+    names = _declared_names(text)
+    if names and not args.extra_tool_args:
+        from agentprobe._init import flag
+
+        flags = shlex.join([t for n in names for t in flag("--extra-tool-args", n)])
+        tips.append(
+            "A tool schema has a field besides the function's parameters: if the app adds it "
+            f"to every tool and removes it before the call, and only then, add {flags}."
         )
     return tips
 
@@ -267,6 +307,8 @@ def _child(args: argparse.Namespace) -> int:
         kwargs["include"] = list(args.include)
     if args.output_tools:
         kwargs["output_tools"] = list(args.output_tools)
+    if args.extra_tool_args:
+        kwargs["extra_tool_args"] = list(args.extra_tool_args)
     try:
         report = sweep(agent, args.question, **kwargs)
     except ProbeError as exc:
@@ -285,17 +327,15 @@ def _child(args: argparse.Namespace) -> int:
     if args.table:
         print()
         print(report.table())
+    if args.json:
+        report.save(args.json)
     for tip in _next_steps(report, args):
         print(f"\nNext: {tip}")
     if not args.allow_network:
-        import shlex
-
         from agentprobe._init import sweep_args
 
         when = "Keep this sweep in CI" if report.ok and not report.gaps else "Once it passes"
         print(f"\n{when}: {shlex.join(['agentprobe', 'init', *sweep_args(args)])}")
-    if args.json:
-        report.save(args.json)
     try:
         report.assert_ok()
     except AssertionError:

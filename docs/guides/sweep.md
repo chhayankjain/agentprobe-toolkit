@@ -39,7 +39,7 @@ agentprobe sweep my_app.agent:support_agent.run "Where is order 42?" --tools-fro
 `TARGET` is the function that answers a question (`module:function`), or an object's method
 (`module:object.method`); an object with `invoke()` or `run()` is called through it. The options
 are the same as `sweep()`'s: `--tools-from` and `--include` (repeat them), `--output-tools`,
-`--timeout`; `--setup module:function` runs first, to install the app's own test doubles;
+`--extra-tool-args`, `--timeout`; `--setup module:function` runs first, to install the app's own test doubles;
 `--json PATH` also saves the report; `--table` prints every scenario. `python -m agentprobe sweep`
 works too.
 
