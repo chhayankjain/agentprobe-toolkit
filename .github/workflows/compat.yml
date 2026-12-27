@@ -11,11 +11,22 @@ on:
     - cron: "0 7 * * *" # daily, 07:00 UTC
   workflow_dispatch:
   # A change to this workflow or to the declared versions is checked before it merges.
+  # expected_changes.txt only lists the previous release's tests that may fail (CI's
+  # previous-release job reads it); these jobs don't use it, so editing it alone doesn't
+  # start them.
   pull_request:
     paths:
       - .github/workflows/compat.yml
       - .github/compat/**
+      - "!.github/compat/expected_changes.txt"
       - pyproject.toml
+
+# A newer push to the same pull request supersedes this run: the old run is cancelled,
+# and the new commit still gets every job. The nightly and manual runs each get a group
+# of their own, so they always run to the end.
+concurrency:
+  group: compat-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

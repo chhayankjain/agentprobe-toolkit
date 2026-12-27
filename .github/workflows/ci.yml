@@ -10,6 +10,13 @@ on:
   # before anything is built or published (see release.yml).
   workflow_call:
 
+# A newer push to the same pull request supersedes this run: the old run is cancelled,
+# and the new commit still gets every job. Pushes to main and release runs (called from
+# release.yml) each get a group of their own, so they always run to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -19,7 +26,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        # A pull request into main runs the oldest supported Python, the newest stable one
+        # and the newest one (3.11, 3.14, 3.15); 3.12 is also covered there, by the macOS
+        # job and every other job here. Pushes to main, pull requests into release/*, and
+        # release runs (called from release.yml) run all five, so nothing is released
+        # untested on any version.
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && !startsWith(github.base_ref, 'release/') && '["3.11", "3.14", "3.15"]' || '["3.11", "3.12", "3.13", "3.14", "3.15"]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,25 +61,26 @@ jobs:
         # including the offline example suites below.
         # AGENTPROBE_REQUIRE_CLIENTS: the scripted-model client tests (OpenAI SDK,
         # pydantic-ai) must run here, never skip.
-        # Coverage is measured on one Python version (3.12); the report is uploaded and
-        # the run fails below the floor set in pyproject.toml ([tool.coverage.report]).
+        # Coverage is measured on one Python version (3.14, which every run has); the
+        # report is uploaded and the run fails below the floor set in pyproject.toml
+        # ([tool.coverage.report]).
         env:
           AGENTPROBE_REQUIRE_CLIENTS: "1"
-          COVERAGE_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=term --cov-report=xml' || '' }}
+          COVERAGE_ARGS: ${{ matrix.python-version == '3.14' && '--cov --cov-report=term --cov-report=xml' || '' }}
         run: nox -s tests --python ${{ matrix.python-version }}
 
       - name: Coverage summary
-        if: matrix.python-version == '3.12' && always() && hashFiles('coverage.xml') != ''
+        if: matrix.python-version == '3.14' && always() && hashFiles('coverage.xml') != ''
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import xml.etree.ElementTree as ET
           root = ET.parse("coverage.xml").getroot()
           line, branch = float(root.get("line-rate")), float(root.get("branch-rate"))
-          print(f"### Coverage\n\nLines {line:.1%}, branches {branch:.1%} (offline suite, Python 3.12)")
+          print(f"### Coverage\n\nLines {line:.1%}, branches {branch:.1%} (offline suite, Python 3.14)")
           PY
 
       - name: Upload coverage report
-        if: matrix.python-version == '3.12' && always() && hashFiles('coverage.xml') != ''
+        if: matrix.python-version == '3.14' && always() && hashFiles('coverage.xml') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage

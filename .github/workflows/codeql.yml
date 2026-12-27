@@ -8,6 +8,13 @@ on:
   schedule:
     - cron: "0 6 * * 1"  # Weekly on Monday
 
+# A newer push to the same pull request supersedes this run: the old run is cancelled,
+# and the new commit still gets the scan. Pushes to main and the weekly scan each get a
+# group of their own, so they always run to the end.
+concurrency:
+  group: codeql-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   actions: read
   contents: read
