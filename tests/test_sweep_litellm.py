@@ -339,3 +339,28 @@ def test_a_callback_that_runs_on_no_log_requests_is_refused_not_fed():
         ),
     )
     assert "[]" in out.split(" ", 1)[1] and "pass" not in out, out
+
+
+def test_a_scripted_reply_counts_as_returned_once_litellms_response_is_built():
+    out = run(
+        """
+        import litellm
+        from agentprobe import _intercept
+
+        real, at_build = _intercept._payload, []
+
+        def payload(message, model_name):
+            at_build.append([t[1] for t in model._order._timeline.values()])
+            return real(message, model_name)
+
+        _intercept._payload = payload
+        with probe() as p:
+            model = p.model(script.reply("Hi"))
+            with p.intercept(model):
+                result = p.run(lambda q: litellm.completion(
+                    model="gpt-4o-mini", messages=[{"role": "user", "content": q}]
+                ).choices[0].message.content, "Hello?")
+        print(result.answer, at_build, [t[1] is not None for t in result._timeline.values()])
+        """
+    )
+    assert out == "Hi [[None]] [True]"

@@ -62,7 +62,7 @@ import time
 import uuid
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from agentprobe._messages import (
     Message,
@@ -378,6 +378,10 @@ class _State:
 _STATE = _State()
 
 
+def _as_is(message: Any) -> Any:
+    return message
+
+
 class _Route:
     """Where an intercepted chat-model request is served from."""
 
@@ -400,15 +404,51 @@ class _Route:
                 f"to leave chat models alone; got {type(model).__name__}"
             )
 
-    def result(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
-        """The reply message: a LangChain ``AIMessage`` or a :class:`Message`, which
-        each front end turns into its own response."""
+    def result(
+        self,
+        owner: Any,
+        messages: list[Any],
+        kwargs: dict[str, Any],
+        build: Callable[[Any], Any] = _as_is,
+    ) -> Any:
+        """The reply message (a LangChain ``AIMessage`` or a :class:`Message`), passed
+        through *build* when given: a front end that turns it into its own response object
+        builds it here, so a scripted reply counts as returned only once it's built."""
+        built, returned = self.parts(owner, messages, kwargs, build)
+        returned()
+        return built
+
+    def parts(
+        self,
+        owner: Any,
+        messages: list[Any],
+        kwargs: dict[str, Any],
+        build: Callable[[Any], Any] = _as_is,
+    ) -> tuple[Any, Callable[[], None]]:
+        """:meth:`result` without recording the reply as returned: the caller runs the
+        function it gets back just before handing the reply to the app (after any streaming
+        callbacks and the response it builds around the reply)."""
+        return self._parts(owner, messages, kwargs, build)
+
+    def _parts(
+        self,
+        owner: Any,
+        messages: list[Any],
+        kwargs: dict[str, Any],
+        build: Callable[[Any], Any],
+        abandoned: threading.Event | None = None,
+    ) -> tuple[Any, Callable[[], None]]:
+        """The built reply, and the function that records it as returned: the caller runs
+        it just before handing the reply to the app."""
         if self._chat is not None:
-            return self._chat._serve(list(messages), kwargs).generations[0].message
+            return cast(
+                tuple[Any, Callable[[], None]],
+                self._chat._serve_parts(list(messages), kwargs, abandoned, build),
+            )
         if self._script is not None:
-            return _serve_script(self._script, list(messages), kwargs)
+            return _serve_script(self._script, list(messages), kwargs, abandoned, build)
         assert self._respond is not None
-        return self._respond(owner, list(messages), kwargs)
+        return build(self._respond(owner, list(messages), kwargs)), _no_op
 
     @property
     def script(self) -> Any:
@@ -419,28 +459,42 @@ class _Route:
         """The scripted step the next request gets has computed arguments."""
         return self.script is not None and bool(self.script._next_step_computes())
 
-    async def aresult(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
+    async def aresult(
+        self,
+        owner: Any,
+        messages: list[Any],
+        kwargs: dict[str, Any],
+        build: Callable[[Any], Any] = _as_is,
+    ) -> Any:
         """:meth:`result` for an async caller. A scripted step whose arguments are computed
         runs the user's function, which may block: it runs off the event loop, so the run's
         deadline can still fire, and a reply the caller stopped waiting for is recorded as
-        late, not served (as the scripted LangChain model does on its own)."""
+        late, not served (as the scripted LangChain model does on its own). Its reply counts
+        as returned once the event loop has it back, not when the worker thread is done."""
+        built, returned = await self.aparts(owner, messages, kwargs, build)
+        returned()
+        return built
+
+    async def aparts(
+        self,
+        owner: Any,
+        messages: list[Any],
+        kwargs: dict[str, Any],
+        build: Callable[[Any], Any] = _as_is,
+    ) -> tuple[Any, Callable[[], None]]:
+        """:meth:`aresult` without recording the reply as returned (see :meth:`parts`)."""
         script = self._chat.script if self._chat is not None else self._script
         if script is None or not script._next_step_computes():
-            return self.result(owner, messages, kwargs)
+            return self.parts(owner, messages, kwargs, build)
         abandoned = threading.Event()
         try:
-            return await asyncio.to_thread(self._serve_waiting, list(messages), kwargs, abandoned)
+            parts: tuple[Any, Callable[[], None]] = await asyncio.to_thread(
+                self._parts, owner, list(messages), kwargs, build, abandoned
+            )
         except asyncio.CancelledError:
             abandoned.set()
             raise
-
-    def _serve_waiting(
-        self, messages: list[Any], kwargs: dict[str, Any], abandoned: threading.Event
-    ) -> Any:
-        if self._chat is not None:
-            return self._chat._serve(messages, kwargs, abandoned).generations[0].message
-        assert self._script is not None
-        return _serve_script(self._script, messages, kwargs, abandoned)
+        return parts
 
 
 def _serve_script(
@@ -448,18 +502,20 @@ def _serve_script(
     messages: list[Any],
     kwargs: dict[str, Any],
     abandoned: threading.Event | None = None,
-) -> Message:
-    """A scripted model's reply without LangChain: the same core its LangChain model and
-    its server use."""
+    build: Callable[[Any], Any] = _as_is,
+) -> tuple[Any, Callable[[], None]]:
+    """A scripted model's reply without LangChain (the same core its LangChain model and
+    its server use), built by *build*, and the function that records it as returned. A
+    reply whose build fails was never returned."""
     normalized = [normalize(m) for m in messages]
     tools = tool_names(kwargs.get("tools"))
     if not normalized:
         raise script._reject_unsupported([], tools, "langchain", "the request has no messages")
-    _, served = script._begin(normalized, tools, "langchain", abandoned=abandoned)
+    record, served = script._begin(normalized, tools, "langchain", abandoned=abandoned)
     try:
         if served.exception is not None:
             raise served.exception
-        return from_served(served)
+        return build(from_served(served)), functools.partial(script._handed_back, record)
     finally:
         script._end()
 
@@ -878,8 +934,12 @@ def _litellm_setup(original: Any) -> Any:
             for k in ("tools", "tool_choice", "response_format", "parallel_tool_calls")
             if _given(call_kwargs.get(k))
         }
-        message = scope.route.result(LiteLLM(), from_openai(messages), request)
-        response = sys.modules["litellm"].ModelResponse(**_payload(message, model))
+        response = scope.route.result(
+            LiteLLM(),
+            from_openai(messages),
+            request,
+            lambda m: sys.modules["litellm"].ModelResponse(**_payload(m, model)),
+        )
         # LiteLLM's cache is checked after this hook: a cached reply would replace the
         # scripted one while the call log says it was served, and the scripted reply would
         # be stored for later real calls. Neither read nor write it for this request.
@@ -1148,47 +1208,63 @@ def _install() -> None:
             return None, kwargs
 
         def model_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
-            """(True, reply) when the scripted model or policy answers; else (False, None)."""
+            """(True, (reply, returned)) when the scripted model or policy answers, else
+            (False, None). The caller runs ``returned`` just before handing the reply back."""
             route, kwargs = model_target(self, kwargs)
             if route is None:
                 return False, None
-            return True, route.result(self, messages, kwargs)
+            return True, route.parts(self, messages, kwargs)
 
         async def amodel_call(self: Any, messages: Any, kwargs: dict[str, Any]) -> tuple[bool, Any]:
             route, kwargs = model_target(self, kwargs)
             if route is None:
                 return False, None
-            return True, await route.aresult(self, messages, kwargs)
+            return True, await route.aparts(self, messages, kwargs)
 
         def _generate_with_cache(
             self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
         ) -> Any:
-            handled, message = model_call(self, messages, kwargs)
+            handled, parts = model_call(self, messages, kwargs)
             if handled:
+                message, returned = parts
+                result = _chat_result(message)
                 if _streams(self, run_manager, async_api=False, kwargs=kwargs):
                     text, chunk = _token(message)
+                    # The callback can act on the tool call before the hook returns.
+                    returned()
                     run_manager.on_llm_new_token(text, chunk=chunk)
-                return _chat_result(message)
+                else:
+                    returned()
+                return result
             return generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
 
         async def _agenerate_with_cache(
             self: Any, messages: list[Any], stop: Any = None, run_manager: Any = None, **kwargs: Any
         ) -> Any:
-            handled, message = await amodel_call(self, messages, kwargs)
+            handled, parts = await amodel_call(self, messages, kwargs)
             if handled:
+                message, returned = parts
+                result = _chat_result(message)
                 if _streams(self, run_manager, async_api=True, kwargs=kwargs):
                     text, chunk = _token(message)
+                    # The callback can act on the tool call before the hook returns.
+                    returned()
                     await run_manager.on_llm_new_token(text, chunk=chunk)
-                return _chat_result(message)
+                else:
+                    returned()
+                return result
             return await agenerate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
 
         def stream(
             self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
         ) -> Any:
             messages = self._convert_input(input).to_messages()
-            handled, message = model_call(self, messages, kwargs)
+            handled, parts = model_call(self, messages, kwargs)
             if handled:
-                yield _chunk(message)
+                message, returned = parts
+                chunk = _chunk(message)
+                returned()
+                yield chunk
                 return
             yield from stream_original(self, input, config, stop=stop, **kwargs)
 
@@ -1196,9 +1272,12 @@ def _install() -> None:
             self: Any, input: Any, config: Any = None, *, stop: Any = None, **kwargs: Any
         ) -> AsyncIterator[Any]:
             messages = self._convert_input(input).to_messages()
-            handled, message = await amodel_call(self, messages, kwargs)
+            handled, parts = await amodel_call(self, messages, kwargs)
             if handled:
-                yield _chunk(message)
+                message, returned = parts
+                chunk = _chunk(message)
+                returned()
+                yield chunk
                 return
             async for item in astream_original(self, input, config, stop=stop, **kwargs):
                 yield item
@@ -1299,15 +1378,19 @@ def _install() -> None:
             route = sdk_target(kwargs)
             if route is None:
                 return False, None
-            message = route.result(self, *_openai_request(kwargs))
-            return True, _openai_response(message, kwargs, parse=parse)
+            messages, request = _openai_request(kwargs)
+            return True, route.result(
+                self, messages, request, lambda m: _openai_response(m, kwargs, parse=parse)
+            )
 
         async def sdk_acall(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
             route = sdk_target(kwargs)
             if route is None:
                 return False, None
-            message = await route.aresult(self, *_openai_request(kwargs))
-            return True, _openai_response(message, kwargs, parse=parse)
+            messages, request = _openai_request(kwargs)
+            return True, await route.aresult(
+                self, messages, request, lambda m: _openai_response(m, kwargs, parse=parse)
+            )
 
         def oa_create(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, False)

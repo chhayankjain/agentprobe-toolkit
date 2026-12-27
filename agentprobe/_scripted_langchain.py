@@ -7,8 +7,9 @@ extra). Not streaming.
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
@@ -38,6 +39,10 @@ def _ai_message(served: Served) -> AIMessage:
     message = to_langchain(from_served(served))
     assert isinstance(message, AIMessage)
     return message
+
+
+def _chat_result(message: AIMessage) -> ChatResult:
+    return ChatResult(generations=[ChatGeneration(message=message)])
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -70,16 +75,32 @@ class ScriptedChatModel(BaseChatModel):
         kwargs: dict[str, Any],
         abandoned: threading.Event | None = None,
     ) -> ChatResult:
+        result, returned = self._serve_parts(messages, kwargs, abandoned, _chat_result)
+        returned()
+        chat_result: ChatResult = result
+        return chat_result
+
+    def _serve_parts(
+        self,
+        messages: list[BaseMessage],
+        kwargs: dict[str, Any],
+        abandoned: threading.Event | None,
+        build: Callable[[AIMessage], Any],
+    ) -> tuple[Any, Callable[[], None]]:
+        """The reply built by *build*, and the function that records it as returned: run
+        just before the reply reaches the caller. A reply whose build fails was never
+        returned."""
         normalized = [_normalize(m) for m in messages]
         if not normalized:
             raise self._unsupported(messages, kwargs, "the request has no messages")
-        _, served = self.script._begin(
+        record, served = self.script._begin(
             normalized, _tool_names(kwargs.get("tools")), "langchain", abandoned=abandoned
         )
         try:
             if served.exception is not None:
                 raise served.exception
-            return ChatResult(generations=[ChatGeneration(message=_ai_message(served))])
+            built = build(_ai_message(served))
+            return built, functools.partial(self.script._handed_back, record)
         finally:
             self.script._end()
 
@@ -223,10 +244,16 @@ class ScriptedChatModel(BaseChatModel):
         # stops waiting first, the request is recorded as late, not served.
         abandoned = threading.Event()
         try:
-            return await asyncio.to_thread(self._serve, messages, kwargs, abandoned)
+            result, returned = await asyncio.to_thread(
+                self._serve_parts, messages, kwargs, abandoned, _chat_result
+            )
         except asyncio.CancelledError:
             abandoned.set()
             raise
+        # Returned once the event loop has it: a cancelled wait never hands it back.
+        returned()
+        chat_result: ChatResult = result
+        return chat_result
 
 
 __all__ = ["ScriptedChatModel"]

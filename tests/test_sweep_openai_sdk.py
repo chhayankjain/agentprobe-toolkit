@@ -369,3 +369,67 @@ def test_batch_matching_sees_through_redaction_without_revealing_it(repeat, stat
     shown = str(report) + report.table() + result.detail
     assert "test@example.com" not in shown  # the email the sweep sent stays redacted
     assert REAL_RUNS == []
+
+
+CHECK_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "check",
+        "parameters": {"type": "object", "properties": {"v": {"type": "string"}}},
+    },
+}
+
+
+@pytest.mark.parametrize("asynchronous,computed", [(False, False), (True, False), (True, True)])
+def test_a_scripted_reply_counts_as_returned_once_the_sdk_response_is_built(
+    monkeypatch, asynchronous, computed
+):
+    # Until the SDK's response object exists the app can't see the reply's call ID, so the
+    # delivery check must not count it as returned yet (computed steps build theirs on a
+    # worker thread, and count once the event loop has it back).
+    real = _intercept._openai_response
+    at_build: list[list[int | None]] = []
+
+    def build(message, kwargs, *, parse):
+        at_build.append([ticks[1] for ticks in model._order._timeline.values()])
+        return real(message, kwargs, parse=parse)
+
+    monkeypatch.setattr(_intercept, "_openai_response", build)
+    request = {"model": "m", "tools": [CHECK_TOOL]}
+
+    async def ask_async(q):
+        r = await aclient.chat.completions.create(
+            messages=[{"role": "user", "content": q}], **request
+        )
+        return r.choices[0].message.tool_calls[0].id
+
+    def ask(q):
+        r = client.chat.completions.create(messages=[{"role": "user", "content": q}], **request)
+        return r.choices[0].message.tool_calls[0].id
+
+    args = (lambda received: {"v": "a"}) if computed else {"v": "a"}
+    with probe() as p:
+        model = p.model(script.tool_call("check", args, id="c1"))
+        with p.intercept(model):
+            r = asyncio.run(p.arun(ask_async, "q")) if asynchronous else p.run(ask, "q")
+    assert r.answer == "c1"
+    assert at_build == [[None]]
+    assert [ticks[1] is not None for ticks in r._timeline.values()] == [True]
+
+
+def test_a_reply_whose_sdk_response_fails_to_build_was_never_returned(monkeypatch):
+    def broken(message, kwargs, *, parse):
+        raise RuntimeError("could not build the response")
+
+    monkeypatch.setattr(_intercept, "_openai_response", broken)
+    with probe(enforce=False) as p:
+        model = p.model(script.tool_call("check", {"v": "a"}, id="c1"))
+        with p.intercept(model):
+            r = p.run(
+                lambda q: client.chat.completions.create(
+                    model="m", messages=[{"role": "user", "content": q}], tools=[CHECK_TOOL]
+                ),
+                "q",
+            )
+    assert isinstance(r.exception, RuntimeError)
+    assert [ticks[1] for ticks in r._timeline.values()] == [None]

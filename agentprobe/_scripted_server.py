@@ -395,9 +395,15 @@ def _handler_for(script: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             except ModelCallRejected as exc:
                 return self._reject(exc)
             try:
-                self._send(200, _completion(served, record.index, str(body.get("model") or "")))
+                completion = _completion(served, record.index, str(body.get("model") or ""))
+                # Recorded before the write: once the bytes are out, the client can act on
+                # the reply. Early only makes a reused ID unassessed; late could pass it.
+                script._handed_back(record)
             finally:
                 script._end()
+            # The client can start its next request as soon as the body arrives.
+            # Release the script before publishing the completed response.
+            self._send(200, completion)
 
         def _other(self) -> None:
             # Record the rejection first and never read the body: an unsupported

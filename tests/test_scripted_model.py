@@ -7,6 +7,7 @@ for the intended reason, next to the case that passes.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import http.client
 import json
 import socket
@@ -521,7 +522,11 @@ class TestModelFaults:
     def test_ordinary_script_preserves_batch_behavior(self):
         with probe() as p:
             m = p.model(script.repeat(script.reply("ok"), times=2))
-            results = m.langchain().batch(["one", "two"])
+            # One at a time: batch() otherwise sends both requests at once from a thread
+            # pool, and one arriving while the other's reply is still being built is
+            # rejected with ScriptOverlap (scripts are sequential; that rule has its own
+            # test below). Left to the threads, the outcome depended on timing.
+            results = m.langchain().batch(["one", "two"], config={"max_concurrency": 1})
         assert [r.content for r in results] == ["ok", "ok"]
         assert [r.outcome for r in m.calls] == ["served", "served"]
 
@@ -864,6 +869,265 @@ class TestCallSelection:
                     "check", args={"v": "a"}, occurrence=occurrence, contains="ok", required=False
                 )
                 assert r.assertions[-1].status == ("unassessed" if other_id == "dup" else expected)
+
+    @pytest.mark.parametrize("returned_before_follow_up", [False, True])
+    def test_id_reuse_counts_from_when_the_other_call_was_returned(self, returned_before_follow_up):
+        # Model A starts first, but its call (same ID) comes back only when released.
+        # Only a call returned before B's follow-up request could be the one whose
+        # result B received; one that started earlier but came back later couldn't.
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(seen):
+            entered.set()
+            assert release.wait(5)
+            return {"v": "a"}
+
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", slow, id="dup")).langchain()
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    pending = pool.submit(a.invoke, "a first")
+                    try:
+                        assert entered.wait(5)
+                        issued = b.invoke("b")
+                        if returned_before_follow_up:
+                            release.set()
+                            pending.result(5)
+                        b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                    finally:
+                        release.set()
+                    pending.result(5)
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_no_crash()
+        for occurrence in (None, 1):
+            r.assert_tool_result_delivered(
+                "check", args={"v": "b"}, occurrence=occurrence, contains="ok", required=False
+            )
+            expected = "unassessed" if returned_before_follow_up else "pass"
+            assert r.assertions[-1].status == expected, r.assertions[-1]
+        # Which call came first is still by request start: A started first.
+        r.assert_model_received("a first", before_call="check", occurrence=1)
+
+    @pytest.mark.parametrize("returned_before_follow_up", [False, True])
+    def test_id_reuse_counts_once_the_response_is_built(
+        self, monkeypatch, returned_before_follow_up
+    ):
+        # Model A's response is held while LangChain builds it: until it's built, the
+        # app can't see A's call ID, so B's result can only be for B's call.
+        entered, release = threading.Event(), threading.Event()
+        real = _scripted_langchain._ai_message
+
+        def held(served):
+            if threading.current_thread().name.startswith("model-a"):
+                entered.set()
+                assert release.wait(5)
+            return real(served)
+
+        monkeypatch.setattr(_scripted_langchain, "_ai_message", held)
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", {"v": "a"}, id="dup")).langchain()
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                with concurrent.futures.ThreadPoolExecutor(1, "model-a") as pool:
+                    pending = pool.submit(a.invoke, "a first")
+                    try:
+                        assert entered.wait(5)
+                        issued = b.invoke("b")
+                        if returned_before_follow_up:
+                            release.set()
+                            pending.result(5)
+                        b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                    finally:
+                        release.set()
+                    pending.result(5)
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_no_crash()
+        r.assert_tool_result_delivered("check", args={"v": "b"}, contains="ok", required=False)
+        expected = "unassessed" if returned_before_follow_up else "pass"
+        assert r.assertions[-1].status == expected, r.assertions[-1]
+
+    def test_a_reused_id_from_an_intercepted_model_counts(self):
+        # Model A serves the way an intercepted SDK call is served without LangChain (the
+        # OpenAI SDK, LiteLLM): its call with the same ID came back before B's follow-up,
+        # so B's result could be for either call.
+        from agentprobe._intercept import _serve_script
+
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", {"v": "a"}, id="dup"))
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                issued = b.invoke("b")
+                _reply, returned = _serve_script(a, [{"role": "user", "content": "a"}], {})
+                returned()
+                b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_no_crash()
+        # The return was recorded, not just assumed by the fail-closed rule.
+        intercepted = next(c for c in r.model_calls if c.model == 1)
+        assert r._timeline[(intercepted.model, intercepted.index)][1] is not None
+        r.assert_tool_result_delivered("check", args={"v": "b"}, contains="ok", required=False)
+        assert r.assertions[-1].status == "unassessed", r.assertions[-1]
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    def test_an_intercepted_langchain_reply_counts_once_its_result_is_built(
+        self, monkeypatch, asynchronous
+    ):
+        # An intercepted provider class (ChatOpenAI, say): the reply reaches the app as
+        # the ChatResult built around it, so it counts as returned only then.
+        from agentprobe import _intercept
+        from tests.test_intercept import ProviderModel
+
+        real, at_build = _intercept._chat_result, []
+
+        def built(message):
+            at_build.append([t[1] for t in model._order._timeline.values()])
+            return real(message)
+
+        monkeypatch.setattr(_intercept, "_chat_result", built)
+        with probe() as p:
+            model = p.model(script.reply("done"))
+            with p.intercept(model):
+                if asynchronous:
+                    r = asyncio.run(
+                        p.arun(lambda q: _ainvoke_text(ProviderModel(), q), "q", timeout=5)
+                    )
+                else:
+                    r = p.run(lambda q: ProviderModel().invoke(q).content, "q")
+        assert r.answer == "done"
+        assert at_build == [[None]]
+        assert [t[1] is not None for t in r._timeline.values()] == [True]
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    def test_a_streaming_callback_sees_the_tool_call_after_handoff(self, monkeypatch, asynchronous):
+        from agentprobe import _intercept
+        from tests.test_intercept import ProviderModel
+
+        monkeypatch.setattr(_intercept, "_streams", lambda *args, **kwargs: True)
+        seen = []
+
+        class Manager:
+            def on_llm_new_token(self, text, *, chunk):
+                assert chunk.message.tool_calls[0]["id"] == "dup"
+                seen.append([t[1] is not None for t in model._order._timeline.values()])
+
+        class AsyncManager:
+            async def on_llm_new_token(self, text, *, chunk):
+                Manager().on_llm_new_token(text, chunk=chunk)
+
+        with probe() as p:
+            model = p.model(script.tool_call("check", {}, id="dup"))
+            with p.intercept(model):
+                provider = ProviderModel()
+                messages = [HumanMessage("q")]
+                if asynchronous:
+                    asyncio.run(
+                        provider._agenerate_with_cache(messages, run_manager=AsyncManager())
+                    )
+                else:
+                    provider._generate_with_cache(messages, run_manager=Manager())
+        assert seen == [[True]]
+
+    def test_a_cancelled_async_wait_never_counts_as_returned(self, monkeypatch):
+        # Pause after the call is recorded but before the worker can return its reply.
+        from agentprobe import _scripted_langchain
+
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        build = _scripted_langchain._chat_result
+
+        def held(message):
+            entered.set()
+            try:
+                assert release.wait(5)
+                return build(message)
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(_scripted_langchain, "_chat_result", held)
+        with probe(enforce=False) as p:
+            m = p.model(script.tool_call("check", lambda seen: {"v": "a"}, id="dup")).langchain()
+
+            async def agent(_):
+                task = asyncio.ensure_future(m.ainvoke("a"))
+                try:
+                    assert await asyncio.to_thread(entered.wait, 5)
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                finally:
+                    release.set()
+                assert await asyncio.to_thread(finished.wait, 5)
+                return "done"
+
+            r = asyncio.run(p.arun(agent, "q", timeout=10))
+        assert r.answer == "done"
+        assert [t[1] for t in r._timeline.values()] == [None]
+
+    def test_a_call_read_through_calls_counts_before_its_response_is_built(self):
+        # Model A's reply is still being built, but a harness reads A's call (and its ID)
+        # through the public calls and acts on it before B's follow-up: B's result could
+        # be for either call.
+        from agentprobe._intercept import _serve_script
+
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", {"v": "a"}, id="dup"))
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                issued = b.invoke("b")
+                _reply, returned = _serve_script(a, [{"role": "user", "content": "a"}], {})
+                assert a.calls[-1].returned_tool_calls[0]["id"] == "dup"  # read mid-flight
+                b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                returned()  # A's front end hands its reply back only now
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_no_crash()
+        r.assert_tool_result_delivered("check", args={"v": "b"}, contains="ok", required=False)
+        assert r.assertions[-1].status == "unassessed", r.assertions[-1]
+
+    @pytest.mark.parametrize("read", ["calls", "_snapshot"])
+    def test_only_a_public_read_of_calls_counts_as_visible(self, read):
+        # The same sequence, read through AgentProbe's own snapshot (what reports use)
+        # or not read at all: A's call wasn't visible before B's follow-up, so B's
+        # result can only be for B's call.
+        from agentprobe._intercept import _serve_script
+
+        with probe(enforce=False) as p:
+            a = p.model(script.tool_call("check", {"v": "a"}, id="dup"))
+            b = p.model(
+                script.tool_call("check", {"v": "b"}, id="dup"), script.reply("done")
+            ).langchain()
+
+            def agent(_):
+                issued = b.invoke("b")
+                _reply, returned = _serve_script(a, [{"role": "user", "content": "a"}], {})
+                getattr(a, read)() if read == "_snapshot" else a.calls
+                b.invoke([issued, ToolMessage("ok", tool_call_id="dup")])
+                returned()
+                return "done"
+
+            r = p.run(agent, "q")
+        r.assert_tool_result_delivered("check", args={"v": "b"}, contains="ok", required=False)
+        expected = "unassessed" if read == "calls" else "pass"
+        assert r.assertions[-1].status == expected, r.assertions[-1]
 
     def test_an_earlier_run_cannot_make_a_result_ambiguous(self):
         with probe(enforce=False) as p:
@@ -1268,17 +1532,17 @@ class TestModelReceived:
         with probe(enforce=False) as p:
             a = p.model(script.reply("ok"), script.reply("ok"))
             b = p.model(script.reply("ok"))
-            calls = type(a).calls
+            snapshot = type(a)._snapshot  # how the run's report copies each model's calls
 
             def copy_calls(model):
-                records = calls.__get__(model)
+                records = snapshot(model)
                 if model is a:
                     # A new request arrives after A was copied, before B is copied.
                     a.langchain().invoke("between")
                 return records
 
             with monkeypatch.context() as scoped:
-                scoped.setattr(type(a), "calls", property(copy_calls))
+                scoped.setattr(type(a), "_snapshot", copy_calls)
                 first = p.run(lambda _: a.langchain().invoke("before"), "q")
             second = p.run(lambda _: b.langchain().invoke("after"), "q")
             assert [c.run_index for c in first.model_calls] == [1]
@@ -1602,6 +1866,35 @@ class TestServerFrontEnd:
                 raise RuntimeError("test failed")
         with pytest.raises(OSError), socket.create_connection(("127.0.0.1", port), timeout=1):
             pass
+
+    def test_a_followup_after_the_body_is_sent_is_not_an_overlap(self, monkeypatch):
+        from agentprobe import _scripted_server
+
+        release = threading.Event()
+        make_handler = _scripted_server._handler_for
+
+        def handler(scripted):
+            cls = make_handler(scripted)
+            send = cls._send
+
+            def held(self, status, body):
+                send(self, status, body)
+                if status == 200:
+                    release.wait(5)
+
+            cls._send = held
+            return cls
+
+        monkeypatch.setattr(_scripted_server, "_handler_for", handler)
+        with probe(enforce=False) as p:
+            model = p.model(script.reply("x"))
+            with model.serve() as server:
+                try:
+                    assert post(server.base_url, USER)[0] == 200
+                    status, response = post(server.base_url, USER)
+                finally:
+                    release.set()
+        assert status == 400 and response["error"]["code"] == "exhausted"
 
     def test_exhausted_over_http(self):
         with probe(enforce=False) as p:
@@ -2106,3 +2399,7 @@ class TestReviewGaps:
             assert errors == []
         assert outs == {"first": "A", "second": "B"}
         assert [c.step for c in m.calls] == [1, 2]
+
+
+async def _ainvoke_text(model: Any, question: str) -> str:
+    return str((await model.ainvoke(question)).content)

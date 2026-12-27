@@ -236,13 +236,13 @@ def test_the_structured_output_marker_never_reaches_the_next_request():
     from agentprobe.testing import probe, script
 
     seen: list[dict] = []
-    original = _intercept._Route.result
+    original = _intercept._Route._parts  # every front end's way to a reply
 
-    def spy(self, owner, messages, kwargs):
+    def spy(self, owner, messages, kwargs, *args, **kw):
         seen.append(dict(kwargs))
-        return original(self, owner, messages, kwargs)
+        return original(self, owner, messages, kwargs, *args, **kw)
 
-    _intercept._Route.result = spy
+    _intercept._Route._parts = spy
     try:
         with probe(enforce=False) as p:
             model = p.model(script.reply("ok"), allow_unused=True)
@@ -251,7 +251,7 @@ def test_the_structured_output_marker_never_reaches_the_next_request():
                 ProviderModel().bind_tools([lookup]).invoke([HumanMessage("q")])
                 assert _intercept._STRUCTURED_FORMAT.get() is None
     finally:
-        _intercept._Route.result = original
+        _intercept._Route._parts = original
     assert len(seen) == 1, seen
     assert "ls_structured_output_format" not in seen[0], seen[0]
 

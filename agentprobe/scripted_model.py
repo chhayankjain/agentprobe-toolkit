@@ -268,19 +268,42 @@ def _model_fault_exception(fault: ModelFault) -> BaseException:
 
 
 class _RequestOrder:
-    """One start order shared by the scripted models of a probe."""
+    """One order shared by the scripted models of a probe: when each request started
+    and, on the same counter, when each served response was returned. Private: the
+    reports' ``run_index`` is the start order alone."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._started = 0
         self._records: list[tuple[int, ModelCallRecord]] = []
         self._positions: dict[int, int] = {}
+        # (model, index) -> (start tick, return tick or None), for this run's records.
+        self._timeline: dict[tuple[int, int], tuple[int, int | None]] = {}
         self.owner = object()
 
     def start(self) -> int:
         with self._lock:
             self._started += 1
             return self._started
+
+    def returned(self, record: ModelCallRecord) -> None:
+        """The served response for *record* was built and handed back to the caller (a
+        tick after every request that started before it). The earliest tick wins: a
+        call already made visible another way keeps that tick."""
+        with self._lock:
+            self._started += 1
+            ticks = self._timeline.get((record.model, record.index))
+            if ticks is not None and ticks[1] is None:
+                self._timeline[(record.model, record.index)] = (ticks[0], self._started)
+
+    def visible(self, model: int) -> None:
+        """Every recorded call of *model* is visible from now (its record was read
+        through the public ``calls``), whether or not its front end has returned it."""
+        with self._lock:
+            self._started += 1
+            for key, ticks in self._timeline.items():
+                if key[0] == model and ticks[1] is None:
+                    self._timeline[key] = (ticks[0], self._started)
 
     def record(self, started: int, record: ModelCallRecord) -> None:
         with self._lock:
@@ -293,11 +316,14 @@ class _RequestOrder:
                 pos -= 1
             record.run_index = pos + 1
             self._records.insert(pos, (started, record))
+            self._timeline[(record.model, record.index)] = (started, None)
 
-    def finish_run(self) -> dict[int, int]:
+    def finish_run(self) -> tuple[dict[int, int], dict[tuple[int, int], tuple[int, int | None]]]:
+        """Each model's request count, and this run's timeline; starts the next run."""
         with self._lock:
             self._records.clear()
-            return self._positions.copy()
+            timeline, self._timeline = self._timeline, {}
+            return self._positions.copy(), timeline
 
 
 class ScriptedModel:
@@ -696,6 +722,12 @@ class ScriptedModel:
         with self._lock:
             self._in_flight = False
 
+    def _handed_back(self, record: ModelCallRecord) -> None:
+        """The front end built *record*'s response and is about to hand it to the caller.
+        Called no later than the app can see it (before an HTTP write, say): recording it
+        early only makes a reused call ID unassessed, recording it late could pass it."""
+        self._order.returned(record)
+
     def _reject_unsupported(
         self,
         messages: list[dict[str, Any]],
@@ -735,10 +767,21 @@ class ScriptedModel:
 
     @property
     def calls(self) -> list[ModelCallRecord]:
-        """Snapshot of every request, in arrival order."""
+        """Snapshot of every request, in arrival order. Reading it makes every recorded
+        call visible to the reader (its tool-call IDs included), so the delivery checks
+        count those calls as returned from now, even before their response is built."""
         with self._lock:
-            # Deep copies: editing a report must never rewrite the observations.
-            return [copy.deepcopy(r) for r in self._records]
+            self._order.visible(self._id)
+            return self._snapshot_locked()
+
+    def _snapshot(self) -> list[ModelCallRecord]:
+        """:attr:`calls` for AgentProbe's own reports: reading it shows nothing to the app."""
+        with self._lock:
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> list[ModelCallRecord]:
+        # Deep copies: editing a report must never rewrite the observations.
+        return [copy.deepcopy(r) for r in self._records]
 
     def problems(self) -> list[str]:
         """Gate failures: rejected requests (except late ones) and unused steps."""
