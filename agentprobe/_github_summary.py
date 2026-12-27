@@ -97,6 +97,8 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
         verdict = f"{len(groups)} problem{'s' if len(groups) != 1 else ''} found"
     elif not report.tools:
         verdict = "no tools found"
+    elif gaps:
+        verdict = "incomplete"
     else:
         verdict = "no failures"
     if gaps:

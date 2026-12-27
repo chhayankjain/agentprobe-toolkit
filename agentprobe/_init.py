@@ -84,6 +84,21 @@ def sweep_args(args: argparse.Namespace) -> list[str]:
     ):
         for v in values:
             options += flag(name, v)
+    for name, values in (
+        ("--tools", args.tools),
+        ("--tools-catch-errors", args.tools_catch_errors),
+        ("--overrides", args.overrides),
+    ):
+        for v in values:
+            options += flag(name, v)
+    if args.max_tools != 5:
+        options += ["--max-tools", str(args.max_tools)]
+    if args.max_model_calls != 25:
+        options += ["--max-model-calls", str(args.max_model_calls)]
+    if args.no_followup:
+        options.append("--no-followup")
+    if args.allow_subprocesses:
+        options.append("--allow-subprocesses")
     if args.setup:
         options += flag("--setup", args.setup)
     if args.timeout != 120.0:
@@ -193,14 +208,15 @@ def test_agentprobe_sweep():
         text=True,
         check=False,
     )
-    assert out.returncode == 0, out.stdout + out.stderr
+    # The report is the end of stdout; app logs can run to thousands of lines.
+    assert out.returncode == 0, out.stdout[-8000:] + out.stderr[-2000:]
 '''
 
 
 def workflow(
     args: argparse.Namespace, version: str, digest: str | None, install: str, branch: str = "main"
 ) -> str:
-    command = shlex.join(["python", "-m", "agentprobe", "sweep", *sweep_args(args)])
+    command = shlex.join(sweep_args(args))
     if digest:
         pin = (
             "          # AgentProbe's core has no dependencies: one wheel, pinned by its hash.\n"
@@ -241,14 +257,14 @@ jobs:
           persist-credentials: false
       - uses: {SETUP_PYTHON}
         with:
-          python-version: "{args.python}"
+          python-version: {json.dumps(args.python)}
       - name: Install
         run: |
           {install}
 {pin}
       - name: Sweep
         run: |
-          {command} --json "$RUNNER_TEMP/agentprobe-sweep.json"
+          python -m agentprobe sweep --json "$RUNNER_TEMP/agentprobe-sweep.json" {command}
       - name: Report on the job page
         if: always()
         run: python -m agentprobe summary "$RUNNER_TEMP/agentprobe-sweep.json" || true
@@ -270,11 +286,27 @@ def _unsafe(values: Sequence[str]) -> str | None:
     return None
 
 
+def _shown(path: Path, root: Path) -> str:
+    """*path* relative to *root* when it's inside it, else as given."""
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
 def main(argv: Sequence[str]) -> int:
     from agentprobe import __version__
+    from agentprobe._cli import _more_kwargs
 
     args = parser().parse_args(list(argv))
-    problem = _unsafe([*sweep_args(args), *(v for v in (args.install, args.branch) if v)])
+    try:
+        _more_kwargs(args)
+    except ValueError as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 2
+    problem = _unsafe(
+        [*sweep_args(args), args.python, *(v for v in (args.install, args.branch) if v)]
+    )
     if problem:
         print(f"{PROG}: error: {problem}; change it and run init again", file=sys.stderr)
         return 2
@@ -282,7 +314,7 @@ def main(argv: Sequence[str]) -> int:
     test_path, workflow_path = root / args.test_path, root / args.workflow_path
     existing = [p for p in (test_path, workflow_path) if p.exists()]
     if existing and not args.force:
-        names = ", ".join(str(p.relative_to(root)) for p in existing)
+        names = ", ".join(_shown(p, root) for p in existing)
         print(f"{PROG}: error: {names} already exists; pass --force to overwrite", file=sys.stderr)
         return 2
     digest = wheel_hash(__version__)
@@ -292,13 +324,14 @@ def main(argv: Sequence[str]) -> int:
     test_path.write_text(test_file(args), encoding="utf-8")
     branch = args.branch or default_branch(root)
     workflow_path.write_text(workflow(args, __version__, digest, install, branch), encoding="utf-8")
-    print(f"Wrote {test_path.relative_to(root)} and {workflow_path.relative_to(root)}.")
+    print(f"Wrote {_shown(test_path, root)} and {_shown(workflow_path, root)}.")
     old = too_old(__version__, args)
     if old:
         print(f"Warning: {old}.", file=sys.stderr)
     if not digest:
         print(
-            f"Warning: no wheel hash for agentprobe-toolkit {__version__} on PyPI; the workflow "
+            f"Warning: no wheel hash for agentprobe-toolkit {__version__} could be looked up on "
+            "PyPI (no network here, or no wheel published for it); the workflow "
             "installs it without one. Pin a released version by its hash before relying on it.",
             file=sys.stderr,
         )

@@ -120,3 +120,68 @@ def no_model(question: str) -> str:
     except OSError:
         pass
     return "hello"
+
+
+class InvokeAgent:
+    """An object the CLI calls through invoke(question)."""
+
+    def invoke(self, question: str) -> str:
+        return _loop(question, careful=True)
+
+
+invoke_agent = InvokeAgent()
+
+
+def starts_a_program(question: str) -> str:
+    """Runs a shell command before answering (a tool server, a git call...)."""
+    import subprocess
+
+    try:
+        subprocess.run([sys.executable, "-S", "-c", "pass"], check=True)
+    except PermissionError:
+        pass
+    return _loop(question, careful=True)
+
+
+def no_tools(question: str) -> str:
+    return str(ProviderModel().invoke(question).content)
+
+
+def wrong_signature() -> str:
+    return "this takes no question"
+
+
+def _caught_refusal() -> None:
+    import subprocess
+
+    try:
+        subprocess.run([sys.executable, "-S", "-c", "pass"], check=True)
+    except PermissionError:
+        return
+    raise AssertionError("the helper wasn't refused")
+
+
+def fork_fallback(question: str) -> str:
+    import multiprocessing
+
+    child = multiprocessing.get_context("fork").Process(target=_caught_refusal)
+    child.start()
+    child.join(10)
+    assert child.exitcode == 0
+    return _loop(question, careful=True)
+
+
+def first_turn_raises(question: str, session_id: str) -> str:
+    if question == "Where is order 42?":
+        raise RuntimeError("first turn failed")
+    return _loop(question, careful=True)
+
+
+def bytes_fallback(question: str) -> str:
+    import subprocess
+
+    try:
+        subprocess.run([b"helper-\xff token=sample-private"], check=True)
+    except PermissionError:
+        pass
+    return _loop(question, careful=True)

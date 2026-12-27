@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -180,7 +181,8 @@ def test_agent_resolution() -> None:
             return q
 
     obj = WithInvoke()
-    assert _agent(obj, "x") is obj  # the probe calls invoke() itself
+    # Called through invoke(), as the help says: the sweep calls what it gets.
+    assert _agent(obj, "x") == obj.invoke
     with pytest.raises(LookupError, match="isn't callable"):
         _agent(42, "x")
 
@@ -319,3 +321,440 @@ def test_an_odd_field_name_never_stops_the_report(tmp_path) -> None:
     assert out.returncode == 1, out.stdout + out.stderr
     assert out_path.is_file()
     assert "add --extra-tool-args 'thought]'." in out.stdout
+
+
+# ---- 1.12 re-sweep: the CLI's missing options and messages -------------------------------
+
+
+def test_more_options_reach_sweep() -> None:
+    from agentprobe._cli import _more_kwargs, parser
+
+    args = parser().parse_args(
+        [
+            "m:f",
+            "q",
+            "--max-tools",
+            "9",
+            "--tools",
+            "a",
+            "--tools-catch-errors",
+            " a =Error: tool failed",
+            "--overrides",
+            ' a ={"order_id": "7"}',
+            "--max-model-calls",
+            "40",
+            "--no-followup",
+        ]
+    )
+    assert _more_kwargs(args) == {
+        "max_tools": 9,
+        "tools": ["a"],
+        "tools_catch_errors": {"a": "Error: tool failed"},
+        "overrides": {"a": {"order_id": "7"}},
+        "max_model_calls": 40,
+        "followup": False,
+    }
+    assert _more_kwargs(parser().parse_args(["m:f", "q"])) == {}  # defaults: nothing extra
+
+
+@pytest.mark.parametrize("flag", ["--overrides", "--tools-catch-errors"])
+def test_padded_tool_names_do_not_bypass_duplicate_check(flag: str) -> None:
+    from agentprobe._cli import _more_kwargs, parser
+
+    args = parser().parse_args(["m:f", "q", flag, "a={}", flag, " a ={}"])
+    with pytest.raises(ValueError, match="repeated 'a'"):
+        _more_kwargs(args)
+
+
+@pytest.mark.parametrize("bad", ["a", "a=[1]", "a=not json"])
+def test_a_bad_override_is_a_usage_error(bad: str) -> None:
+    out = cli("tests._cli_app:careful", Q, "--overrides", bad)
+    assert out.returncode == 2 and "--overrides" in out.stderr, out.stderr
+
+
+def test_options_are_kept_by_init() -> None:
+    from agentprobe import _init
+
+    argv = ["m:f", "q", "--max-tools", "9", "--tools", "a", "--no-followup", "--allow-subprocesses"]
+    args = _init.parser().parse_args(argv)
+    tokens = _init.sweep_args(args)
+    assert tokens == [
+        "m:f",
+        "q",
+        "--tools",
+        "a",
+        "--max-tools",
+        "9",
+        "--no-followup",
+        "--allow-subprocesses",
+    ]
+
+
+def test_an_object_with_invoke_is_called_through_it() -> None:
+    out = cli("tests._cli_app:invoke_agent", Q)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_a_program_the_app_starts_is_refused_and_named() -> None:
+    out = cli("tests._cli_app:starts_a_program", Q)
+    # Refused, so the scenarios ran on the app's fallback: not a pass, and no "Keep".
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "tried to start" in out.stdout and "--allow-subprocesses" in out.stdout
+    assert "Not passed" in out.stdout and "Keep this sweep in CI" not in out.stdout
+    allowed = cli("tests._cli_app:starts_a_program", Q, "--allow-subprocesses")
+    assert allowed.returncode == 0 and "tried to start" not in allowed.stdout
+
+
+def test_keep_in_ci_only_when_the_command_passes() -> None:
+    out = cli("tests._cli_app:no_tools", Q)
+    assert out.returncode == 1, out.stdout
+    assert "Keep this sweep in CI" not in out.stdout and "Once it passes" in out.stdout
+
+
+def test_an_agent_that_raises_first_is_named() -> None:
+    out = cli("tests._cli_app:wrong_signature", Q)
+    assert out.returncode == 2
+    assert (
+        "raised" in out.stderr and "before any model request the sweep intercepts" in out.stderr
+    ), out.stderr
+
+
+def test_tools_past_max_tools_get_a_tip() -> None:
+    from agentprobe._cli import _next_steps, parser
+
+    class Report:
+        tools = ["a", "b"]
+        untested_tools = ["c", "d"]
+
+        def __str__(self) -> str:
+            return ""
+
+    report = Report()
+    tips = _next_steps(report, parser().parse_args(["m:f", "q", "--max-tools", "2"]))
+    assert any("add --max-tools 4" in t for t in tips), tips
+
+
+def test_litellm_reads_a_dummy_key_offline() -> None:
+    from agentprobe._cli import DUMMY_ENV
+
+    assert DUMMY_ENV["LITELLM_API_KEY"] == "agentprobe-offline"
+
+
+def test_process_notes_omit_shell_values_and_use_spawn_path() -> None:
+    out = _guarded(
+        """
+        import os
+        try:
+            os.system("PRIVATE=sample-value helper")
+        except PermissionError as exc:
+            print("leaked" if "sample-value" in str(exc) else "kept out")
+        try:
+            os.spawnv(os.P_WAIT, os.path.join("bin", "my helper"), ["my helper"])
+        except PermissionError:
+            pass
+        print(sorted(_netguard.spawns().items()))
+        """
+    )
+    assert out.stdout.split("\n")[:2] == [
+        "kept out",
+        "[('my helper', 1), ('os.system', 1)]",
+    ], out.stdout + out.stderr
+
+
+def _guarded(code: str) -> subprocess.CompletedProcess[str]:
+    """Run *code* in a fresh Python with the subprocess guard installed (an audit hook
+    can't be removed, so never in the test process)."""
+    prelude = "from agentprobe import _netguard\n_netguard.block_processes()\n"
+    return subprocess.run(
+        [sys.executable, "-c", prelude + textwrap.dedent(code)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.spawn* forks on POSIX")
+def test_os_spawn_is_refused_and_recorded_in_this_process() -> None:
+    out = _guarded(
+        """
+        import os, sys
+        try:
+            os.spawnv(os.P_WAIT, sys.executable, [sys.executable, "-c", "pass"])
+        except PermissionError:
+            pass
+        print(sorted(_netguard.spawns()))
+        """
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == f"[{os.path.basename(sys.executable)!r}]"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX start methods")
+@pytest.mark.parametrize("method", ["spawn", "forkserver"])
+def test_a_fresh_interpreter_worker_is_refused(method: str) -> None:
+    # Such a worker would run without the guard: no network block, no refusals.
+    out = _guarded(
+        f"""
+        import multiprocessing
+        if __name__ == "__main__":
+            ctx = multiprocessing.get_context({method!r})
+            try:
+                ctx.Process(target=print).start()
+                print("started")
+            except PermissionError:
+                print("refused", bool(_netguard.spawns()))
+        """
+    )
+    assert out.stdout.strip() == "refused True", out.stdout + out.stderr
+
+
+@pytest.mark.parametrize(
+    ("denied", "error"),
+    [
+        ("sys.addaudithook", "RuntimeError"),
+        ("sys.addaudithook", "PermissionError"),
+        ("agentprobe.netguard.check", "PermissionError"),
+    ],
+)
+def test_a_guard_an_audit_policy_declines_stops_the_run(denied: str, error: str) -> None:
+    code = textwrap.dedent(
+        f"""
+        import sys
+        def policy(event, args):
+            if event == {denied!r}:
+                raise {error}("declined")
+        sys.addaudithook(policy)
+        from agentprobe import _netguard
+        try:
+            _netguard.block_processes()
+            print("installed")
+        except RuntimeError as exc:
+            print("stopped:", exc)
+        """
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0 and "Traceback" not in out.stderr, out.stderr
+    assert out.stdout.startswith("stopped:"), out.stdout + out.stderr
+
+
+def test_the_note_on_refused_programs_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import Counter
+
+    from agentprobe import _netguard
+    from agentprobe._cli import _blocked_note
+
+    monkeypatch.setattr(_netguard, "_spawns", Counter({"helper token=sample-private": 1}))
+    note = _blocked_note([]) or ""
+    assert "tried to start" in note and "sample-private" not in note
+
+
+@pytest.mark.parametrize("agent", ["starts_a_program", "fork_fallback", "bytes_fallback"])
+def test_caught_refusal_survives_both_saved_reports(agent: str, tmp_path: Path) -> None:
+    from agentprobe.sweep import SweepReport
+
+    if agent == "fork_fallback" and not hasattr(os, "fork"):
+        pytest.skip("needs fork")
+    if agent == "bytes_fallback" and os.name != "posix":
+        pytest.skip("POSIX byte paths")
+    saved = tmp_path / "report.json"
+    folder = tmp_path / "automatic"
+    out = cli(
+        f"tests._cli_app:{agent}",
+        Q,
+        "--include",
+        "empty_reply",
+        "--json",
+        str(saved),
+        env={"AGENTPROBE_REPORT_DIR": str(folder)},
+    )
+    assert out.returncode == 1 and "Keep this sweep in CI" not in out.stdout, (
+        out.stdout + out.stderr
+    )
+    [automatic] = folder.glob("*.json")
+    for path in (saved, automatic):
+        report = SweepReport.load(path)
+        assert not report.complete
+        assert "incomplete, 1 not tested" in report.to_markdown().splitlines()[0]
+        gap = report.result("subprocess")
+        assert gap.status == "untested"
+        if agent == "bytes_fallback":
+            assert "helper-" in gap.detail and "sample-private" not in path.read_text("utf-8")
+            gap.detail.encode("utf-8")
+        else:
+            assert Path(sys.executable).name in gap.detail
+        with pytest.raises(AssertionError, match="refused"):
+            report.assert_ok()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="forkserver is POSIX-only")
+def test_guard_refuses_an_already_running_forkserver() -> None:
+    code = textwrap.dedent("""
+        import multiprocessing
+        from agentprobe import _netguard
+        ctx = multiprocessing.get_context("forkserver")
+        first = ctx.Process(target=bool)
+        first.start()
+        first.join(10)
+        assert first.exitcode == 0
+        _netguard.block_processes()
+        try:
+            ctx.Process(target=bool).start()
+        except PermissionError:
+            print(_netguard.spawns())
+    """)
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "{'forkserver': 1}"
+
+
+def test_first_turn_guidance_survives_a_followup_request(tmp_path: Path) -> None:
+    from agentprobe.sweep import SweepReport
+
+    saved = tmp_path / "report.json"
+    out = cli("tests._cli_app:first_turn_raises", Q, "--json", str(saved))
+    assert out.returncode == 1, out.stdout + out.stderr
+    baseline = SweepReport.load(saved).result("baseline")
+    assert baseline.status == "fail" and baseline.model_calls == 0
+    assert "first turn failed" in baseline.detail and "LiteLLM" in baseline.detail
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("mode", ["error", "partial", "corrupt"])
+def test_a_lost_fork_record_still_marks_coverage_incomplete(mode: str) -> None:
+    out = _guarded(
+        f"""
+        import os
+        pid = os.fork()
+        if pid == 0:
+            log = _netguard._fork_log
+            class BrokenLog:
+                def write(self, data):
+                    if {mode!r} == "error":
+                        raise OSError("disk full")
+                    if {mode!r} == "partial":
+                        return log.write(data[:2])
+                    return log.write(b"!" * (len(data)-1) + bytes([10]))
+            _netguard._fork_log = BrokenLog()
+            try:
+                _netguard._refuse("worker-helper", "spawn")
+            except PermissionError:
+                os._exit(0)
+            os._exit(1)
+        assert os.waitpid(pid, 0)[1] == 0
+        print(bool(_netguard.spawns()))
+        """
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "True"
+
+
+def test_cli_uses_one_refusal_snapshot_for_reports_and_exit_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentprobe import _netguard
+    from agentprobe._cli import child
+    from agentprobe.sweep import SweepReport
+
+    # A background job first tries a helper after the report has been finalized.
+    reads = 0
+
+    def spawns() -> dict[str, int]:
+        nonlocal reads
+        reads += 1
+        return {} if reads == 1 else {"late-helper": 1}
+
+    monkeypatch.setattr(_netguard, "spawns", spawns)
+    folder = tmp_path / "automatic"
+    monkeypatch.setenv("AGENTPROBE_REPORT_DIR", str(folder))
+    saved = tmp_path / "explicit.json"
+    assert child(_payload("tests._cli_app:careful", json=str(saved))) == 0
+    assert "late-helper" not in capsys.readouterr().out
+    assert reads == 1
+    [automatic] = folder.glob("*.json")
+    for path in (automatic, saved):
+        report = SweepReport.load(path)
+        report.assert_ok()
+        assert "late-helper" not in str(report)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX resource tracker")
+def test_guard_keeps_shared_memory_cleanup_available() -> None:
+    out = _guarded(
+        """
+        from multiprocessing import resource_tracker, shared_memory
+        # Check first so a regression fails before creating an untracked segment.
+        resource_tracker.ensure_running()
+        segment = shared_memory.SharedMemory(create=True, size=1)
+        try:
+            segment.buf[0] = 42
+        finally:
+            segment.close()
+            segment.unlink()
+        assert not _netguard.spawns()
+        """
+    )
+    assert out.returncode == 0, out.stderr
+    assert "leaked shared_memory" not in out.stderr
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork log")
+def test_unreadable_fork_records_accumulate() -> None:
+    out = _guarded(
+        """
+        _netguard._fork_flags[:] = bytes([1, 1])
+        _netguard._fork_log.write(b'bad\\n"helper"\\nbad\\n')
+        counts = _netguard.spawns()
+        assert counts["helper"] == 1
+        assert counts[_netguard._UNKNOWN_PROGRAM] == 3, counts
+        """
+    )
+    assert out.returncode == 0, out.stderr
+
+
+def test_refused_program_redacts_before_extracting_basename() -> None:
+    out = _guarded(
+        """
+        import subprocess
+        try:
+            subprocess.run(["helper token=alpha/beta"], check=False)
+        except PermissionError as exc:
+            print(exc)
+            print(_netguard.spawns())
+        """
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.count("[REDACTED:") == 2
+    assert "alpha" not in out.stdout and "beta" not in out.stdout
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork log")
+def test_partial_fork_record_counts_once() -> None:
+    out = _guarded(
+        r"""
+        _netguard._fork_flags[0] = 1
+        _netguard._fork_log.write(b'"helper"\n"he')
+        assert _netguard.spawns() == {"helper": 1, _netguard._UNKNOWN_PROGRAM: 1}
+        _netguard._fork_log.write(b'lper"\n')
+        assert _netguard.spawns() == {"helper": 2}
+        """
+    )
+    assert out.returncode == 0, out.stderr

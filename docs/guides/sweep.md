@@ -37,11 +37,15 @@ agentprobe sweep my_app.agent:support_agent.run "Where is order 42?" --tools-fro
 ```
 
 `TARGET` is the function that answers a question (`module:function`), or an object's method
-(`module:object.method`); an object with `invoke()` or `run()` is called through it. The options
-are the same as `sweep()`'s: `--tools-from` and `--include` (repeat them), `--output-tools`,
-`--extra-tool-args`, `--timeout`; `--setup module:function` runs first, to install the app's own test doubles;
-`--json PATH` also saves the report; `--table` prints every scenario. `python -m agentprobe sweep`
-works too.
+(`module:object.method`); an object with `invoke()` or `run()` is called through it. The CLI
+supports these options from `sweep()`: `--tools-from`, `--include`, `--tools`, `--output-tools` and `--extra-tool-args`
+(repeat them), `--max-tools N` (5 by default: raise it to sweep every tool; the report's tool-fault
+line says when some weren't), `--tools-catch-errors NAME=MESSAGE` and `--overrides NAME=JSON`
+(one value per tool), `--max-model-calls N` (a warning threshold for the stuck-model scenario), `--no-followup` and
+`--timeout`. Use positive limits and synthetic data. The suggested command and files written
+by `init` include your arguments. `--setup module:function`
+runs first, to install the app's own test doubles; `--json PATH` also saves the report; `--table`
+prints every scenario. `python -m agentprobe sweep` works too.
 
 The app runs in its own Python process, **offline**. Before anything of the app is imported, the
 command replaces provider API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and others) with dummy
@@ -50,8 +54,27 @@ values and blocks all outbound traffic except loopback: a lookup, a connection o
 and the error when the sweep can't run lists them too. Proxy settings (`HTTPS_PROXY` and the like, and the
 system proxy that `urllib` and `requests` read) are cleared, so a proxy on this machine can't carry the
 app's requests out; a proxy the app's own code names on loopback would, so don't sweep such a setup offline.
-Loopback stays open, so a local database or service the app talks to is reached; use the app's
-own test doubles for those. `--allow-network` turns all of this off.
+After app import and `--setup`, the guard blocks Python subprocess launches during the sweep.
+On POSIX, AgentProbe first starts Python's resource tracker if needed so shared memory can
+be registered for cleanup. If the tracker cannot start, the sweep stops before running the app's scenarios.
+Programs started earlier can still access the network. Run only trusted apps and setup code.
+The guard refuses new `multiprocessing` workers requested through "spawn" or "forkserver",
+even if the forkserver started during setup. "fork" workers inherit the guard and share
+refusal records with the parent. Wait for background threads and workers to finish before
+returning from the agent. The CLI and saved reports use the same snapshot of refusals at
+the end of the sweep. Later attempts remain blocked but fall outside that report.
+If a worker cannot save a refused program’s name, the report still marks coverage as
+incomplete and indicates that the name is unavailable.
+If the snapshot includes a blocked launch, the sweep exits 1 and adds a `subprocess`
+coverage gap to both explicit and automatically saved reports. The reloaded report has
+`complete=False` and `assert_ok()` fails. Reports redact program names and show
+`os.system` for shell commands to keep their text private.
+
+If an existing audit hook prevents installation, the sweep exits 2 before running scenarios.
+Use `--allow-subprocesses` only for programs you trust to stay offline. Loopback stays open,
+so a local database or service the app talks to is reached. Use the app's own test doubles
+for those.
+`--allow-network` turns all of this off.
 
 The exit status is 0 when every scenario that applies passed, 1 when one failed or wasn't
 tested, and 2 when the sweep couldn't run (the target can't be imported, the app never called

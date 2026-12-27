@@ -2546,7 +2546,23 @@ def _autosave(fn: Callable[_P, SweepReport]) -> Callable[_P, SweepReport]:
 
     @functools.wraps(fn)
     def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> SweepReport:
+        from agentprobe import _netguard
+
         report = fn(*args, **kwargs)
+        # Include the gap before either automatic or explicit serialization. An app
+        # can catch the refusal and return a plausible answer from a fallback.
+        if refused := _netguard.spawns():
+            report.results.append(
+                ScenarioResult(
+                    "subprocess coverage",
+                    "untested",
+                    f"Not passed: the app tried to start {sum(refused.values())} other "
+                    f"program(s). The offline guard refused {_netguard.program_names(refused)}. "
+                    "Behavior with the blocked programs wasn't tested. "
+                    "Use --allow-subprocesses only if safe offline.",
+                    kind="subprocess",
+                )
+            )
         folder = os.environ.get("AGENTPROBE_REPORT_DIR")
         if folder:
             question = args[1] if len(args) > 1 else kwargs.get("question", "")
@@ -2902,6 +2918,10 @@ def sweep(
     except _Stop:
         report.notes.append("the sweep stopped: the agent didn't finish its first, fault-free run.")
         return report
+    supported = (
+        "a LangChain chat model, OpenAI chat completions: "
+        "client.chat.completions.create, or LiteLLM's completion()/acompletion()"
+    )
     if discovery.policy.requests == 0:
         result = _REDACTOR.text(_exc(discovery.first) or repr(discovery.first._shown_answer()))
         if discovery.refused:
@@ -2912,6 +2932,14 @@ def sweep(
                 "models, OpenAI chat completions (client.chat.completions.create) and "
                 "LiteLLM's completion()/acompletion(). "
                 f"(result: {result})"
+            )
+        if getattr(discovery.first, "exception", None) is not None:
+            raise ProbeError(
+                f"the agent raised {result} before any model request the sweep intercepts "
+                f"({supported}), "
+                "so there was nothing to script. Check that TARGET answers a question as "
+                "called (one question argument, plus a session ID if it takes one), and that "
+                "the agent calls one of those models"
             )
         raise ProbeError(
             "the agent never called a chat model the sweep intercepts (a LangChain chat "
@@ -3032,7 +3060,13 @@ def sweep(
             ScenarioResult(
                 "no faults (plain reply)",
                 "fail",
-                f"the agent fails even without faults: {base_exc}",
+                f"the agent fails even without faults: {base_exc}"
+                + (
+                    ". No request was intercepted on the first turn. Check that the "
+                    f"agent calls {supported}."
+                    if discovery.policy.first_requests == 0
+                    else ""
+                ),
                 model_calls=discovery.policy.first_requests,
                 kind="baseline",
                 error=base_exc,

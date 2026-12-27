@@ -3,8 +3,8 @@
 The parent process parses the arguments and starts a child Python process. The child
 installs the network guard and replaces provider credentials with dummy values **before**
 it imports anything of the app, then runs :func:`agentprobe.sweep.sweep` and prints the
-report. Nothing the app does can reach a real provider: requests the sweep doesn't serve
-fail at the guard, and the report lists every blocked attempt.
+report. The subprocess guard starts after setup and import. Use a separate sandbox
+when the app or its dependencies are untrusted.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import ast
 import importlib
 import inspect
 import json
+import math
 import os
 import re
 import shlex
@@ -42,6 +43,7 @@ DUMMY_ENV = {
     "DEEPSEEK_API_KEY": "agentprobe-offline",
     "XAI_API_KEY": "agentprobe-offline",
     "FIREWORKS_API_KEY": "agentprobe-offline",
+    "LITELLM_API_KEY": "agentprobe-offline",
     # LiteLLM downloads its price list on import unless told not to.
     "LITELLM_LOCAL_MODEL_COST_MAP": "True",
     # Tracing that would send the run to a hosted service.
@@ -109,12 +111,60 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
         "(such as thought); repeat for several",
     )
     p.add_argument(
+        "--max-tools",
+        type=int,
+        default=5,
+        metavar="N",
+        help="sweep at most N tools (default 5); tools past it are reported as not tested",
+    )
+    p.add_argument(
+        "--tools",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="sweep only this tool; repeat for several",
+    )
+    p.add_argument(
+        "--tools-catch-errors",
+        action="append",
+        default=[],
+        metavar="NAME=MESSAGE",
+        help="a tool that catches its errors and returns this message instead of raising; "
+        "repeat for several",
+    )
+    p.add_argument(
+        "--overrides",
+        action="append",
+        default=[],
+        metavar="NAME=JSON",
+        help="arguments to use in the scripted calls to a tool, as a JSON object (e.g. "
+        'lookup=\'{"order_id": "42"}\'); repeat for several',
+    )
+    p.add_argument(
+        "--max-model-calls",
+        type=int,
+        default=25,
+        metavar="N",
+        help="model calls before the stuck-model scenario counts as over budget (default 25)",
+    )
+    p.add_argument(
+        "--no-followup",
+        action="store_true",
+        help="don't ask a follow-up question after each scenario",
+    )
+    p.add_argument(
         "--setup",
         metavar="MODULE:FUNCTION",
         help="call this first, after the network guard, to install the app's test doubles",
     )
     p.add_argument(
         "--timeout", type=float, default=120.0, help="seconds per scenario (default 120)"
+    )
+    p.add_argument(
+        "--allow-subprocesses",
+        action="store_true",
+        help="let the app start other programs; offline, they're refused, since a program "
+        "runs outside the network guard",
     )
     if for_init:
         return p
@@ -131,7 +181,10 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
 def main(argv: Sequence[str]) -> int:
     """The parent: parse, then run the sweep in a fresh child process."""
     args = parser().parse_args(list(argv))
-    payload = json.dumps(vars(args))
+    try:
+        _more_kwargs(args)  # Reject invalid settings before starting the app.
+    except ValueError as exc:
+        return _fail(str(exc))
     env = dict(os.environ)
     cleared: list[str] = []
     if not args.allow_network:
@@ -182,11 +235,11 @@ def _resolve(spec: str, what: str) -> Any:
 
 
 def _agent(obj: Any, spec: str) -> Any:
-    """What the sweep calls: a function or method as it is, an object with invoke()
-    as it is (the probe calls invoke/ainvoke), or an object's run()."""
-    if inspect.isroutine(obj) or hasattr(obj, "invoke"):
+    """What the sweep calls: a function or method as it is, else an object's invoke() or
+    run() method, else the object itself if it's callable."""
+    if inspect.isroutine(obj):
         return obj
-    for name in _CALL_METHODS[1:]:
+    for name in _CALL_METHODS:
         method = getattr(obj, name, None)
         if callable(method):
             return method
@@ -231,6 +284,14 @@ def _next_steps(report: Any, args: argparse.Namespace) -> list[str]:
             "The agent forces a finishing function: if it's an output schema with no code, "
             "add --output-tools NAME (the report names it)."
         )
+    swept = getattr(report, "tools", [])
+    past = [t for t in getattr(report, "untested_tools", []) if t not in swept]
+    if past:
+        need = len(swept) + len(past)
+        tips.append(
+            f"{len(past)} tool(s) past --max-tools {args.max_tools} weren't swept, so their "
+            f"faults weren't tested: add --max-tools {need} to sweep every tool."
+        )
     names = _declared_names(text)
     if names and not args.extra_tool_args:
         from agentprobe._init import flag
@@ -258,12 +319,20 @@ def child(payload: str) -> int:
     return code
 
 
-def _blocked_note(proxies: Sequence[str]) -> str | None:
+def _blocked_note(proxies: Sequence[str], *, include_spawns: bool = True) -> str | None:
     """What the guard blocked (and the proxy settings it cleared), or None."""
     from agentprobe import _netguard
 
     hosts = _netguard.blocked()
+    started = _netguard.spawns() if include_spawns else {}
     parts = []
+    if started:
+        shown = _netguard.program_names(started)
+        parts.append(
+            f"the app tried to start {sum(started.values())} other program(s), refused since "
+            f"they'd run outside the network guard: {shown}. Scenarios that relied on them "
+            "didn't run as in production; pass --allow-subprocesses if they're safe offline."
+        )
     if hosts:
         shown = ", ".join(f"{h} ({n}x)" if n > 1 else h for h, n in list(hosts.items())[:10])
         more = f" and {len(hosts) - 10} more" if len(hosts) > 10 else ""
@@ -279,7 +348,61 @@ def _blocked_note(proxies: Sequence[str]) -> str | None:
             f"proxy settings ({', '.join(proxies)}) were cleared, so a proxy on this "
             "machine couldn't carry requests out."
         )
-    return " ".join(parts) or None
+    if not parts:
+        return None
+    # Program names and hosts come from the app: redacted, as the report's own text is.
+    from agentprobe.sweep import _REDACTOR
+
+    return _REDACTOR.text(" ".join(parts))
+
+
+def _pairs(values: Sequence[str], flag: str) -> list[tuple[str, str]]:
+    out = []
+    seen: set[str] = set()
+    for v in values:
+        name, sep, rest = v.partition("=")
+        name = name.strip()
+        if not sep or not name or not rest.strip():
+            raise ValueError(f"{flag} takes NAME=VALUE with a non-empty name and value")
+        if name in seen:
+            raise ValueError(f"{flag} takes one value per tool, repeated {name!r}")
+        seen.add(name)
+        out.append((name, rest))
+    return out
+
+
+def _more_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """``sweep()``'s options set by the other flags (only those that differ from the
+    defaults, so the report reads the same as from Python)."""
+    kwargs: dict[str, Any] = {}
+    if args.max_tools < 1:
+        raise ValueError("--max-tools must be a positive integer")
+    if args.max_model_calls < 1:
+        raise ValueError("--max-model-calls must be a positive integer")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise ValueError("--timeout must be a finite positive number")
+    if args.max_tools != 5:
+        kwargs["max_tools"] = args.max_tools
+    if args.tools:
+        kwargs["tools"] = list(args.tools)
+    if args.tools_catch_errors:
+        kwargs["tools_catch_errors"] = dict(_pairs(args.tools_catch_errors, "--tools-catch-errors"))
+    if args.overrides:
+        overrides: dict[str, dict[str, Any]] = {}
+        for name, text in _pairs(args.overrides, "--overrides"):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                value = None
+            if not isinstance(value, dict):
+                raise ValueError(f"--overrides {name}=... takes a JSON object of arguments")
+            overrides[name] = value
+        kwargs["overrides"] = overrides
+    if args.max_model_calls != 25:
+        kwargs["max_model_calls"] = args.max_model_calls
+    if args.no_followup:
+        kwargs["followup"] = False
+    return kwargs
 
 
 def _child(args: argparse.Namespace) -> int:
@@ -310,12 +433,25 @@ def _child(args: argparse.Namespace) -> int:
     if args.extra_tool_args:
         kwargs["extra_tool_args"] = list(args.extra_tool_args)
     try:
+        kwargs.update(_more_kwargs(args))
+    except ValueError as exc:
+        return _fail(str(exc))
+    if not args.allow_network and not args.allow_subprocesses:
+        # After the app is imported and set up (a library may start a helper while it
+        # imports): what the app starts while the sweep runs would run outside the guard.
+        try:
+            _netguard.block_processes()
+        except RuntimeError as exc:
+            return _fail(f"{exc}; the sweep didn't run, since it couldn't run offline")
+    try:
         report = sweep(agent, args.question, **kwargs)
     except ProbeError as exc:
         # The blocked connections are often why no model was found: say which.
         note = _blocked_note(args._proxies)
         return _fail(f"{exc}" + (f"\n\nAlso: {note}" if note else ""))
-    note = _blocked_note(args._proxies)
+    # The report already describes refusals as of its verdict. A background
+    # task can record another one after autosave, so don't take a second snapshot.
+    note = _blocked_note(args._proxies, include_spawns=False)
     if note:
         report.notes.append(note)
     text, hint = str(report), "Per-scenario table: print(report.table())"
@@ -329,18 +465,20 @@ def _child(args: argparse.Namespace) -> int:
         print(report.table())
     if args.json:
         report.save(args.json)
+    try:
+        report.assert_ok()
+        code = 0
+    except AssertionError:
+        code = 1
     for tip in _next_steps(report, args):
         print(f"\nNext: {tip}")
     if not args.allow_network:
         from agentprobe._init import sweep_args
 
-        when = "Keep this sweep in CI" if report.ok and not report.gaps else "Once it passes"
+        # "Keep" only when this run passes (exit 0): no failure, no gap, and tools found.
+        when = "Keep this sweep in CI" if code == 0 else "Once it passes"
         print(f"\n{when}: {shlex.join(['agentprobe', 'init', *sweep_args(args)])}")
-    try:
-        report.assert_ok()
-    except AssertionError:
-        return 1
-    return 0
+    return code
 
 
 if __name__ == "__main__":

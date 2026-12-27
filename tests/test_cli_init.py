@@ -191,6 +191,7 @@ def test_wheel_hash_reads_pypi_json(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         (["my_app:chat", "Where is ${{ secrets.OPENAI_API_KEY }}?"], "expression"),
         (["my_app:chat", "line one\nline two"], "line break"),
+        (["my_app:chat", "q", "--python", "${{ github.token }}"], "expression"),
         (["my_app:chat", "q", "--include", "${{ github.token }}"], "expression"),
         (["my_app:chat", "q", "--install", "pip install .\ncurl evil"], "line break"),
     ],
@@ -313,3 +314,65 @@ def test_a_release_that_cant_run_the_command_is_named(
     assert _init_main("my_app:chat", "q", *flags) == 0
     err = capsys.readouterr().err
     assert ("older than 1.12.0" in err) is warned, err
+
+
+def test_files_outside_the_current_directory_are_written_and_named(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    test_path, wf_path = elsewhere / "t.py", elsewhere / "w.yml"
+    code = _init_main(
+        "my_app:chat", "q", "--test-path", str(test_path), "--workflow-path", str(wf_path)
+    )
+    assert code == 0 and test_path.is_file() and wf_path.is_file()
+    assert str(test_path) in capsys.readouterr().out
+
+
+def test_an_offline_hash_lookup_isnt_called_missing(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(_init, "wheel_hash", lambda version: None)
+    assert _init_main("my_app:chat", "q") == 0
+    assert "could be looked up" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--max-tools", "-1"],
+        ["--max-model-calls", "0"],
+        ["--timeout", "nan"],
+        ["--overrides", "lookup=[]"],
+        ["--tools-catch-errors", "lookup= "],
+        ["--overrides", "lookup={}", "--overrides", "lookup={}"],
+    ],
+)
+def test_bad_settings_stop_before_import_or_generation(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    from agentprobe import _cli
+
+    monkeypatch.setattr(_init, "wheel_hash", lambda _: pytest.fail("unexpected lookup"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected child"))
+    for command in (_init.main, _cli.main):
+        assert command(["my_app:chat", "q", *flags]) == 2
+        assert flags[0] in capsys.readouterr().err
+    assert not (project / _init.TEST_PATH).exists()
+    assert not (project / _init.WORKFLOW_PATH).exists()
+
+
+def test_workflow_report_option_precedes_end_of_options(project: Path) -> None:
+    import shlex
+
+    from agentprobe import _cli
+
+    assert _init_main("--overrides", 'a={"id": 7}', "--", "my_app:chat", "-5 apples") == 0
+    steps = _workflow(project)["jobs"]["sweep"]["steps"]
+    command = next(s["run"] for s in steps if s.get("name") == "Sweep")
+    args = _cli.parser().parse_args(shlex.split(command)[4:])
+    assert args.question == "-5 apples"
+    assert args.json == "$RUNNER_TEMP/agentprobe-sweep.json"
+    assert _cli._more_kwargs(args) == {"overrides": {"a": {"id": 7}}}
