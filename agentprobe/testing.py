@@ -36,6 +36,7 @@ from collections.abc import Sequence
 
 from agentprobe import script
 from agentprobe._redaction import RedactionPattern
+from agentprobe._stream import StreamedOutput
 from agentprobe.errors import AgentProbeError
 from agentprobe.faults import (
     ToolCallAPIError,
@@ -98,6 +99,7 @@ __all__ = [
     "AssertionRecord",
     "GateReport",
     "SCHEMA_VERSION",
+    "StreamedOutput",
     # Scripted models: p.model(script.tool_call(...), script.reply(...))
     "script",
     "ScriptedModel",

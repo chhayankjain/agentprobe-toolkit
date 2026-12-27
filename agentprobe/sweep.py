@@ -1963,6 +1963,11 @@ def _result(
             else f"{detail}, but the user got their own question back as the reply"
         )
         found.append("echoed_question")
+    elif status in ("pass", "warn") and (unread := _unread_stream(run.first)):
+        # The answer was streamed in a shape AgentProbe can't read: what the user got is
+        # unknown, so neither a pass nor an empty-reply failure would be true.
+        status = "untested"
+        detail = f"what the user got is unknown: {unread}"
     elif status in ("pass", "warn") and _empty_answer(run.first):
         status = "fail"
         # The scenario's own wording ("handled", "replied") would contradict the failure.
@@ -1995,7 +2000,15 @@ def _result(
             # Not tested only because of the refusal: waivable for just that endpoint.
             refused = list(dict.fromkeys(_refusal_key(what) for what in run.refused))
         detail = f"{detail}; {gap}"
-    note = _followup_note(run)
+    unread_followup = run.followup is not None and _unread_stream(run.followup)
+    if unread_followup and run.policy.followup_seen and not _exc(run.followup):
+        # The next question's reply can't be read either: not tested, never failed on it.
+        note = None
+        if status in ("pass", "warn"):
+            status = "untested"
+        detail = f"{detail}; the follow-up's reply is unknown: {unread_followup}"
+    else:
+        note = _followup_note(run)
     if note is not None:
         status = "fail"
         detail = f"{detail}; {note}"
@@ -2099,6 +2112,29 @@ def _echoed(run: _Run) -> bool:
         return False
     answer = getattr(first, "answer", None)
     return isinstance(answer, str) and answer.strip() == run.question.strip()
+
+
+def _unread_stream(result: Any) -> str | None:
+    """Why what the agent streamed can't be known, or None: AgentProbe stopped reading a
+    stream that went on too long, or read no text and some items had a shape it doesn't
+    know."""
+    from agentprobe._stream import StreamedOutput
+
+    out = getattr(result, "raw_output", None)
+    if not isinstance(out, StreamedOutput):
+        return None
+    if out.truncated:
+        return (
+            f"the agent streamed at least {len(out.items)} items, so AgentProbe stopped "
+            "reading before the end"
+        )
+    if out.unparsed and not out.text.strip():
+        kinds = _and(_some(list(dict.fromkeys(out.unparsed))))
+        return (
+            f"the agent streamed items AgentProbe can't read ({kinds}) and no text it can. "
+            "Yield the reply's text (strings or message chunks), or return it"
+        )
+    return None
 
 
 def _empty_answer(result: Any) -> bool:
@@ -2831,6 +2867,17 @@ def sweep(
                 kind="baseline",
                 error=base_exc,
                 causes=["baseline"],
+            )
+        )
+        return report
+    if unread := _unread_stream(discovery.first):
+        report.results.append(
+            ScenarioResult(
+                "no faults (plain reply)",
+                "untested",
+                f"the sweep can't see the reply, so it ran no other scenario: {unread}",
+                model_calls=discovery.policy.first_requests,
+                kind="baseline",
             )
         )
         return report

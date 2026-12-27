@@ -69,6 +69,7 @@ from typing import Any
 
 from agentprobe._otel import get_tracer, record_error
 from agentprobe._redaction import RedactionPattern, Redactor, shorten
+from agentprobe._stream import StreamedOutput, aconsume, consume
 from agentprobe._text import exc_text as _exc_text, message_text
 from agentprobe._threads import start_daemon
 from agentprobe.errors import AgentProbeError, ProbeError
@@ -1159,6 +1160,12 @@ class ProbeResult:
             )
         if self.cancelled:
             return ("unassessed", "the agent was cancelled at the deadline; no final answer")
+        if isinstance(self.raw_output, StreamedOutput) and self.raw_output.truncated:
+            return (
+                "unassessed",
+                f"the agent streamed at least {len(self.raw_output.items)} items, so AgentProbe "
+                "stopped reading it before the end: the answer isn't known",
+            )
         if self.exception is not None:
             return (
                 "fail",
@@ -2977,7 +2984,17 @@ class Probe:
                             "the agent returned an awaitable inside a running event loop; "
                             "use `await p.arun(agent, input)`"
                         )
-                    return asyncio.run(_await(res))
+                    # A coroutine may return a stream: read it in the same event loop.
+                    return asyncio.run(_await_and_read(res))
+                if inspect.isgenerator(res):
+                    return consume(res)  # read under the same deadline as the call
+                if inspect.isasyncgen(res):
+                    if _loop_running():
+                        raise ProbeError(
+                            "the agent returned an async generator inside a running event "
+                            "loop; use `await p.arun(agent, input)`"
+                        )
+                    return asyncio.run(aconsume(res))
                 return res
 
             mark = self._run_mark()
@@ -3065,11 +3082,16 @@ class Probe:
             budget = None if timeout is None else _finite_number("timeout", timeout, low=0.0)
             grace = _finite_number("cancel_grace", cancel_grace, low=0.0)
             thread_done = threading.Event()  # set when a sync agent's thread really finishes
+            # Set while no worker is reading a sync stream the agent returned (see invoke).
+            stream_done = threading.Event()
+            stream_done.set()
             is_async = _is_async_callable(call)
 
             def run_sync() -> Any:
                 try:
-                    return call(*call_args, **kwargs)
+                    res = call(*call_args, **kwargs)
+                    # A sync generator is read here, in the agent's thread.
+                    return consume(res) if inspect.isgenerator(res) else res
                 finally:
                     thread_done.set()
 
@@ -3084,6 +3106,21 @@ class Probe:
                     )
                 while inspect.isawaitable(result):  # returned coroutines stay under the deadline
                     result = await result
+                # A streamed answer is read under the same deadline.
+                if inspect.isasyncgen(result):
+                    return await aconsume(result)
+                if inspect.isgenerator(result):
+                    ctx = contextvars.copy_context()
+                    stream = result
+
+                    def read() -> Any:
+                        try:
+                            return consume(stream)
+                        finally:
+                            stream_done.set()
+
+                    stream_done.clear()
+                    return await asyncio.wrap_future(start_daemon(functools.partial(ctx.run, read)))
                 return result
 
             mark = self._run_mark()
@@ -3137,6 +3174,11 @@ class Probe:
                     still_running = True
                     cancelled = False
                     self._stragglers.append(thread_done.is_set)
+                if not stream_done.is_set():
+                    # Nor the thread reading a sync stream: the agent's code is still running.
+                    still_running = True
+                    cancelled = False
+                    self._stragglers.append(stream_done.is_set)
             return self._result(
                 input,
                 output,
@@ -3267,6 +3309,19 @@ async def _await(aw: Any) -> Any:
     return await aw
 
 
+async def _await_and_read(aw: Any) -> Any:
+    """Await *aw* (and what it returns, while that's awaitable), and read a stream it
+    returns, so a coroutine's streamed answer is read like any other."""
+    result = aw
+    while inspect.isawaitable(result):
+        result = await result
+    if inspect.isasyncgen(result):
+        return await aconsume(result)
+    if inspect.isgenerator(result):
+        return consume(result)
+    return result
+
+
 def _retrieve_quietly(task: asyncio.Future[Any]) -> None:
     """Consume a straggling task's outcome so asyncio doesn't log it as unhandled."""
     if not task.cancelled():
@@ -3313,6 +3368,10 @@ def _answer_parts(output: Any) -> tuple[str | None, Any, str | None]:
         return None, None, None
     if isinstance(output, str):
         return output, None, None
+    if isinstance(output, StreamedOutput):
+        # Strict parsing: only text from known shapes. Text read from a message's content
+        # keeps that field, so redact_keys=["content"] masks it as it would unstreamed.
+        return output.text, None, "content" if output._from_content else None
     if isinstance(output, dict):
         if "output" in output:
             return _answer_parts(output["output"])

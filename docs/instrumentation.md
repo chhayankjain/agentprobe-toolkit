@@ -14,6 +14,24 @@ How `agentprobe.testing.probe()` touches your tools, and what it guarantees. Tra
 
 Before 1.8, an explicit `None` was dropped. For compatibility, when an agent's signature shows it can't take `None` but can run without it (a zero-argument agent called as `p.run(agent, None)`), `None` is still dropped, with a `DeprecationWarning`; omit the input instead. This fallback is removed in 2.0. AgentProbe Toolkit decides from the signature only: the agent is never called a second time, and an agent whose signature can't be inspected receives `None`.
 
+### Agents that stream their answer
+
+*Since 1.12.* An agent that returns a generator or an async generator (a streaming route, or `graph.stream(...)`) is read to the end, under the same `timeout` as the call: a stream that stops sending exceeds the deadline like a slow reply. The deadline bounds the wait, not the stream: an async generator is cancelled, but a plain generator is read on a worker thread that Python can't stop, so at the deadline the result is `still_running` and the generator keeps going in the background until its next item. A retry right after can overlap it. The answer is built only from shapes whose meaning is known:
+
+| Item | Read as |
+|---|---|
+| a string | a text chunk; server-sent events (`data: …` lines, as a string or UTF-8 bytes) give each `data:` payload: text as text, JSON by these same rules, `[DONE]` and `event:`/`:` lines skipped |
+| a LangChain message or message chunk | its text, if it's from the assistant |
+| `(message, metadata)` (LangGraph's `"messages"` mode) | the message's text, if it's from the assistant |
+| an OpenAI chat-completion chunk (an object, or a dict with `choices`) | the delta's text |
+| `{"role": "assistant", "content": ...}` | a text chunk; other roles are skipped |
+| `{"messages": [...]}` or `{"output": ...}` (LangGraph's `"values"` mode, state snapshots) | the last message; a later snapshot replaces it |
+| `{node: {"messages": [...]}}` (LangGraph's default `"updates"` mode) | the last assistant message; a node that returned nothing (`{node: None}`) is skipped |
+| `(mode, payload)` (several LangGraph modes at once), also with a subgraph namespace first | the payload, for `"values"`, `"updates"` and `"messages"`; other modes are listed, not read. Message chunks win over snapshots, so the text isn't counted twice |
+| `None` | skipped |
+
+The answer is the text chunks joined, or, when there are none, the last snapshot's message. Anything else (an event dict, other bytes, binary message content, an object of another type) is never turned into text: `result.raw_output` is a `StreamedOutput` whose `unparsed` lists those items' types. A sweep whose stream gave no readable text but had such items reports the scenario as not tested, not as an empty reply. A stream past 100,000 items is cut there: its answer is unassessed, since the end was never read. A coroutine that returns a stream has it read too.
+
 ## Your tools are never modified
 
 `p.wrap(tools)` returns **new objects**:

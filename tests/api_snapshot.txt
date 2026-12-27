@@ -66,6 +66,8 @@ class ScriptedModel(object)
     def langchain(self)
     def problems(self)
     def serve(self)
+class StreamedOutput(object)
+    fields: items, text, unparsed, truncated
 class ToolCallAPIError(ToolCallError)
     def __init__(self, status_code=500)
 class ToolCallError(Exception)

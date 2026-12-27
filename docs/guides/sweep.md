@@ -421,6 +421,20 @@ the agent handles that message, not that the tool really catches its errors. Use
 your tool actually returns. A name the sweep doesn't test, or an empty message, raises
 `ProbeError`.
 
+## Agents that stream their answer
+
+Pass the streaming entry point itself: a function that yields the reply, an async generator, or a
+LangGraph stream (*since 1.12*):
+
+```py
+report = sweep(lambda q: graph.stream({"messages": [("user", q)]}), "Where is order 42?")
+```
+
+The sweep reads the stream under its `timeout` and builds the answer from text it knows how to
+read (see [Agents that stream their answer](../instrumentation.md#agents-that-stream-their-answer)).
+A stream it can't read at all, such as LangGraph's `"debug"` mode, makes the scenario *not
+tested*, so the sweep never passes on events it didn't understand.
+
 ## A tool that takes a while
 
 *Since 1.10.* A streaming route often sends a keepalive while the agent is quiet, so a proxy
