@@ -510,6 +510,29 @@ raise `TypeError` the way the real function would. If the agent copied the dict 
 import time, point at that copy instead; see
 [Use AgentProbe Toolkit with an existing app](existing-app.md#2-replace-names-where-theyre-used).
 
+### Tool schemas with a field the app removes
+
+The sweep checks that the schema names the registered function's parameters. A schema cannot
+prove which callable the app dispatches to. Point `tools_from` at every lookup the app uses.
+Some frameworks add
+a field to every tool's schema, such as a `thought` the model fills in, and remove it before calling
+the tool. Every tool scenario is then *not tested*, and the report names the field. If the app
+really removes it, declare it (*since 1.12*):
+
+```py
+report = sweep(chat, "Where is order 42?", tools_from=["my_app.tools:TOOLS"],
+               extra_tool_args=["thought"])
+```
+
+The sweep then leaves those names out when it ties the schema to the function, still fills them in
+its scripted calls, and doesn't use them to tell two calls apart. Every parameter of the function
+must still be in the schema. A declared name that no bound schema has is noted in the report, so a
+misspelling doesn't go unnoticed.
+
+With `extra_tool_args`, the sweep refuses a second, unregistered dict in the registry's module
+that contains a callable under the same name. Register both maps if the app uses both. Check
+other modules, closures and cached function references yourself. Those can still bypass a stub.
+
 ## Agents that call LiteLLM
 
 *Since 1.11.* `litellm.completion()` and `litellm.acompletion()` are intercepted for every
