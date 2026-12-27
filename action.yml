@@ -1,7 +1,7 @@
 name: AgentProbe Toolkit failure sweep
 # GitHub Marketplace requires the description to be under 125 characters.
 description: >-
-  Run AgentProbe Toolkit tests offline. Fail CI on regressions when a pull request has a valid baseline.
+  Run AgentProbe Toolkit tests offline. With a valid PR baseline, fail only on new failures.
 author: AgentProbe Toolkit contributors
 branding:
   icon: shield
