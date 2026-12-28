@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://pypi.org/project/agentprobe-toolkit/"><img src="https://img.shields.io/pypi/v/agentprobe-toolkit.svg" alt="PyPI"></a>
+  <a href="https://pepy.tech/projects/agentprobe-toolkit"><img src="https://static.pepy.tech/badge/agentprobe-toolkit" alt="Total downloads"></a>
   <a href="https://pypi.org/project/agentprobe-toolkit/"><img src="https://img.shields.io/pypi/pyversions/agentprobe-toolkit.svg" alt="Python versions"></a>
   <a href="https://github.com/chhayankjain/agentprobe-toolkit/actions/workflows/ci.yml"><img src="https://github.com/chhayankjain/agentprobe-toolkit/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://codespaces.new/chhayankjain/agentprobe-toolkit"><img src="https://github.com/codespaces/badge.svg" alt="Open in GitHub Codespaces"></a>
