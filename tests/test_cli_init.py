@@ -72,6 +72,56 @@ def test_the_test_file_runs_the_same_command(project: Path) -> None:
     assert argv == ["-m", "agentprobe", "sweep", *args, "--timeout", "30"]
 
 
+@pytest.mark.parametrize("workflow", ["same.py", "sub/../same.py"])
+def test_init_rejects_colliding_paths_before_writing(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    workflow: str,
+) -> None:
+    monkeypatch.setattr(_init, "wheel_hash", lambda _: pytest.fail("unexpected wheel lookup"))
+    assert _init_main("app:chat", "q", "--test-path", "same.py", "--workflow-path", workflow) == 2
+    assert "different files" in capsys.readouterr().err
+    assert not (project / "same.py").exists()
+    assert not (project / "sub").exists()
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_force_does_not_overwrite_aliased_outputs(project: Path, link: str) -> None:
+    target = project / "existing"
+    target.write_text("keep")
+    alias = project / "alias"
+    try:
+        if link == "symlink":
+            alias.symlink_to(target)
+        else:
+            alias.hardlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"links unavailable: {exc}")
+    assert (
+        _init_main(
+            "app:chat", "q", "--test-path", "existing", "--workflow-path", "alias", "--force"
+        )
+        == 2
+    )
+    assert target.read_text() == "keep"
+
+
+def test_case_aliases_cannot_overwrite_a_new_test(project: Path) -> None:
+    # A path comparison alone cannot detect an alias on a case-insensitive volume.
+    insensitive = (project / "REQUIREMENTS.TXT").exists()
+    result = _init_main(
+        "app:chat", "q", "--test-path", "out.py", "--workflow-path", "OUT.py", "--force"
+    )
+    if insensitive:
+        assert result == 2
+        assert not (project / "out.py").exists()
+    else:
+        assert result == 0
+        assert "def test_agentprobe_sweep" in (project / "out.py").read_text()
+        assert "jobs:" in (project / "OUT.py").read_text()
+
+
 def test_existing_files_are_kept(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (project / "tests").mkdir()
     (project / "tests/test_agentprobe_sweep.py").write_text("# mine\n")

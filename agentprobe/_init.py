@@ -312,6 +312,26 @@ def main(argv: Sequence[str]) -> int:
         return 2
     root = Path.cwd()
     test_path, workflow_path = root / args.test_path, root / args.workflow_path
+
+    def reject_collision() -> int:
+        print(
+            f"{PROG}: error: --test-path and --workflow-path must name different files",
+            file=sys.stderr,
+        )
+        return 2
+
+    # resolve() catches aliases even before the files exist. samefile() also
+    # catches hard links, which --force must never turn into a double write.
+    try:
+        target = test_path.resolve()
+        collision = target == workflow_path.resolve() or (
+            test_path.exists() and workflow_path.exists() and test_path.samefile(workflow_path)
+        )
+    except (OSError, RuntimeError) as exc:
+        print(f"{PROG}: error: cannot resolve output paths: {exc}", file=sys.stderr)
+        return 2
+    if collision:
+        return reject_collision()
     existing = [p for p in (test_path, workflow_path) if p.exists()]
     if existing and not args.force:
         names = ", ".join(_shown(p, root) for p in existing)
@@ -321,6 +341,17 @@ def main(argv: Sequence[str]) -> int:
     install = args.install or _default_install(root)
     test_path.parent.mkdir(parents=True, exist_ok=True)
     workflow_path.parent.mkdir(parents=True, exist_ok=True)
+    # For two missing names, only the filesystem knows whether case or Unicode
+    # normalization makes them aliases. Reserve a new file without clobbering one.
+    if test_path not in existing:
+        try:
+            target.touch(exist_ok=False)
+        except OSError as exc:
+            print(f"{PROG}: error: cannot create test file: {exc}", file=sys.stderr)
+            return 2
+        if workflow_path.exists() and target.samefile(workflow_path):
+            target.unlink()  # only the empty file just created above
+            return reject_collision()
     test_path.write_text(test_file(args), encoding="utf-8")
     branch = args.branch or default_branch(root)
     workflow_path.write_text(workflow(args, __version__, digest, install, branch), encoding="utf-8")
