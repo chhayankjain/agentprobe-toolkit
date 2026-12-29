@@ -2628,8 +2628,12 @@ def _script_name() -> str:
         return path.name
 
 
+_DEFAULT_SWEEP_TIMEOUT = 120.0
+
 #: The sweep options that make two sweeps in one test different sweeps.
 _IDENTITY_OPTIONS = (
+    "timeout",
+    "session",
     "tools",
     "max_tools",
     "include",
@@ -2647,21 +2651,59 @@ _IDENTITY_OPTIONS = (
 )
 
 
-def _sweep_signature(question: str, kwargs: Mapping[str, Any]) -> tuple[str, str]:
-    """(the question, the options that tell sweeps apart, as stable text)."""
+_UNMATCHABLE_OPTIONS = (
+    "Cannot compare these sweep settings safely. Use the same AGENTPROBE_REPORT_KEY "
+    "for both runs and JSON-compatible values for tool settings."
+)
+
+
+def _identity_value(value: Any) -> Any:
+    """Preserve nested argument order in arrays and prevent JSON key coercion."""
+    if isinstance(value, Mapping):
+        if not all(isinstance(k, str) for k in value):
+            raise TypeError("expected string keys")
+        return {k: _identity_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_identity_value(v) for v in value]
+    return value
+
+
+def _sweep_signature(question: str, kwargs: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Stable options, or None when these inputs cannot be safely compared."""
     options: dict[str, Any] = {}
-    for name in _IDENTITY_OPTIONS:
-        if name not in kwargs:
-            continue
-        value = kwargs[name]
-        if isinstance(value, Mapping):
-            value = sorted(str(k) for k in value)  # names only: values may be functions
-        elif isinstance(value, (list, tuple, set, frozenset)):
-            value = sorted(str(v) for v in value)
-        elif not isinstance(value, (str, int, float, bool, type(None))):
-            value = type(value).__name__
-        options[name] = value
-    return question, json.dumps(options, sort_keys=True)
+    try:
+        for name in _IDENTITY_OPTIONS:
+            if name not in kwargs:
+                continue
+            value = kwargs[name]
+            if name in ("session", "slow_tool") and value is None:
+                continue
+            if name == "timeout":
+                # The CLI supplies the default explicitly, while Python callers can omit it.
+                value = float(value)
+                if value == _DEFAULT_SWEEP_TIMEOUT:
+                    continue
+            elif name == "slow_tool":
+                # Match the seconds used by _slow_targets without coercing tool arguments.
+                if isinstance(value, Mapping):
+                    value = {tool: float(delay) for tool, delay in value.items()}
+                else:
+                    value = float(value)
+            elif isinstance(value, Mapping):
+                # A public hash of private arguments or error messages may be guessable.
+                if value and name in ("overrides", "tools_catch_errors") and not _report_key():
+                    return None
+                value = _identity_value(value)
+            elif isinstance(value, (list, tuple, set, frozenset)):
+                # Text for anything else could hold a memory address, new in every run.
+                if not all(isinstance(v, str) for v in value):
+                    return None
+                value = sorted(value)
+            options[name] = value
+        return question, json.dumps(options, sort_keys=True, allow_nan=False)
+    except Exception:
+        # An opaque setting must not prevent saving or match another by type alone.
+        return None
 
 
 #: Where a pytest node ID's parameters start: a ``[`` right after the test's name (the
@@ -2716,7 +2758,7 @@ def _key_id() -> str:
 
 
 def _save_in(
-    report: SweepReport, folder: str, signature: tuple[str, str] = ("", "")
+    report: SweepReport, folder: str, signature: tuple[str, str] | None = ("", "")
 ) -> pathlib.Path:
     """Save *report* in *folder*. No parameter value of the test is written anywhere: the
     ``label`` shows parameters as positions (``test_chat[customer#0]``), and the file is
@@ -2729,7 +2771,11 @@ def _save_in(
 
     shown, nodeid = _current_test()
     report.label = shown
-    report.test_id = _test_id(shown, nodeid, signature)
+    if signature is None:
+        report.test_id = ""
+        report.notes.append(_UNMATCHABLE_OPTIONS)
+    else:
+        report.test_id = _test_id(shown, nodeid, signature)
     report.key_id = _key_id()
     stem = report.test_id[:16] or (
         "p" + hashlib.sha256(shown.encode()).hexdigest()[:15] if shown else "sweep"
@@ -2764,7 +2810,7 @@ def sweep(
     loop_cap: int = 60,
     session: str | None = None,
     followup: bool = True,
-    timeout: float = 120.0,
+    timeout: float = _DEFAULT_SWEEP_TIMEOUT,
     overrides: dict[str, dict[str, Any]] | None = None,
     text_reply: str | None = None,
     tools_from: Sequence[str] = (),

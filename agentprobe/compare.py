@@ -563,6 +563,10 @@ def tests_main(argv: Sequence[str] | None = None) -> int:
 
 def _why_unmatched(report: SweepReport) -> str:
     """Why a saved report has no identity, in the words a user can act on."""
+    from agentprobe.sweep import _UNMATCHABLE_OPTIONS
+
+    if _UNMATCHABLE_OPTIONS in report.notes:
+        return _UNMATCHABLE_OPTIONS
     if not report.label:
         return (
             "a report saved outside a pytest test or a script (python -c, a notebook): run "

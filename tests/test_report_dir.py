@@ -399,3 +399,152 @@ def test_reports_record_which_key_made_their_identity(tmp_path, monkeypatch):
     (saved,) = tmp_path.glob("*.json")
     report = SweepReport.load(saved)
     assert len(report.key_id) == 12 and "k" * 8 not in saved.read_text()
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"timeout": 10}, {"timeout": 20}),
+        ({"session": "thread_id"}, {"session": ""}),
+        ({"slow_tool": {"lookup": 1}}, {"slow_tool": {"lookup": 2}}),
+        (
+            {"tools_catch_errors": {"lookup": {"timeout": "busy"}}},
+            {"tools_catch_errors": {"lookup": {"timeout": PRIVATE}}},
+        ),
+        ({"overrides": {"lookup": {"ids": [1, 2]}}}, {"overrides": {"lookup": {"ids": [2, 1]}}}),
+    ],
+)
+def test_changed_setting_cannot_inherit_a_failure(tmp_path, monkeypatch, before, after):
+    from agentprobe.sweep import _sweep_signature
+
+    monkeypatch.setenv("AGENTPROBE_REPORT_KEY", "k" * 64)
+    for folder, settings in (("base", before), ("head", after)):
+        path = _save_in(_scenario("fail"), str(tmp_path / folder), _sweep_signature("q", settings))
+        assert PRIVATE not in path.read_text()
+    assert cli(["compare", str(tmp_path / "base"), str(tmp_path / "head")]) == 1
+
+
+def test_override_values_distinguish_real_sweeps_without_recording_inputs(report_dir, monkeypatch):
+    monkeypatch.setenv("AGENTPROBE_REPORT_KEY", "k" * 64)
+    for value in ("42", PRIVATE):
+        sweep(
+            naive_agent,
+            "q",
+            tools=["order_status"],
+            include=["tool_fault"],
+            overrides={"order_status": {"order_id": value}},
+        )
+    files = list(report_dir.iterdir())
+    assert all(PRIVATE not in f.name and PRIVATE not in f.read_text() for f in files)
+    ids = {SweepReport.load(f).test_id for f in files}
+    assert len(ids) == 2 and "" not in ids
+
+
+def test_identity_ignores_nested_mapping_order(monkeypatch):
+    from agentprobe.sweep import _sweep_signature
+
+    monkeypatch.setenv("AGENTPROBE_REPORT_KEY", "k" * 64)
+
+    def signature(value):
+        return _sweep_signature("q", {"overrides": {"lookup": value}})
+
+    assert signature({"a": 1, "b": 2}) == signature({"b": 2, "a": 1})
+
+
+@pytest.mark.parametrize("key,value", [("", PRIVATE), ("k", object())])
+def test_unmatchable_override_is_saved_but_never_paired(tmp_path, monkeypatch, key, value):
+    import agentprobe.sweep as mod
+
+    monkeypatch.setattr(mod, "_report_key", lambda: key)
+    monkeypatch.setattr(mod, "_current_test", lambda: ("test_chat", "test_chat"))
+    signature = mod._sweep_signature("q", {"overrides": {"lookup": {"arg": value}}})
+    path = _save_in(_scenario("fail"), str(tmp_path), signature)
+    assert not SweepReport.load(path).test_id
+    assert PRIVATE not in path.read_text()
+    with pytest.raises(SystemExit) as exc:
+        cli(["compare", str(tmp_path), str(tmp_path)])
+    assert exc.value.code == 2
+
+
+def test_saved_ids_normalize_timeout_without_merging_different_limits(tmp_path):
+    from agentprobe.sweep import _sweep_signature
+
+    def saved_id(folder, **settings):
+        path = _save_in(_scenario("fail"), str(tmp_path / folder), _sweep_signature("q", settings))
+        return SweepReport.load(path).test_id
+
+    default = saved_id("implicit")
+    short = saved_id("short", timeout=30)
+    assert default and short and default != short
+    assert default == saved_id("integer", timeout=120) == saved_id("float", timeout=120.0)
+    assert short == saved_id("short_float", timeout=30.0)
+
+
+@pytest.mark.parametrize(
+    ("implicit", "explicit", "different"),
+    [
+        ({}, {"session": None}, {"session": ""}),
+        ({}, {"slow_tool": None}, {"slow_tool": 1}),
+        ({"slow_tool": 1}, {"slow_tool": 1.0}, {"slow_tool": 1.5}),
+        (
+            {"slow_tool": {"lookup": 1}},
+            {"slow_tool": {"lookup": 1.0}},
+            {"slow_tool": {"lookup": 1.5}},
+        ),
+    ],
+)
+def test_equivalent_sweep_options_share_saved_ids(
+    tmp_path, monkeypatch, implicit, explicit, different
+):
+    monkeypatch.setenv("AGENTPROBE_REPORT_KEY", "k" * 64)
+    from agentprobe.sweep import _sweep_signature
+
+    def saved_id(folder, settings):
+        path = _save_in(_scenario("fail"), str(tmp_path / folder), _sweep_signature("q", settings))
+        return SweepReport.load(path).test_id
+
+    original = saved_id("original", implicit)
+    assert original and original == saved_id("equivalent", explicit)
+    assert original != saved_id("different", different)
+
+
+class _Unprintable:
+    def __str__(self):
+        raise RuntimeError("no text form")
+
+
+@pytest.mark.parametrize("option", ["tools", "include", "output_tools"])
+@pytest.mark.parametrize("item", [object(), 1, _Unprintable()], ids=["object", "int", "raises"])
+def test_a_list_option_with_a_non_string_item_is_saved_but_never_paired(
+    tmp_path, monkeypatch, option, item
+):
+    import agentprobe.sweep as mod
+
+    monkeypatch.setattr(mod, "_current_test", lambda: ("test_chat", "test_chat"))
+    signature = mod._sweep_signature("q", {option: ["lookup", item]})
+    path = _save_in(_scenario("fail"), str(tmp_path), signature)
+    assert not SweepReport.load(path).test_id
+    with pytest.raises(SystemExit) as exc:
+        cli(["compare", str(tmp_path), str(tmp_path)])
+    assert exc.value.code == 2
+
+
+def test_an_option_that_raises_while_read_does_not_lose_the_report(tmp_path, monkeypatch):
+    import agentprobe.sweep as mod
+
+    class Broken(dict):
+        def items(self):
+            raise RuntimeError("unreadable")
+
+    monkeypatch.setenv("AGENTPROBE_REPORT_KEY", "k" * 64)
+    signature = mod._sweep_signature("q", {"overrides": Broken(lookup={"id": 1})})
+    path = _save_in(_scenario("fail"), str(tmp_path), signature)
+    assert not SweepReport.load(path).test_id
+
+
+def test_the_order_of_a_list_option_does_not_matter():
+    from agentprobe.sweep import _sweep_signature
+
+    assert _sweep_signature("q", {"tools": ["a", "b"]}) == _sweep_signature(
+        "q", {"tools": ("b", "a")}
+    )

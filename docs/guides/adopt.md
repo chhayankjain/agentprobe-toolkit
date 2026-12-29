@@ -245,7 +245,12 @@ a second sweep in the same test or script with the same question and options, or
 why, rather than pairing reports by order. Each report also records `key_id`, a fingerprint of the
 key that reveals nothing about it: folders made with different keys are refused, while a sweep
 whose question or options changed is compared as a new sweep (its failures count as new), and the
-output says so. The key is read when pytest starts and when AgentProbe Toolkit
+output says so. Timeout, session, per-tool delays and nested argument values are part of the comparison.
+For nonempty `overrides` or `tools_catch_errors`, use the same private
+`AGENTPROBE_REPORT_KEY` for both folders. Without it, or for settings that cannot be
+represented as JSON with string keys, reports are saved but folder comparison exits 2.
+Regenerate both folders together when upgrading so both use the same matching rules.
+The key is read when pytest starts and when AgentProbe Toolkit
 is imported, so an app that clears `*_KEY` variables later doesn't lose it. A pull request whose
 sweep finds no tools at all, where the base branch found some, counts as a regression: the sweep no
 longer reaches the agent's tools. A second sweep in the same test gets
