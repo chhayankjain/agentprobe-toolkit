@@ -102,7 +102,7 @@ def sweep_args(args: argparse.Namespace) -> list[str]:
     if args.setup:
         options += flag("--setup", args.setup)
     if args.timeout != 120.0:
-        options += ["--timeout", f"{args.timeout:g}"]
+        options += ["--timeout", str(args.timeout).removesuffix(".0")]
     positional = [args.target, args.question]
     if any(v.startswith("-") for v in positional):
         return [*options, "--", *positional]

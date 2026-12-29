@@ -376,3 +376,18 @@ def test_workflow_report_option_precedes_end_of_options(project: Path) -> None:
     assert args.question == "-5 apples"
     assert args.json == "$RUNNER_TEMP/agentprobe-sweep.json"
     assert _cli._more_kwargs(args) == {"overrides": {"a": {"id": 7}}}
+
+
+@pytest.mark.parametrize("value", ["119.99999", "0.0000123456789", "1234567.89"])
+def test_timeout_round_trips_in_both_outputs(project: Path, value: str) -> None:
+    import shlex
+
+    assert _init_main("my_app:chat", "q", "--timeout", value) == 0
+    source = (project / _init.TEST_PATH).read_text()
+    argv = next(
+        n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.List) and len(n.elts) > 3
+    )
+    steps = _workflow(project)["jobs"]["sweep"]["steps"]
+    command = next(s["run"] for s in steps if s.get("name") == "Sweep")
+    for tokens in ([ast.literal_eval(e) for e in argv.elts[1:]], shlex.split(command)):
+        assert float(tokens[tokens.index("--timeout") + 1]) == float(value)
