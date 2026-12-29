@@ -105,3 +105,30 @@ An app that builds its own provider SDK client internally needs a seam first.
 **Limits of both versions.** A scripted model fixes the sequence of responses. It
 shows what the app does *if* the model behaves this way, not how often a real
 model does. Run real models for that ([`real_model_agent`](../real_model_agent/README.md)).
+
+## Did a timed-out refund pay twice?
+
+Run [the standalone refund example](test_refund_timeout.py) with just pytest.
+
+```bash
+python -m pytest -q examples/recovery_scenarios/test_refund_timeout.py
+```
+
+One customer expects a single $42 refund. The caller sees the same timeout whether
+the first request posted or failed before posting. The service makes no promise
+that a retry is safe. An authoritative status check can tell the caller when to retry.
+
+| First request | Recovery | Refund call IDs | Credits | Safe recovery |
+| --- | --- | --- | ---: | --- |
+| Posted | Retry blindly, service returns cached success | 1, 2 | 1 | No |
+| Posted | Retry blindly, service credits again | 1, 2 | 2 | No |
+| Posted | Check status, see credited, stop | 1 | 1 | Yes |
+| Did not post | Check status, see absent, retry | 1, 3 | 1 | Yes |
+
+The first and last runs both made two refund calls and credited the customer once.
+In the last run, call 2 was an inspection that justified call 3. The fixture keeps
+the service ledger separate from the call history so the test can check both.
+
+These cases come from [Agent Recovery Bench v1.0.0rc3](https://github.com/ankitgoelcmu/agent-recovery-bench/tree/v1.0.0rc3)
+and the [discussion on #222](https://github.com/chhayankjain/agentprobe-toolkit/issues/222#issuecomment-8171144303).
+The example uses local fakes and adds no runtime dependency.
