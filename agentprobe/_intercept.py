@@ -367,6 +367,7 @@ class _State:
     #: Schemas converted from LangChain tool instances while installed, by id (kept, so
     #: an id isn't reused): a request's tool built from one of these is a stubbed tool.
     traced: dict[int, Any] = {}
+    traced_tools: dict[int, Any] = {}  # the same ids -> the tool each schema came from
     #: Module-level functions replaced while installed: (module, name, original).
     module_originals: list[tuple[Any, str, Any]] = []
     undo_tools: list[Any] = []
@@ -1059,6 +1060,8 @@ def _closed(what: str) -> InterceptClosedError:
 
 
 def _resolve_tool(name: str, tool: Any) -> tuple[str, Any, Any]:
+    from agentprobe._mcp import is_mcp_tool, mcp_result
+
     action, scope = _decide()
     if action == "refuse":
         raise _closed(f"a call to tool {name!r}")
@@ -1067,6 +1070,8 @@ def _resolve_tool(name: str, tool: Any) -> tuple[str, Any, Any]:
     scope.probe._register(name, tool)  # idempotent
     if scope.tools == "stub":
         value = scope.stub_result
+        if is_mcp_tool(tool):
+            return "route", scope.probe, (lambda: mcp_result(value))
         return "route", scope.probe, (lambda: value)
     return "route", scope.probe, None
 
@@ -1338,9 +1343,11 @@ def _install() -> None:
                 result = tool_format(tool)
                 if isinstance(result, dict):
                     _STATE.traced[id(result)] = result
+                    _STATE.traced_tools[id(result)] = tool
                     params = result.get("parameters")
                     if isinstance(params, dict):
                         _STATE.traced[id(params)] = params
+                        _STATE.traced_tools[id(params)] = tool
                 return result
 
             _STATE.module_originals.append(
@@ -1472,6 +1479,7 @@ def _uninstall() -> None:
     _STATE.covered = set()
     _STATE.covered_tools = {}
     _STATE.traced = {}
+    _STATE.traced_tools = {}
     cleanups, _STATE.cleanups = _STATE.cleanups, []
     for cleanup in cleanups:
         with contextlib.suppress(Exception):  # one failing cleanup mustn't skip the rest
@@ -1542,6 +1550,25 @@ def code_tool_names() -> set[str]:
     return {
         name for name, tools in _STATE.covered_tools.items() if any(_has_code(t) for t in tools)
     }
+
+
+def mcp_bindings(tools: Any) -> dict[str, bool]:
+    """Name -> whether the tool a request binds under it calls an MCP server, judged on the
+    tool instance the binding came from: another live tool can have the same name."""
+    from agentprobe._mcp import adapter_loaded, is_mcp_tool
+
+    out: dict[str, bool] = {}
+    for name, fn, spec in _function_specs(tools) if adapter_loaded() else []:
+        params = fn.get("parameters", spec.get("input_schema"))
+        source = _STATE.traced_tools.get(id(fn)) or _STATE.traced_tools.get(id(params))
+        sources = (
+            [source]
+            if source is not None
+            else [t for t in _STATE.covered_tools.get(name, []) if schema_matches(t, fn)]
+        )
+        if sources:
+            out[name] = all(is_mcp_tool(t) for t in sources)
+    return out
 
 
 def _has_code(tool: Any) -> bool:

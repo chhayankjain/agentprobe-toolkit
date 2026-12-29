@@ -126,6 +126,7 @@ Then it runs each scenario in a fresh probe:
 | Scenario | Fails when |
 |---|---|
 | each tool raises an error, times out, is rate limited | the request ends with the exception |
+| each [MCP tool](#agents-with-mcp-tools) loses its server connection | the request ends with the exception |
 | each tool returns nothing | the request ends with an exception |
 | the model calls a tool that doesn't exist | the request ends with an exception |
 | the model sends arguments that fail the tool's schema | the request ends with an exception |
@@ -307,13 +308,13 @@ def test_a_looping_model_is_stopped():
     sweep(chat, "Where is order 42?", include=["stuck"]).assert_ok()
 ```
 
-The kinds are `normal_call`, `tool_fault`, `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
+The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
 `stuck`, `empty_reply`, `narration`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
 Tools need stubs only for the kinds you request: `empty_reply` or `unknown_tool` alone runs no
-tool, so tools without a stub don't block it, while `normal_call`, `tool_fault`, `tool_empty`,
+tool, so tools without a stub don't block it, while `normal_call`, `tool_fault`, `tool_disconnect`, `tool_empty`,
 `tool_error_reply` and `tool_slow` still require a stub for every tool. An unknown kind or an empty list raises `ProbeError` before
 the agent runs.
 
@@ -426,7 +427,8 @@ tool is declared to catch errors, the two-call batch returns its message instead
 
 A tool often handles one failure and lets another escape: it returns a message when the service
 answers with an error status, but a connection error or timeout still raises. Declare only the
-faults it catches, each with its message (`"error"`, `"timeout"`, `"rate_limit"`):
+faults it catches, each with its message (`"error"`, `"timeout"`, `"rate_limit"`, and `"disconnect"`
+for an [MCP tool](#agents-with-mcp-tools)):
 
 ```py
 report = sweep(
@@ -528,6 +530,47 @@ while True:
         break
     ...
 ```
+
+## Agents with MCP tools
+
+*Since 1.12.* An agent that gets its tools from an MCP server through
+[`langchain-mcp-adapters`](https://github.com/langchain-ai/langchain-mcp-adapters) is swept like any
+other, with no extra setup:
+
+```py
+client = MultiServerMCPClient({"orders": {"transport": "stdio", "command": "python", "args": ["orders.py"]}})
+
+async def answer(question: str) -> str:
+    agent = create_agent(ChatOpenAI(model="gpt-4o-mini"), await client.get_tools())
+    result = await agent.ainvoke({"messages": [("user", question)]})
+    return result["messages"][-1].content
+
+def test_agent_survives_failures():
+    sweep(answer, "Where is order 42?").assert_ok()
+```
+
+The MCP server has to start, because the app asks it which tools it has. The sweep never calls those
+tools: a call that works gets a text result in the installed adapter's format. From the
+command line, a local (stdio) server needs `--allow-subprocesses`; it then runs outside
+the command's network guard, so check that starting it is safe.
+
+Each failure arrives the way a real one does:
+
+| Failure | What the app gets | By default |
+|---|---|---|
+| The tool raises an error, or is rate limited | The adapter's own exception for the server's error result (`isError: true`) | The adapter sends it to the model, and the agent carries on (before 0.3, the request ends) |
+| The call times out | `McpError` from the MCP client | The request ends |
+| The server connection is lost (kind `tool_disconnect`) | `McpError` from the MCP client | The request ends |
+
+So an agent with no error handling of its own usually passes the first row and fails the other two. To
+fix those, catch the exception around the tool call and send the model a message, for example with
+LangChain's `wrap_tool_call` middleware. With `handle_tool_errors=False` on the client, or an adapter older
+than 0.3, the first row ends the request too, and the sweep reports it.
+
+The adapter's `tool_interceptors` don't run in a sweep. If yours catch a failure, declare it in
+[`tools_catch_errors`](#tools-that-return-their-own-errors). One message covers every fault, a lost
+connection included; to declare that one alone, use the key `"disconnect"`. The message reaches the app
+in the installed adapter's format.
 
 ## Agents that call the OpenAI SDK directly
 

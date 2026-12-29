@@ -60,7 +60,7 @@ jobs:
         if: matrix.set == 'latest'
         run: |
           python -m pip install --upgrade pip
-          pip install --upgrade -e ".[dev,plotting]" langchain-openai "pydantic-ai-slim[openai]" anthropic litellm
+          pip install --upgrade -e ".[dev,plotting]" langchain-openai langchain-mcp-adapters "pydantic-ai-slim[openai]" anthropic litellm
 
       - name: Install (oldest declared versions)
         if: matrix.set == 'minimum'
@@ -73,7 +73,7 @@ jobs:
           {
             echo "### ${{ matrix.set }} frameworks, Python ${{ matrix.python-version }}"
             echo '```'
-            pip list 2>/dev/null | grep -iE '^(langchain|langchain-core|langchain-openai|langgraph|langgraph-prebuilt|openai|anthropic|pydantic-ai-slim|pydantic) '
+            pip list 2>/dev/null | grep -iE '^(langchain|langchain-core|langchain-openai|langchain-mcp-adapters|mcp|langgraph|langgraph-prebuilt|openai|anthropic|pydantic-ai-slim|pydantic) '
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

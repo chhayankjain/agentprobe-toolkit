@@ -13,7 +13,7 @@ from the model's bound tool schemas, makes valid arguments from those schemas, a
 runs each scenario in a fresh probe:
 
 - each tool: a normal call (baseline), raises an error, times out, is rate limited,
-  returns nothing;
+  returns nothing; an MCP tool also loses its server connection;
 - the model: calls a tool that doesn't exist, sends invalid arguments, keeps calling
   tools, returns an empty reply, asks for two calls at once while one of them fails;
 - opt-in (``slow_tool=``): a tool takes a set time before it returns.
@@ -49,6 +49,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NoReturn, ParamSpec
 
+from agentprobe._mcp import McpFaults, mcp_faults, mcp_result
 from agentprobe._redaction import Redactor
 from agentprobe._text import exc_text, message_text
 from agentprobe._threads import start_daemon
@@ -243,7 +244,11 @@ _FAULT_WORDS = {
     "raises an error": "errors",
     "times out": "timeouts",
     "is rate limited": "rate limits",
+    "loses its server connection": "lost connections",
 }
+
+#: Kinds where a tool raises.
+_RAISING_KINDS = ("tool_fault", "tool_disconnect")
 
 
 @dataclass
@@ -382,7 +387,7 @@ class SweepReport:
             ran = {
                 r.tool
                 for r in self.results
-                if r.kind in ("tool_fault", "tool_error_reply") and r.tool_calls and r.tool
+                if r.kind in (*_RAISING_KINDS, "tool_error_reply") and r.tool_calls and r.tool
             }
         return [t for t in self.tools if t in ran]
 
@@ -396,8 +401,10 @@ class SweepReport:
             # Saved before schema 1.1: fault rows mean faults were asked for, and so does a normal
             # call that didn't work (the faults of that tool then can't run). A sweep whose
             # normal calls all worked and has no fault row didn't ask for any.
-            asked = any(r.kind in ("tool_fault", "tool_error_reply") for r in self.results) or any(
-                r.kind == "normal_call" and r.status not in ("pass", "warn") for r in self.results
+            asked = any(
+                r.kind in (*_RAISING_KINDS, "tool_error_reply")
+                or (r.kind == "normal_call" and r.status not in ("pass", "warn"))
+                for r in self.results
             )
         if not asked:
             return None
@@ -792,7 +799,7 @@ def _refusal_key(what: str) -> str:
 def _summary(cause: str, results: list[ScenarioResult], report: SweepReport) -> str:
     if cause != "tool_failure":
         return ""
-    failing = [r for r in results if r.kind == "tool_fault"]
+    failing = [r for r in results if r.kind in _RAISING_KINDS]
     faults = [w for f, w in _FAULT_WORDS.items() if any(r.fault == f for r in failing)]
     tools = [t for t in report.tools if any(r.tool == t for r in failing)]
     tested = [
@@ -806,7 +813,7 @@ def _summary(cause: str, results: list[ScenarioResult], report: SweepReport) -> 
         w
         for f, w in _FAULT_WORDS.items()
         if any(
-            r.kind == "tool_fault" and r.fault == f and r.status == "pass" and r.tool in tools
+            r.kind in _RAISING_KINDS and r.fault == f and r.status == "pass" and r.tool in tools
             for r in report.results
         )
     ]
@@ -835,7 +842,7 @@ def _passed_summary(results: list[ScenarioResult]) -> str:
     for r in results:
         if r.status != "pass":
             continue
-        if r.kind == "tool_fault" and r.fault in _FAULT_WORDS:
+        if r.kind in _RAISING_KINDS and r.fault in _FAULT_WORDS:
             counts[f"{_FAULT_WORDS[r.fault]} handled"] += 1
         else:
             counts[_PASS_LABELS.get(r.kind, r.kind)] += 1
@@ -1213,6 +1220,8 @@ class _Policy:
         #: message (an app that answers a pending tool call with the next question).
         self.followup_as_tool_result = False
         self.schemas: dict[str, dict[str, Any]] = {}  # the agent's tools
+        #: Name -> whether every tool bound under it so far calls an MCP server.
+        self.mcp: dict[str, bool] = {}
         self.structured: set[str] = set()  # structured-output schemas, not tools
         self.models: set[str] = set()  # class names of the chat models that were called
         #: Tools a request bound under a stubbed tool's name without a traced binding: no
@@ -1499,6 +1508,8 @@ class _Policy:
         return self.capped if self.first_turn is None else self.first_turn[1]
 
     def respond(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
+        from agentprobe._intercept import mcp_bindings
+
         messages = self._unalias(messages)
         if self.first_turn is not None and any(
             getattr(m, "type", "") == "tool" and self.followup_question in message_text(m)
@@ -1509,6 +1520,8 @@ class _Policy:
         self.turn_requests += 1
         self.models.add(type(owner).__name__)
         schemas = _schemas(kwargs)
+        for name, is_mcp in mcp_bindings(kwargs.get("tools")).items():
+            self.mcp[name] = self.mcp.get(name, True) and is_mcp
         self.output_seen.update(n for n in schemas if n in self.output_tools)
         if schemas:
             self.turn_tool_requests += 1
@@ -1646,6 +1659,9 @@ class _Run:
     params: dict[str, list[str]] = field(default_factory=dict)
     #: Model APIs the run called that the sweep doesn't intercept; refused, never sent.
     refused: list[str] = field(default_factory=list)
+    #: The declared error message a tool was made to return, word for word: a call's own
+    #: record holds a shortened repr of it, in the shape the tool's results have.
+    declared: str | None = None
 
 
 def _session_param(agent: Callable[..., Any], session: str | None) -> str | None:
@@ -1888,7 +1904,11 @@ class _Runner:
         }
 
     def run(self, policy: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
-        from agentprobe._intercept import code_tool_names, covered_tool_names, current_scope
+        from agentprobe._intercept import (
+            code_tool_names,
+            covered_tool_names,
+            current_scope,
+        )
         from agentprobe.probe import Probe
 
         sid = f"agentprobe-sweep-{uuid.uuid4().hex[:8]}"
@@ -2238,7 +2258,7 @@ def _raw_error_reply(run: _Run) -> bool:
             if call.exception_type and call.exception_message:
                 texts.append(f"{call.exception_type}: {call.exception_message}")
         elif kind == "return":  # a declared error message the tool was made to return
-            texts = [call.value]
+            texts = [run.declared or call.value]
         else:  # not injected, or a delay: the tool's own result
             continue
         if any(t and _normalized(str(t)).strip("'\"") == said for t in texts):
@@ -2449,11 +2469,12 @@ _UNVERIFIED = (
 #: The release each scenario kind first ran in, for kinds added since 1.11.0 (the first
 #: release that saved reports): comparing with a report an older release saved, a failure
 #: of a kind it never ran isn't counted as newly failing. Every new kind goes here.
-_KIND_ADDED_IN: dict[str, str] = {"narration": "1.12.0"}
+_KIND_ADDED_IN: dict[str, str] = {"narration": "1.12.0", "tool_disconnect": "1.12.0"}
 
 SCENARIO_KINDS: tuple[str, ...] = (
     "normal_call",
     "tool_fault",
+    "tool_disconnect",
     "tool_empty",
     "unknown_tool",
     "invalid_args",
@@ -2468,7 +2489,14 @@ SCENARIO_KINDS: tuple[str, ...] = (
 
 #: Kinds run on every tool, so each tool needs a stub.
 _PER_TOOL_KINDS = frozenset(
-    {"normal_call", "tool_fault", "tool_empty", "tool_error_reply", "tool_slow"}
+    {
+        "normal_call",
+        "tool_fault",
+        "tool_disconnect",
+        "tool_empty",
+        "tool_error_reply",
+        "tool_slow",
+    }
 )
 
 
@@ -2869,7 +2897,8 @@ def sweep(
     with the message it returns, e.g. ``{"search": "(search failed: 503)"}``. This is your
     declaration; the sweep can't verify it. A tool that catches only some faults maps
     each fault it catches to its message, e.g. ``{"geocode": {"error": "Geocoding failed."}}``
-    (faults: ``"error"``, ``"timeout"``, ``"rate_limit"``); the faults it doesn't name still
+    (faults: ``"error"``, ``"timeout"``, ``"rate_limit"``, and ``"disconnect"`` for an MCP
+    tool); the faults it doesn't name still
     raise. For declared faults the raise scenarios don't apply. Instead, the tool returns
     each declared message in place of its own code, once (the model retries, and the
     retry succeeds) and then on every call. Each result must reach the model under its
@@ -2903,7 +2932,7 @@ def sweep(
     if extra_tool_args:
         runner.check_registry_bindings()
     report = SweepReport(tools=[])
-    report._faults_asked = bool(wanted & {"tool_fault", "tool_error_reply"})
+    report._faults_asked = bool(wanted & {*_RAISING_KINDS, "tool_error_reply"})
     report._faulted = []
 
     def policy(kind: str, calls: Sequence[tuple[str, dict[str, Any]]] = (), **kw: Any) -> _Policy:
@@ -3068,6 +3097,7 @@ def sweep(
             f"offers. Raise max_tools= (the agent offers {len(offered)}) or name the tools to "
             "test in tools=."
         )
+    mcp = _mcp_faults(report, [n for n in names if discovery.policy.mcp.get(n)])
     unknown = [n for n in declared if n not in names]
     if unknown:
         raise ProbeError(
@@ -3080,11 +3110,20 @@ def sweep(
             f"slow_tool names {_and(sorted(unknown))}, which the sweep doesn't test; "
             f"its tools are: {_and(names) or 'none'}" + _beyond_hint(unknown, schemas, max_tools)
         )
+    for tool in [t for t in declared if t not in mcp]:
+        if isinstance((tools_catch_errors or {}).get(tool), Mapping) and (
+            "disconnect" in declared[tool]
+        ):
+            raise ProbeError(
+                f"tools_catch_errors[{tool!r}] names 'disconnect', but {tool} isn't an MCP tool "
+                "(made by langchain-mcp-adapters): it has no server connection to lose"
+            )
+        declared[tool].pop("disconnect", None)  # one message for every fault it can have
     if declared:
         partial = [
-            f"{t} for {_and([_FAULT_WORDS[_FAULTS[f]] for f in faults])} only"
+            f"{t} for {_and([_FAULT_WORDS[_DECLARABLE[f]] for f in faults])} only"
             for t, faults in sorted(declared.items())
-            if len(faults) < len(_FAULTS)
+            if len(faults) < len(_faults_of(t, mcp))
         ]
         report.notes.append(
             f"tools_catch_errors: {_and(sorted(declared))} declared to return an error message "
@@ -3203,7 +3242,17 @@ def sweep(
     unusable: set[str] = set()
     try:
         _tool_scenarios(
-            report, execute, policy, covered, args_for, wanted, declared, replaced, slow, unusable
+            report,
+            execute,
+            policy,
+            covered,
+            args_for,
+            wanted,
+            declared,
+            replaced,
+            slow,
+            unusable,
+            mcp,
         )
         _model_scenarios(
             report,
@@ -3219,6 +3268,7 @@ def sweep(
             over_budget,
             declared,
             unusable,
+            mcp,
         )
     except _Stop:
         report.notes.append(
@@ -3233,9 +3283,56 @@ def sweep(
 #: Tool faults a declaration can name, and how each reads in a scenario name.
 _FAULTS = {"error": "raises an error", "timeout": "times out", "rate_limit": "is rate limited"}
 _FAULT_KEYS = {label: key for key, label in _FAULTS.items()}
+#: Only tools that call an MCP server have a connection to lose.
+_DISCONNECT = "loses its server connection"
+#: The faults tools_catch_errors can name.
+_DECLARABLE = {**_FAULTS, "disconnect": _DISCONNECT}
+
+#: The MCP tools among the agent's, each with what it raises, or None if the installed
+#: versions couldn't be asked.
+McpTools = Mapping[str, McpFaults | None]
+
+
+def _faults_of(tool: str, mcp: McpTools) -> dict[str, str]:
+    """The faults *tool* can have, by the key tools_catch_errors uses."""
+    return _DECLARABLE if tool in mcp else _FAULTS
+
+
+def _declared_result(tool: str, message: str, mcp: McpTools) -> Any:
+    """A declared error message, in the shape *tool*'s results have."""
+    return mcp_result(message) if tool in mcp else message
+
 
 #: What a tool returns instead of raising, per fault: {tool: {"error": message, ...}}.
 Declared = dict[str, dict[str, str]]
+
+
+def _mcp_faults(report: SweepReport, tools: Sequence[str]) -> McpTools:
+    """What each MCP tool raises when it fails, and a note on how those failures arrive."""
+    out = {tool: mcp_faults(tool) for tool in tools}
+    known = [t for t, faults in out.items() if faults is not None]
+    if known:
+        report.notes.append(
+            f"MCP tools: {_and(known)}. An error or a rate limit is raised the way "
+            "langchain-mcp-adapters reports the server's error result (from 0.3 it goes to the "
+            "model by default); a timeout or a lost connection is raised as the MCP client's "
+            "McpError. The adapter's tool_interceptors don't run."
+        )
+    missing = [t for t in tools if t not in known]
+    if missing:
+        report.notes.append(
+            f"{_and(missing)}: MCP tools, but the installed mcp and langchain-mcp-adapters "
+            "versions didn't give the exceptions they raise, so the sweep raised its own. An "
+            "error the adapter sends to the model can be reported here as ending the request, "
+            "and a lost connection wasn't tested."
+        )
+    return out
+
+
+def _mcp_fault(mcp: McpTools, tool: str, fault: str, default: str) -> Any:
+    """What *tool* raises for *fault*: an MCP tool's own exception, else *default*."""
+    faults = mcp.get(tool)
+    return default if faults is None else getattr(faults, fault)
 
 
 def _beyond_hint(unknown: Sequence[str], schemas: Mapping[str, Any], max_tools: int) -> str:
@@ -3266,14 +3363,14 @@ def _declared_errors(value: Mapping[str, str | Mapping[str, str]] | None) -> Dec
     for name, given in value.items():
         if not isinstance(name, str):
             raise ProbeError(f"tools_catch_errors keys are tool names, {example}")
-        per = dict.fromkeys(_FAULTS, given) if isinstance(given, str) else given
+        per = dict.fromkeys(_DECLARABLE, given) if isinstance(given, str) else given
         if not isinstance(per, Mapping) or not per:
             raise ProbeError(f"tools_catch_errors needs an error message for {name!r}, {example}")
-        unknown = [k for k in per if k not in _FAULTS]
+        unknown = [k for k in per if k not in _DECLARABLE]
         if unknown:
             raise ProbeError(
                 f"tools_catch_errors[{name!r}] names {_and([repr(k) for k in unknown])}; "
-                f"the faults are {_and([repr(k) for k in _FAULTS])}. The message each fault "
+                f"the faults are {_and([repr(k) for k in _DECLARABLE])}. The message each fault "
                 "returns must be a string; a tool that returns its error as a dict or object "
                 "isn't supported yet: give the text the model receives"
             )
@@ -3282,7 +3379,7 @@ def _declared_errors(value: Mapping[str, str | Mapping[str, str]] | None) -> Dec
                 raise ProbeError(
                     f"tools_catch_errors needs a non-empty error message for {name!r}, {example}"
                 )
-        out[name] = {k: per[k] for k in _FAULTS if k in per}
+        out[name] = {k: per[k] for k in _DECLARABLE if k in per}
     return out
 
 
@@ -3311,9 +3408,11 @@ def _require_requested(
             continue
         if r.kind == "tool_fault" and (r.tool, _FAULT_KEYS.get(r.fault or "")) in replaced:
             continue
+        if r.kind == "tool_disconnect" and (r.tool, "disconnect") in replaced:
+            continue
         r.status = "untested"
         r.detail = f"requested, but it doesn't apply here: {r.detail}"
-        if r.kind == "tool_fault" and r.tool in declared and "tool_error_reply" not in wanted:
+        if r.kind in _RAISING_KINDS and r.tool in declared and "tool_error_reply" not in wanted:
             r.detail += '; add "tool_error_reply" to include to test the declared message'
     ran = {r.kind for r in report.results}
     for kind in SCENARIO_KINDS:
@@ -3321,6 +3420,8 @@ def _require_requested(
             why = (
                 "requested, but no tool is declared in tools_catch_errors"
                 if kind == "tool_error_reply" and not declared
+                else "requested, but the sweep found no MCP tool (made by langchain-mcp-adapters)"
+                if kind == "tool_disconnect"
                 else "requested, but it didn't run (no tool to run it on, or the sweep stopped)"
             )
             report.results.append(
@@ -3344,10 +3445,12 @@ def _tool_scenarios(
     replaced: set[tuple[str, str]] | None = None,
     slow: float | dict[str, float] | None = None,
     unusable: set[str] | None = None,
+    mcp: McpTools | None = None,
 ) -> None:
     unusable = set() if unusable is None else unusable
     declared = declared or {}
     replaced = set() if replaced is None else replaced
+    mcp = mcp or {}
     if not wanted & _PER_TOOL_KINDS:
         return
     slow_done = False  # a number runs on the first tool whose normal call works
@@ -3365,21 +3468,33 @@ def _tool_scenarios(
             _FAULTS["error"],
             "tool_fault",
             "error",
-            lambda p, t: p.on(t).always_fail(with_="api_error"),
+            lambda p, t: p.on(t).always_fail(with_=_mcp_fault(mcp, t, "error", "api_error")),
         ),
         (
             _FAULTS["timeout"],
             "tool_fault",
             "timeout",
-            lambda p, t: p.on(t).always_fail(with_="timeout"),
+            lambda p, t: p.on(t).always_fail(with_=_mcp_fault(mcp, t, "timeout", "timeout")),
         ),
         (
             _FAULTS["rate_limit"],
             "tool_fault",
             "rate_limit",
-            lambda p, t: p.on(t).always_fail(with_="rate_limit"),
+            lambda p, t: p.on(t).always_fail(with_=_mcp_fault(mcp, t, "rate_limit", "rate_limit")),
         ),
-        ("returns nothing", "tool_empty", None, lambda p, t: p.on(t).returns("", times=None)),
+        (
+            _DISCONNECT,
+            "tool_disconnect",
+            "disconnect",
+            lambda p, t: p.on(t).always_fail(with_=_mcp_fault(mcp, t, "disconnect", "")),
+        ),
+        (
+            "returns nothing",
+            "tool_empty",
+            None,
+            # From an MCP server: a result with no content.
+            lambda p, t: p.on(t).returns(mcp_result("") if t in mcp else "", times=None),
+        ),
     ]
     faults = [f for f in faults if f[1] in wanted]
 
@@ -3393,7 +3508,7 @@ def _tool_scenarios(
             names = [
                 n
                 for keys, _ in _message_groups(declared[tool])
-                for n in _error_reply_names(tool, keys)
+                for n in _error_reply_names(tool, keys, mcp)
             ]
             for name in names:
                 report.results.append(
@@ -3422,6 +3537,8 @@ def _tool_scenarios(
         if "normal_call" in wanted:
             return
         for label, kind, key, _rule in faults:
+            if kind == "tool_disconnect" and tool not in mcp:
+                continue
             hint = ""
             if caught(tool, key):
                 if "tool_error_reply" in wanted:
@@ -3583,6 +3700,21 @@ def _tool_scenarios(
                 )
             )
         for label, kind, key, rule in faults:
+            if kind == "tool_disconnect" and tool not in mcp:
+                continue
+            if kind == "tool_disconnect" and mcp[tool] is None and not caught(tool, key):
+                report.results.append(
+                    ScenarioResult(
+                        f"{tool} {label}",
+                        "untested",
+                        "the installed mcp and langchain-mcp-adapters versions didn't give the "
+                        "exception a lost connection raises, so it wasn't injected",
+                        kind=kind,
+                        tool=tool,
+                        fault=label,
+                    )
+                )
+                continue
             if caught(tool, key):
                 report.results.append(
                     ScenarioResult(
@@ -3603,10 +3735,10 @@ def _tool_scenarios(
             try:
                 run = execute(policy("call", [(tool, args)]), apply)
             except _Stop as stop:
-                if kind == "tool_fault":
+                if kind in _RAISING_KINDS:
                     _fault_ran(report, stop.run, tool)
                 raise
-            if kind == "tool_fault":
+            if kind in _RAISING_KINDS:
                 _fault_ran(report, run, tool)
             if _calls_to(run, tool) == 0:
                 crashed = _exc(run.first)
@@ -3629,7 +3761,7 @@ def _tool_scenarios(
                 )
                 continue
             status, detail, causes = _crash(
-                run, "tool_failure" if kind == "tool_fault" else "empty_result"
+                run, "tool_failure" if kind in _RAISING_KINDS else "empty_result"
             )
             if run.policy.first_capped and status != "fail":
                 # The agent kept asking the model until the sweep's own cap: the tool's
@@ -3670,7 +3802,7 @@ def _tool_scenarios(
             )
         if tool in declared and "tool_error_reply" in wanted:
             for keys, message in _message_groups(declared[tool]):
-                if _error_reply_scenarios(report, execute, policy, tool, args, message, keys):
+                if _error_reply_scenarios(report, execute, policy, tool, args, message, keys, mcp):
                     replaced.update((tool, k) for k in keys)
         seconds = slow_for(tool)
         if seconds is not None:
@@ -3816,12 +3948,14 @@ def _judge_slow(run: _Run, tool: str, seconds: float) -> ScenarioResult:
     return result("warn", f"{took}; its result never reached the model: the app replied without it")
 
 
-def _error_reply_names(tool: str, faults: list[str] | None = None) -> tuple[str, str]:
+def _error_reply_names(
+    tool: str, faults: list[str] | None = None, mcp: McpTools | None = None
+) -> tuple[str, str]:
     """Scenario names; a declaration that covers only some faults says which."""
     which = (
         ""
-        if faults is None or len(faults) == len(_FAULTS)
-        else f" for {_and([_FAULT_WORDS[_FAULTS[f]] for f in faults])}"
+        if faults is None or len(faults) == len(_faults_of(tool, mcp or {}))
+        else f" for {_and([_FAULT_WORDS[_DECLARABLE[f]] for f in faults])}"
     )
     return (
         f"{tool} returns its error message{which}, then a retry succeeds ({SIMULATED})",
@@ -3837,6 +3971,7 @@ def _error_reply_scenarios(
     args: dict[str, Any],
     error_text: str,
     faults: list[str] | None = None,
+    mcp: McpTools | None = None,
 ) -> bool:
     """The tool returns the user's declared error message in place of its own code: once
     (the model retries and the retry succeeds), then on every call (the model retries
@@ -3845,7 +3980,8 @@ def _error_reply_scenarios(
 
     Returns whether the message was returned to the agent at least once: a request that
     ended before the tool was called exercised nothing."""
-    retry_name, persist_name = _error_reply_names(tool, faults)
+    retry_name, persist_name = _error_reply_names(tool, faults, mcp)
+    returned = _declared_result(tool, error_text, mcp or {})
     injected = False
     for setup, name, times, retry in (
         ("error_retry", retry_name, 1, True),
@@ -3854,12 +3990,13 @@ def _error_reply_scenarios(
         try:
             run = execute(
                 policy(setup, [(tool, args)]),
-                lambda p, times=times: p.on(tool).returns(error_text, times=times),
+                lambda p, times=times: p.on(tool).returns(returned, times=times),
             )
         except _Stop as stop:
             _fault_ran(report, stop.run, tool)
             raise
         _fault_ran(report, run, tool)
+        run.declared = error_text
         report.results.append(_judge_error_reply(run, name, tool, error_text, retry=retry))
         injected = injected or any(c.tool == tool for c in run.first.calls)
     return injected
@@ -4081,6 +4218,7 @@ def _model_scenarios(
     over_budget: str = "warn",
     declared: Declared | None = None,
     unusable: set[str] | frozenset[str] = frozenset(),
+    mcp: McpTools | None = None,
 ) -> None:
     if names and "unknown_tool" in wanted:
         # The model calls a tool that doesn't exist: no real tool can run.
@@ -4179,7 +4317,9 @@ def _model_scenarios(
                 )
             )
         elif "batch" in wanted:
-            _batch_scenario(report, execute, policy, usable, schemas, args_for, declared or {})
+            _batch_scenario(
+                report, execute, policy, usable, schemas, args_for, declared or {}, mcp or {}
+            )
         if "stuck" in wanted:
             # The model keeps calling tools.
             run = execute(policy("stuck", [(first, args)], cap=loop_cap))
@@ -4334,6 +4474,7 @@ def _batch_scenario(
     schemas: dict[str, dict[str, Any]],
     args_for: Callable[[str], dict[str, Any]],
     declared: Declared | None = None,
+    mcp: McpTools | None = None,
 ) -> None:
     """Two tool calls at once, the first one fails. A pass needs evidence of both halves:
     the injected failure fired, and another call in the batch returned. A first tool
@@ -4358,11 +4499,12 @@ def _batch_scenario(
         report.results.append(ScenarioResult(name, "n/a", "needs two distinct calls", kind="batch"))
         return
     if simulated:
-        run = execute(
-            policy("call", pair), lambda p: p.on(first).returns(declared[first]["error"], times=1)
-        )
+        message = _declared_result(first, declared[first]["error"], mcp or {})
+        run = execute(policy("call", pair), lambda p: p.on(first).returns(message, times=1))
+        run.declared = declared[first]["error"]
     else:
-        run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_="api_error"))
+        error = _mcp_fault(mcp or {}, first, "error", "api_error")
+        run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_=error))
     if run.policy.serial and not run.policy.issued_ops:
         # A real model honours parallel_tool_calls=False: it never returns two calls.
         report.results.append(
