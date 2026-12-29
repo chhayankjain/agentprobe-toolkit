@@ -25,13 +25,14 @@ Usage::
     exporter.record_latency(framework="langgraph", latency_seconds=2.4)
     exporter.set_failure_rate(framework="langgraph", rate=0.12)
 
-    # Or auto-record from benchmark results
-    exporter.record_benchmark_run(results)
+    # Or use the rows returned by BenchmarkRunner.run()
+    exporter.record_benchmark_run([r.to_dict() for r in results])
 """
 
 from __future__ import annotations
 
 import threading
+from contextlib import suppress
 from typing import Any
 
 try:
@@ -67,6 +68,7 @@ class PrometheusExporter:
         self.prefix = prefix
         self._server_started = False
         self._lock = threading.Lock()
+        self._batch_frameworks: set[str] = set()
 
         if not _PROMETHEUS_AVAILABLE:
             import warnings
@@ -180,37 +182,60 @@ class PrometheusExporter:
         else:
             self._task_failure_total.labels(framework=framework, task=task).inc()
 
-    def record_benchmark_run(self, results: dict[str, Any]) -> None:
-        """Record a complete benchmark run result dict (as produced by BenchmarkRunner).
+    def record_benchmark_run(self, results: dict[str, Any] | list[dict[str, Any]]) -> None:
+        """Record the runner's JSON rows or a {framework, task, runs} batch.
 
-        Expected keys: framework, task, runs (list of RunResult dicts).
+        Only completed trials are observations. Older rows without status count as
+        completed. Tool totals include recovery calls but don't tell us which calls
+        failed, so they carry result="unknown". Use record_tool_call for individual
+        outcomes instead of counting the same tools through both APIs.
+
+        Each batch replaces the previous batch's failure-rate and recovery-time
+        gauges. An empty batch clears them. Counters and histograms accumulate.
         """
         if not self._available:
             return
-        framework = results.get("framework", "unknown")
-        task = results.get("task", "unknown")
-        runs: list[dict[str, Any]] = results.get("runs", [])
 
-        for run in runs:
-            success = run.get("success", False)
-            latency = run.get("latency_ms", 0.0) / 1000.0
-            failure_type = run.get("failure_type", "none")
+        batch = results if isinstance(results, dict) else {}
+        rows = results if isinstance(results, list) else batch.get("runs", [])
+        by_framework: dict[str, list[dict[str, Any]]] = {}
+        if not rows and "framework" in batch:
+            by_framework[batch["framework"]] = []
+        for row in rows:
+            framework = batch.get("framework", row.get("framework", "unknown"))
+            completed = by_framework.setdefault(framework, [])
+            if row.get("status", "completed") != "completed":
+                continue
+            completed.append(row)
+            task = batch.get("task", row.get("task", "unknown"))
+            self.record_latency(framework, row.get("latency_ms", 0.0) / 1000.0, task)
+            self.record_task_result(framework, task, row.get("success", False))
+            calls = row.get("trial_tool_calls", 0) + row.get("recovery_tool_calls", 0)
+            if calls:
+                self._tool_call_total.labels(framework=framework, task=task, result="unknown").inc(
+                    calls
+                )
 
-            self.record_tool_call(framework, task, success, failure_type)
-            self.record_latency(framework, latency, task)
-            self.record_task_result(framework, task, success)
+        with self._lock:
+            self._replace_batch_gauges(by_framework)
 
-        # Compute aggregate metrics
-        total = len(runs)
-        if total > 0:
-            failures = sum(1 for r in runs if not r.get("success", True))
-            self.set_failure_rate(framework, failures / total)
-
-            # MTTR: average latency of failed runs that eventually recovered
-            recovery_latencies = [
-                r.get("recovery_latency_ms", 0.0) / 1000.0
-                for r in runs
-                if not r.get("success", True) and r.get("recovered", False)
+    def _replace_batch_gauges(self, by_framework: dict[str, list[dict[str, Any]]]) -> None:
+        current = set(by_framework)
+        # prometheus-client 0.21 raises KeyError when removing an absent label.
+        for framework in current | self._batch_frameworks:
+            runs = by_framework.get(framework, [])
+            failures = [r for r in runs if not r.get("success", False)]
+            if runs:
+                self.set_failure_rate(framework, len(failures) / len(runs))
+            else:
+                with suppress(KeyError):
+                    self._failure_rate_gauge.remove(framework)
+            recovery_ms = [
+                r.get("recovery_latency_ms", 0.0) for r in failures if r.get("recovered")
             ]
-            if recovery_latencies:
-                self.set_mttr(framework, sum(recovery_latencies) / len(recovery_latencies))
+            if recovery_ms:
+                self.set_mttr(framework, sum(recovery_ms) / len(recovery_ms) / 1000.0)
+            else:
+                with suppress(KeyError):
+                    self._mttr_gauge.remove(framework)
+        self._batch_frameworks = current

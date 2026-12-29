@@ -206,7 +206,7 @@ exporter = PrometheusExporter(port=8000)
 exporter.start()  # /metrics on :8000
 
 # Auto-record from benchmark run
-exporter.record_benchmark_run(results)
+exporter.record_benchmark_run([r.to_dict() for r in results])
 ```
 
 ## Supported frameworks and LLM backends
