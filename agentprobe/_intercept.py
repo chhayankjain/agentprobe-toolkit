@@ -72,7 +72,7 @@ from agentprobe._messages import (
     to_langchain,
     tool_names,
 )
-from agentprobe.errors import ProbeError
+from agentprobe.errors import AgentProbeError, ProbeError
 
 if TYPE_CHECKING:  # pragma: no cover
     from agentprobe.probe import Probe
@@ -259,6 +259,12 @@ def _refusing(original: Any, what: str) -> Any:
     return refuse
 
 
+class EndlessStreamError(AgentProbeError):
+    """The app keeps reading a model stream that has finished: a loop with no end. The app
+    gets it as an error of its own request, like the sweep's model-call cap, so a run
+    records it instead of stopping the test."""
+
+
 class InterceptClosedError(ProbeError):
     """A model or tool call came from work that outlived its intercept block (a run past
     its deadline, or a thread, thread-pool job or task the agent left running): it is
@@ -298,6 +304,8 @@ class _Scope:
         #: Model APIs the block refused because it doesn't intercept them (labels, in
         #: order, once each).
         self.refused: list[str] = []
+        #: The app kept reading a finished OpenAI SDK stream in a loop (see _Stream).
+        self.looped_stream = False
         #: Done-checks for runs that outlived the block (the probe's timed-out runs).
         self.stragglers: list[Callable[[], bool]] = []
         #: Done-checks for threads and thread-pool jobs started from the block's context.
@@ -548,6 +556,12 @@ def _chunk(message: Any) -> Any:
         tool_call_chunk(name=c["name"], args=json.dumps(c["args"]), id=c["id"], index=i)
         for i, c in enumerate(getattr(message, "tool_calls", None) or [])
     ]
+    # Arguments that aren't complete JSON go out as they are, as a provider streams them.
+    # LangChain then parses what it can: a value cut in half becomes the call's argument.
+    chunks += [
+        tool_call_chunk(name=c.get("name"), args=c.get("args"), id=c.get("id"), index=i)
+        for i, c in enumerate(getattr(message, "invalid_tool_calls", None) or [], len(chunks))
+    ]
     # The stream's last (here, only) chunk carries the finish reason, as from a real
     # provider: an app that refuses a stream without one would fail every turn.
     metadata = dict(getattr(message, "response_metadata", None) or {})
@@ -566,6 +580,31 @@ def _streams(model: Any, run_manager: Any, *, async_api: bool, kwargs: dict[str,
         return bool(model._should_stream(async_api=async_api, run_manager=run_manager, **kwargs))
     except Exception:  # noqa: BLE001 - an odd model: answer without streaming
         return False
+
+
+def _streamed_result(message: Any, chunk: Any) -> Any:
+    """The ChatResult of a streamed reply. LangChain builds it from the chunks, so a tool
+    call with incomplete arguments becomes a call with the part it could parse, where a
+    reply that wasn't streamed lists it in ``invalid_tool_calls``."""
+    if not getattr(message, "invalid_tool_calls", None):
+        return _chat_result(message)
+    from langchain_core.messages import message_chunk_to_message
+
+    return _chat_result(message_chunk_to_message(chunk.message))
+
+
+def _streamed_reply(model: Any, message: Any, *, async_api: bool, kwargs: dict[str, Any]) -> Any:
+    """What ``stream()`` yields: one chunk, or, for a model set not to stream
+    (``streaming=False``), the whole message, which LangChain gets from ``invoke()``. Only a
+    tool call with incomplete arguments reads differently in the two."""
+    if getattr(message, "invalid_tool_calls", None):
+        try:
+            streams = model._should_stream(async_api=async_api, **{**kwargs, "stream": True})
+        except Exception:  # noqa: BLE001 - an odd model: stream, as the app asked
+            streams = True
+        if not streams:
+            return to_langchain(message)
+    return _chunk(message)
 
 
 def _same_id(result: Any, chunk: Any, run_manager: Any) -> None:
@@ -672,6 +711,14 @@ def _text(content: Any) -> str:
     return str(content)
 
 
+def _finish_reason(message: Any, calls: bool) -> str:
+    """ "length" for a reply cut off at the token limit; else what its content says."""
+    metadata = getattr(message, "response_metadata", None) or {}
+    if metadata.get("finish_reason") == "length":
+        return "length"
+    return "tool_calls" if calls else "stop"
+
+
 def _payload(message: Any, model: Any) -> dict[str, Any]:
     calls = [
         {
@@ -698,7 +745,7 @@ def _payload(message: Any, model: Any) -> dict[str, Any]:
         "choices": [
             {
                 "index": 0,
-                "finish_reason": "tool_calls" if calls else "stop",
+                "finish_reason": _finish_reason(message, bool(calls)),
                 "logprobs": None,
                 "message": {
                     "role": "assistant",
@@ -773,18 +820,56 @@ def _raw_if_asked(kwargs: dict[str, Any], result: Any) -> Any:
     return result
 
 
+#: Reads of a finished stream after which the app is in a loop that can't end.
+_EMPTY_READS = 1000
+
+
 class _Stream:
-    """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers."""
+    """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers. As with a
+    real one, each chunk is read once: iterating a finished stream again gives nothing.
+
+    An app that loops until it sees a finish reason it knows reads the finished stream
+    forever, without another request. That would use a whole core until the run's timeout,
+    and block the event loop, so the timeout couldn't even fire: it's stopped here."""
 
     def __init__(self, chunks: list[Any]) -> None:
         self._chunks = chunks
+        self._next = 0
+        self._empty_reads = 0
+        self._scope = current_scope()
 
-    def __iter__(self) -> Iterator[Any]:
-        return iter(self._chunks)
+    def _read(self) -> Any:
+        """The next chunk, or None at the end. Every read of the end counts, whether a loop
+        iterates the stream again or calls next() on it."""
+        if self._next < len(self._chunks):
+            self._next += 1
+            return self._chunks[self._next - 1]
+        self._empty_reads += 1
+        if self._empty_reads > _EMPTY_READS:
+            if self._scope is not None:
+                self._scope.looped_stream = True
+            raise EndlessStreamError(
+                f"the app read a finished model stream {_EMPTY_READS:,} more times without "
+                "sending another request: a loop that never ends. End it when the stream "
+                "ends, whatever the finish reason."
+            )
+        return None
 
-    async def __aiter__(self) -> AsyncIterator[Any]:
-        for c in self._chunks:
-            yield c
+    def __iter__(self) -> _Stream:
+        return self
+
+    def __next__(self) -> Any:
+        if (chunk := self._read()) is None:
+            raise StopIteration
+        return chunk
+
+    def __aiter__(self) -> _Stream:
+        return self
+
+    async def __anext__(self) -> Any:
+        if (chunk := self._read()) is None:
+            raise StopAsyncIteration
+        return chunk
 
     def __enter__(self) -> _Stream:
         return self
@@ -821,6 +906,8 @@ def _openai_response(message: Any, kwargs: dict[str, Any], *, parse: bool) -> An
     if not parse:
         return types.ChatCompletion.model_validate(payload)
     completion = types.ParsedChatCompletion.model_validate(payload)
+    if completion.choices[0].finish_reason == "length":  # as the SDK's own parse() does
+        raise importlib.import_module("openai").LengthFinishReasonError(completion=completion)
     schema = kwargs.get("response_format")
     parsed = message.additional_kwargs.get("parsed")
     if parsed is None and payload["choices"][0]["message"]["content"]:
@@ -1248,6 +1335,7 @@ def _install() -> None:
                 result = _chat_result(message)
                 if _streams(self, run_manager, async_api=False, kwargs=kwargs):
                     text, chunk = _token(message)
+                    result = _streamed_result(message, chunk)
                     _same_id(result, chunk, run_manager)
                     # The callback can act on the tool call before the hook returns.
                     returned()
@@ -1266,6 +1354,7 @@ def _install() -> None:
                 result = _chat_result(message)
                 if _streams(self, run_manager, async_api=True, kwargs=kwargs):
                     text, chunk = _token(message)
+                    result = _streamed_result(message, chunk)
                     _same_id(result, chunk, run_manager)
                     # The callback can act on the tool call before the hook returns.
                     returned()
@@ -1282,7 +1371,7 @@ def _install() -> None:
             handled, parts = model_call(self, messages, kwargs)
             if handled:
                 message, returned = parts
-                chunk = _chunk(message)
+                chunk = _streamed_reply(self, message, async_api=False, kwargs=kwargs)
                 returned()
                 yield chunk
                 return
@@ -1295,7 +1384,7 @@ def _install() -> None:
             handled, parts = await amodel_call(self, messages, kwargs)
             if handled:
                 message, returned = parts
-                chunk = _chunk(message)
+                chunk = _streamed_reply(self, message, async_api=True, kwargs=kwargs)
                 returned()
                 yield chunk
                 return

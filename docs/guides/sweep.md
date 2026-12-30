@@ -137,6 +137,8 @@ Then it runs each scenario in a fresh probe:
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
 | the model returns an empty reply | the request ends with an exception |
 | the model writes a line next to a tool call ("Let me check…"), then its turn after the result is empty (*since 1.12*) | the user gets that line as the answer, or no reply, or the request ends with an exception |
+| the model answers one question, then returns an empty reply to the next one in the same session (*since 1.12*) | the user gets the first answer again, or no reply, or the request ends with an exception |
+| the token limit cuts the model's reply off inside a tool call (*since 1.12*) | the app runs the tool with the half-written argument, never stops reading the stream, gives no reply, or the request ends with an exception |
 | with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
 
 The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
@@ -187,6 +189,23 @@ asks the model again or sends its own message. It's reported as not tested when 
 back with new words around it, since the sweep can't tell a changing footer from a message that says
 it's an earlier answer. It needs a session argument, and it doesn't apply when the app sends the second
 question to the model without tools. `followup=False` turns it off.
+
+**A tool call cut off at the token limit.** *Since 1.12.* A model that reaches its output limit
+while writing a tool call sends half of it: arguments that stop partway (`{"order_id": "ORDER-1`
+for order `ORDER-1234`) and the finish reason `length`. The scenario, `cut_off_reply`, sends that reply once. It fails when:
+
+- **the app runs the tool with the half-written value.** A lenient JSON parser turns
+  `ORDER-1` into a valid argument, and the tool acts on the wrong order. LangChain does this
+  when the model streams, so an ordinary LangGraph agent with `streaming=True` fails here;
+- **the request never ends.** A streaming loop that waits for `stop` or `tool_calls` reads the
+  finished stream forever. For OpenAI SDK streams the sweep stops the loop right away, instead of
+  waiting for the timeout;
+- **the request ends with an exception**, or the user gets no reply.
+
+It passes when the app asks the model again, sends the model an error for the call, or replies
+itself. The usual fix is to check the finish reason before running any tool call. The sweep cuts a
+text argument, on the first working tool that has one. When none does (tools that take only numbers,
+say), the arguments are complete except for the closing brace.
 
 ## Reading the report
 
@@ -323,7 +342,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `narration`, `stale_answer`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
@@ -611,7 +630,8 @@ report = sweep(chat, "Weather in Austin?", tools_from=["my_app.tools:TOOLS"])
 
 `tools_from` takes `"module:attribute"` entries naming a dict of `{name: function}`, a list, or a
 single function. The stubs keep each function's signature, so arguments the model gets wrong still
-raise `TypeError` the way the real function would. If the agent copied the dict somewhere at
+raise `TypeError` the way the real function would, and the plain data your app attached to it
+(`get_weather.tool_info = {...}`; *since 1.12*). If the agent copied the dict somewhere at
 import time, point at that copy instead; see
 [Use AgentProbe Toolkit with an existing app](existing-app.md#2-replace-names-where-theyre-used).
 

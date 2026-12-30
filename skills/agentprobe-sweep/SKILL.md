@@ -181,7 +181,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 Kinds: `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `narration` and `stale_answer` (both since 1.12), `tool_error_reply`, `tool_slow` (needs `slow_tool=`). To check what the
+`stuck`, `empty_reply`, `narration`, `stale_answer` and `cut_off_reply` (the last three since 1.12), `tool_error_reply`, `tool_slow` (needs `slow_tool=`). To check what the
 app told the user, assert on `report.result("<kind or scenario name>").answer`, but only where the
 app wrote the text itself (a fallback, a limit message): wording that came from the scripted model
 tests the script, not the app. Never log or upload `answer`: it's the app's raw, unredacted output.

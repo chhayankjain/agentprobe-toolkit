@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import copy
 import functools
 import importlib
 import inspect
@@ -229,6 +230,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "take the reply from the current turn only: stop looking at the user's latest "
         "message, or start each turn with no saved answer. When the turn has no answer, ask "
         "the model again or send your own message.",
+    ),
+    "cut_off_reply": (
+        "A reply cut off at the token limit isn't handled",
+        'check the finish reason: "length" means the reply, and any tool call in it, is '
+        "incomplete. Don't run that call: ask the model again, or send your own message. End "
+        "the loop when the stream ends, whatever the finish reason.",
     ),
     "tool_result_as_answer": (
         "The user gets a tool's raw result as the answer",
@@ -895,6 +902,7 @@ _PASS_LABELS = {
     "empty_reply": "empty model reply",
     "narration": "narration, then an empty reply",
     "stale_answer": "no earlier answer repeated",
+    "cut_off_reply": "cut-off tool call",
     "tool_error_reply": "error messages (simulated, declared)",
     "tool_slow": "slow tool waited for",
 }
@@ -1078,6 +1086,38 @@ def _ai(
     return ai(content, tool_calls, extra=extra)
 
 
+def _cut_value(args: dict[str, Any], skip: frozenset[str] = frozenset()) -> str | None:
+    """The argument the cut-off scenario cuts: the longest string a cut leaves changed."""
+    names = [k for k, v in args.items() if k not in skip and isinstance(v, str) and len(v) > 1]
+    return max(names, key=lambda k: len(args[k]), default=None)
+
+
+def _cut_off(name: str, args: dict[str, Any], key: str | None) -> tuple[Any, str | None]:
+    """A reply cut off at the token limit inside a tool call, as providers send it: the
+    arguments stop halfway through *key*'s value (or before the closing brace) and the
+    finish reason is "length". Returns the reply and the value as it was cut."""
+    from agentprobe._messages import ai
+
+    value = None
+    if key is None:
+        raw = json.dumps(args)[:-1]
+    else:
+        value = args[key][: len(args[key]) // 2]
+        rest = {k: v for k, v in args.items() if k != key}
+        raw = json.dumps({**rest, key: value})[: -len('"}')]
+    cid = f"call_{uuid.uuid4().hex[:16]}"
+    call = {
+        "name": name,
+        "args": raw,
+        "id": cid,
+        "error": "arguments are not a JSON object",
+        "type": "invalid_tool_call",
+    }
+    fn = {"id": cid, "type": "function", "function": {"name": name, "arguments": raw}}
+    reply = ai("", invalid=[call], extra={"tool_calls": [fn]}, metadata={"finish_reason": "length"})
+    return reply, value
+
+
 def _forced(kwargs: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> str | None:
     choice = kwargs.get("tool_choice")
     name: Any = None
@@ -1234,6 +1274,11 @@ class _Policy:
         #: A request without tools got ``text_reply`` during the follow-up question: finding
         #: that text in the reply doesn't show it's an old one.
         self.text_reply_in_followup = False
+        #: The cut-off scenario: the probe's call sequence number when the cut-off tool call
+        #: was served (None: not yet), and the argument value as it was cut.
+        self.cut_seq: int | None = None
+        self.cut_id: str | None = None
+        self.cut_value: str | None = None
         #: Issued tool-call ID -> (tool, arguments), to recognise a call the app re-filed
         #: under an ID of its own.
         self.issued_sig: dict[str, tuple[str, str]] = {}
@@ -1530,6 +1575,18 @@ class _Policy:
         self.scripted += 1
         return self._issue(message, requested=True)
 
+    def _cut(self) -> Any:
+        """The cut-off tool call, once: if the app asks again, the model answers."""
+        from agentprobe._intercept import current_scope
+
+        name, args = self.calls[0]
+        message, self.cut_value = _cut_off(name, args, _cut_value(args, self.extra_tool_args))
+        self.cut_id = message.invalid_tool_calls[0]["id"]
+        self.issued.add(message.invalid_tool_calls[0]["id"])
+        self.cut_seq = int(getattr(getattr(current_scope(), "probe", None), "_seq", 0))
+        self.scripted += 1
+        return message
+
     def new_turn(self) -> None:
         """The cap counts per turn: a follow-up question starts a fresh count."""
         if self.first_turn is None:
@@ -1694,6 +1751,10 @@ class _Policy:
             self.narration_emptied = True
             self.scripted += 1
             return _ai("")
+        if self.kind == "cut":
+            if self.cut_seq is None:
+                return self._cut()
+            return self._issue(self._finish(kwargs, schemas))
         if self.kind == "reply" or answered or not self.calls:
             return self._issue(self._finish(kwargs, schemas))
         if len(self.calls) > 1 and kwargs.get("parallel_tool_calls") is False:
@@ -1721,6 +1782,8 @@ class _Run:
     params: dict[str, list[str]] = field(default_factory=dict)
     #: Model APIs the run called that the sweep doesn't intercept; refused, never sent.
     refused: list[str] = field(default_factory=list)
+    #: The app read a finished model stream in a loop that had to be stopped.
+    looped_stream: bool = False
     #: The declared error message a tool was made to return, word for word: a call's own
     #: record holds a shortened repr of it, in the shape the tool's results have.
     declared: str | None = None
@@ -1802,6 +1865,7 @@ def _stub_one(
             raise _closed(f"a call to tool {tool_name!r}")
         return scope is None or current is scope
 
+    kept = _plain_attributes(fn)
     if _is_async(fn):
 
         async def astub(*args: Any, **kwargs: Any) -> Any:
@@ -1813,6 +1877,7 @@ def _stub_one(
                 return await fn(*args, **kwargs)
             return await p._acall(tool_name, astub, args, kwargs, key=None)
 
+        vars(awrapper).update(kept)
         return awrapper
 
     @functools.wraps(fn, updated=())
@@ -1821,7 +1886,68 @@ def _stub_one(
             return fn(*args, **kwargs)
         return p._call(tool_name, stub, args, kwargs, key=None)
 
+    vars(wrapper).update(kept)
     return wrapper
+
+
+def _plain_attributes(fn: Any) -> dict[str, Any]:
+    """The data an app attached to a tool (``get_weather.tool_info = {...}``, a decorator's
+    ``name`` or ``schema``): some frameworks register a function only if it has it, so its
+    stand-in carries it. Plain data and classes only: anything else could hold the real
+    function, and a stand-in must never lead to it."""
+    if isinstance(fn, type):
+        return {}
+    found = getattr(fn, "__dict__", None)
+    if not isinstance(found, Mapping):
+        return {}
+    # Copy the metadata together to preserve aliases within the stand-in.
+    return copy.deepcopy(
+        {k: v for k, v in found.items() if not k.startswith("__") and _is_plain(v, fn, set())}
+    )
+
+
+def _is_plain(value: Any, fn: Any, seen: set[tuple[int, int]], depth: int = 0) -> bool:
+    """*seen* holds the containers already accepted, with their depth: one that many others
+    share is read once at each depth."""
+    if isinstance(value, type):
+        return not _class_holds(value, fn)
+    if value is None or type(value) in (str, bytes, int, float, bool):
+        return True
+    if (id(value), depth) in seen:
+        return True
+    if depth > 20:  # nested past any schema, or a container that holds itself
+        return False
+    if type(value) is dict:
+        held = [*value, *value.values()]
+    elif type(value) in (list, tuple, set, frozenset):
+        held = list(value)
+    else:
+        return False
+    if not all(_is_plain(v, fn, seen, depth + 1) for v in held):
+        return False
+    seen.add((id(value), depth))
+    return True
+
+
+def _class_holds(cls: type, fn: Any) -> bool:
+    """*cls* has the tool's own function as an attribute (``handler = staticmethod(tool)``)."""
+    real = getattr(fn, "__func__", fn)
+
+    def leads(value: Any) -> bool:
+        for _ in range(20):
+            if value is real:
+                return True
+            if isinstance(value, (staticmethod, classmethod, types.MethodType)):
+                value = value.__func__
+            elif isinstance(value, functools.partial):
+                value = value.func
+            elif isinstance(value, types.FunctionType) and "__wrapped__" in vars(value):
+                value = vars(value)["__wrapped__"]
+            else:
+                return False
+        return True
+
+    return any(leads(v) for c in cls.__mro__[:-1] for v in vars(c).values())
 
 
 def _stub_registry(p: Any, obj: Any, params: dict[str, list[str]], scope: Any = None) -> Any:
@@ -1996,6 +2122,7 @@ class _Runner:
                     run.code = code_tool_names() | set(self.registry)
                     run.params = params
                     run.refused = list(scope.refused) if scope is not None else []
+                    run.looped_stream = scope is not None and scope.looped_stream
                     return run
                 finally:
                     # Only what was installed, restored when the block's work has ended:
@@ -2428,6 +2555,7 @@ def _scenario_label(pol: _Policy) -> str:
         "empty": "model returns an empty reply",
         "narrate": "model narrates a tool call, then returns an empty reply",
         "stale": "model answers one question, then returns an empty reply to the next",
+        "cut": "model reply cut off at the token limit inside a tool call",
         "slow": "a slow tool",
     }.get(pol.kind, "a tool scenario")
     tools = _and(list(dict.fromkeys(name for name, _ in pol.calls)))
@@ -2547,6 +2675,7 @@ _KIND_ADDED_IN: dict[str, str] = {
     "narration": "1.12.0",
     "tool_disconnect": "1.12.0",
     "stale_answer": "1.12.0",
+    "cut_off_reply": "1.12.0",
 }
 
 SCENARIO_KINDS: tuple[str, ...] = (
@@ -2561,6 +2690,7 @@ SCENARIO_KINDS: tuple[str, ...] = (
     "empty_reply",
     "narration",
     "stale_answer",
+    "cut_off_reply",
     "tool_error_reply",
     "tool_slow",
 )
@@ -4498,6 +4628,97 @@ def _model_scenarios(
 
     if "stale_answer" in wanted:
         _stale_answer_scenario(report, execute, policy, names)
+
+    if "cut_off_reply" in wanted:
+        _cut_off_scenario(report, execute, policy, names, covered, args_for, unusable)
+
+
+def _cut_off_scenario(
+    report: SweepReport,
+    execute: Callable[..., _Run],
+    policy: Callable[..., _Policy],
+    names: list[str],
+    covered: list[str],
+    args_for: Callable[[str], dict[str, Any]],
+    unusable: set[str] | frozenset[str],
+) -> None:
+    """The token limit cuts the model's reply off inside a tool call: half an argument, and
+    the finish reason "length". The app must end the turn with a reply, and must not run
+    the tool with the half it got."""
+    name = "model's tool call is cut off at the token limit"
+    working = sorted(t for t in covered if t not in unusable)
+    if not working:
+        status, detail = ("n/a", "no tools")
+        if names:
+            status = "untested"
+            detail = (
+                "not run: no tool's normal call ran"
+                if covered
+                else "not run: no stub covers any tool"
+            )
+        report.results.append(ScenarioResult(name, status, detail, kind="cut_off_reply"))
+        return
+    # A tool with a text argument to cut, if there is one: half a value still looks valid.
+    extras = policy("cut").extra_tool_args
+    tool = next((t for t in working if _cut_value(args_for(t), extras)), working[0])
+    run = execute(policy("cut", [(tool, args_for(tool))]))
+    status, detail, causes = _crash(run, "cut_off_reply", ok="handled")
+    ran, uncertain = _ran_cut_off(run, tool)
+    if run.looped_stream:
+        status, detail, causes = (
+            "fail",
+            "the agent never stopped reading the finished stream (it loops until a finish "
+            'reason it knows, and this one is "length"), so the request would hang',
+            ["cut_off_reply"],
+        )
+    elif ran:
+        status, detail, causes = (
+            "fail",
+            ran,
+            ["cut_off_reply"],
+        )
+    elif status == "pass" and uncertain:
+        status, detail = (
+            "untested",
+            f"the agent ran {tool} after the cut-off reply, but the sweep cannot tell "
+            "whether it ran the incomplete call or a separate operation",
+        )
+    elif status == "pass" and run.policy.cut_seq is None:
+        status, detail = "untested", _not_asked(run)
+    report.results.append(
+        _result(
+            name, run, kind="cut_off_reply", status=status, detail=detail, tool=tool, causes=causes
+        )
+    )
+
+
+def _ran_cut_off(run: _Run, tool: str) -> tuple[str | None, bool]:
+    """Return the evidence of execution and whether any call was ambiguous."""
+    policy = run.policy
+    if policy.cut_seq is None:
+        return None, False
+    args = policy.calls[0][1]
+    key = _cut_value(args, policy.extra_tool_args)
+    identity = _CallIdentity(run, list(policy.calls), policy.schemas)
+    uncertain = False
+    for call in run.first.calls:
+        if call.tool != tool or call.started_seq <= policy.cut_seq or call.outcome != "returned":
+            continue
+        if key is not None and identity._visible_args(call).get(key) == policy.cut_value:
+            return (
+                f"the agent ran {tool} with a cut-off argument "
+                f"({next(iter(_REDACTOR.value({key: policy.cut_value}).values()))!r}), "
+                "which the model never finished writing",
+                False,
+            )
+        if call._tool_call_id == policy.cut_id:
+            return f"the agent ran the incomplete call to {tool} (matching tool-call ID)", False
+        # No ID, or one of the app's own. A complete argument distinguishes an independent
+        # call only when the model actually cut a value, rather than just omitting the
+        # closing brace.
+        if key is None or not identity._matches(call, tool, args):
+            uncertain = True
+    return None, uncertain
 
 
 def _stale_answer_scenario(
