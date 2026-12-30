@@ -72,7 +72,7 @@ For agents that call an OpenAI-compatible endpoint directly: point the client's
 | Tested clients | OpenAI Python SDK (`openai>=1`), Pydantic AI's OpenAI Chat Completions model |
 | Bad arguments, unknown tools, loops, empty replies, call budgets | Yes |
 | Streaming (`stream: true`), `n > 1` | No; HTTP 400, fails the gate |
-| Responses API (`/v1/responses`), Anthropic Messages API (`/v1/messages`), other endpoints | No; fails the gate |
+| Responses API (`/v1/responses`), Anthropic Messages API (`/v1/messages`), other endpoints | No; fails the gate. `sweep()` and `p.intercept()` serve both through the provider's SDK, *since 1.12* ([guide](../guides/sweep.md#agents-that-call-the-openai-or-anthropic-sdk-directly)) |
 | Provider faults | No; use the LangChain front end |
 | Concurrent requests | Served in arrival order; give each concurrent caller its own scripted model when the order matters ([details](../guides/scripted-model.md)) |
 
