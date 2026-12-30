@@ -82,10 +82,10 @@ def _broken_chat(question: str, *, hide_errors: bool, first_call_only: bool) -> 
             {"hide_errors": True, "first_call_only": False},
             "tool_fault",
             "lookup_order raises an error",
-            {"warn"},
+            {"fail"},
         ),
         # Handles errors (as app.chat does), but drops the second of two calls.
-        ({"hide_errors": False, "first_call_only": True}, "batch", None, {"untested"}),
+        ({"hide_errors": False, "first_call_only": True}, "batch", None, {"fail"}),
     ],
 )
 def test_a_broken_dispatcher_does_not_pass(

@@ -282,7 +282,8 @@ def _pair_agent(pick):
 def test_a_batch_that_runs_only_one_of_its_calls_is_not_a_pass(pick, expected):
     report = sweep(_pair_agent(pick), "What's the date and time?", include=["batch"])
     result = by_name(report.results)["two tool calls, one fails"]
-    assert result.status == "untested", result
+    # The skipped call has no result in the next request, which a provider refuses.
+    assert (result.status, result.causes) == ("fail", ["unpaired_tool_call"]), result
     assert expected in result.detail
     with pytest.raises(AssertionError):
         report.assert_ok()
@@ -378,7 +379,7 @@ def retrying_agent(question: str) -> str:
 def test_a_retry_of_the_failed_call_does_not_stand_in_for_the_other_call():
     report = sweep(retrying_agent, "What's the date and time?", include=["batch"])
     result = by_name(report.results)["two tool calls, one fails"]
-    assert result.status == "untested", result
+    assert (result.status, result.causes) == ("fail", ["unpaired_tool_call"]), result
     assert "server_time" in result.detail and "never returned" in result.detail
     with pytest.raises(AssertionError):
         report.assert_ok()

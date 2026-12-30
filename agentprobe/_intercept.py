@@ -72,6 +72,7 @@ from agentprobe._messages import (
     to_langchain,
     tool_names,
 )
+from agentprobe._text import exc_text
 from agentprobe.errors import AgentProbeError, ProbeError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -393,6 +394,8 @@ class _Scope:
         #: Model APIs the block refused because it doesn't intercept them (labels, in
         #: order, once each).
         self.refused: list[str] = []
+        #: LangChain tools that refused a call's arguments, so no tool code ran: name to why.
+        self.rejected: dict[str, str] = {}
         #: The app kept reading a finished OpenAI SDK stream in a loop (see _Stream).
         self.looped_stream = False
         #: Done-checks for runs that outlived the block (the probe's timed-out runs).
@@ -1504,6 +1507,18 @@ def _install() -> None:
             finally:
                 _TOOL_CALL_ID.reset(token)
 
+        parse_original = getattr(BaseTool, "_parse_input", None)
+
+        def parse_input(self: Any, *args: Any, **kwargs: Any) -> Any:
+            assert parse_original is not None
+            try:
+                return parse_original(self, *args, **kwargs)
+            except Exception as exc:
+                scope = _SCOPE.get() or _STATE.active
+                if scope is not None:
+                    scope.rejected[self.name] = " ".join(exc_text(exc).split())
+                raise
+
         def tool_init(self: Any, *args: Any, **kwargs: Any) -> None:
             tool_init_original(self, *args, **kwargs)
             _instrument(self)  # a tool created during the block
@@ -1517,6 +1532,8 @@ def _install() -> None:
             (BaseTool, "arun"): arun,
             (BaseTool, "__init__"): tool_init,
         }
+        if callable(parse_original):  # private, so only when there is one
+            lc_hooks[(BaseTool, "_parse_input")] = parse_input
         patched.update(lc_hooks)
 
         function_calling = importlib.import_module("langchain_core.utils.function_calling")

@@ -3,6 +3,7 @@ tools, created at import time. Nothing in it knows about AgentProbe."""
 
 from __future__ import annotations
 
+from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
@@ -32,12 +33,17 @@ def build_chat(*, hardened: bool):
     """The bot's entry point: ``chat(question, session_id) -> reply``.
 
     ``hardened=False`` is LangGraph's default setup; ``hardened=True`` sends tool
-    errors back to the model, stops a looping model with a clear reply, and never
-    returns an empty reply."""
+    errors back to the model, stops a looping model with a clear reply, never returns
+    an empty reply, and drops a tool call that was cut off."""
     model = ChatOpenAI(model="gpt-4o-mini").bind_tools(TOOLS)
 
     def call_model(state: MessagesState):
-        return {"messages": [model.invoke(state["messages"])]}
+        reply = model.invoke(state["messages"])
+        if hardened and reply.invalid_tool_calls:
+            # A tool call cut off at the token limit never runs, so it never gets a result,
+            # and OpenAI refuses a conversation with such a call. Keep only the text.
+            reply = AIMessage(reply.content, id=reply.id)
+        return {"messages": [reply]}
 
     graph = StateGraph(MessagesState)
     graph.add_node("agent", call_model)

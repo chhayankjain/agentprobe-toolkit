@@ -236,7 +236,8 @@ def test_a_result_sent_under_the_wrong_id_is_not_delivered():
         return ToolMessage(lookup.invoke(call["args"]), tool_call_id="call_other")
 
     slow = _slow(sweep(_invoke_agent(wrong_id), QUESTION, include=["tool_slow"], slow_tool=SLOW))
-    assert slow.status == "warn" and "never reached the model" in slow.detail, slow
+    assert slow.status == "fail" and "never reached the model" in slow.detail, slow
+    assert slow.causes == ["unpaired_tool_call"]
 
 
 def _full(**kwargs):

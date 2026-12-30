@@ -749,10 +749,12 @@ def _user_message_recovery_agent(question: str) -> str:
     raise RuntimeError("InfiniteLoopException after 25 calls")
 
 
-def test_invalid_arguments_answered_with_a_user_message_pass():
+def test_invalid_arguments_answered_with_a_user_message_leave_the_call_without_a_result():
+    """The model is asked again, but a provider refuses a call followed by a user message."""
     report = sweep(_user_message_recovery_agent, "q", include=["invalid_args"], followup=False)
     (result,) = _results(report, "invalid_args")
-    assert result.status == "pass", report.table()
+    assert result.causes == ["unpaired_tool_call"], report.table()
+    assert "replied" in result.detail
 
 
 # ---- tool_choice="none" is honoured -----------------

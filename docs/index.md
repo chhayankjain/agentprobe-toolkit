@@ -41,10 +41,11 @@ AgentProbe Toolkit runs your agent through tool failures, runaway loops and empt
 print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
 <div class="ap-output">
 <p class="ap-status">AgentProbe sweep: 19 scenarios (7 passed, 12 failed). Tools: lookup_order, refund_order</p>
-<p>3 problems found:</p>
+<p>4 problems found:</p>
 <p>1. If a tool raises, the request ends (7 scenarios)</p>
 <p>2. The user gets an empty reply (4 scenarios)</p>
 <p>3. A model that keeps calling tools isn't stopped cleanly (1 scenario)</p>
+<p>4. The app sends the model a tool call without its result, or a result without its call (1 scenario)</p>
 </div>
 </div>
 <div class="ap-sample ap-fixed">
@@ -52,7 +53,7 @@ print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
 print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
 <div class="ap-output">
 <p class="ap-status">AgentProbe sweep: 19 scenarios (19 passed). Tools: lookup_order, refund_order</p>
-<p>Tool errors go back to the model. A step limit stops the loop, and a fallback gives the user a reply when the model returns nothing.</p>
+<p>Tool errors go back to the model. A step limit stops the loop, and a fallback gives the user a reply when the model returns nothing. A tool call that was cut off is dropped.</p>
 </div>
 </div>
 </fieldset>

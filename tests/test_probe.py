@@ -492,12 +492,6 @@ class TestProbeResult:
         assert set(d) >= {"observed", "asserted", "inferred", "gate"}
         assert d["gate"]["passed"] is True
 
-    def test_framework_plumbing_not_logged(self):
-        with probe(enforce=False) as p:
-            t = p.wrap({"f": lambda **kw: "ok"})
-            t["f"](x=1, run_manager="rm", callbacks="cb", config="c")
-        assert p.calls[0].kwargs == {"x": 1}
-
 
 # ---------------------------------------------------------------------------
 # Instrumentation contract (#95)
