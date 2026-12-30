@@ -40,10 +40,10 @@ AgentProbe Toolkit runs your agent through tool failures, runaway loops and empt
 <pre><code>chat = build_chat(hardened=<b>False</b>)
 print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
 <div class="ap-output">
-<p class="ap-status">AgentProbe sweep: 17 scenarios (7 passed, 10 failed). Tools: lookup_order, refund_order</p>
+<p class="ap-status">AgentProbe sweep: 18 scenarios (7 passed, 11 failed). Tools: lookup_order, refund_order</p>
 <p>3 problems found:</p>
 <p>1. If a tool raises, the request ends (7 scenarios)</p>
-<p>2. The user gets an empty reply (2 scenarios)</p>
+<p>2. The user gets an empty reply (3 scenarios)</p>
 <p>3. A model that keeps calling tools isn't stopped cleanly (1 scenario)</p>
 </div>
 </div>
@@ -51,7 +51,7 @@ print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
 <pre><code>chat = build_chat(hardened=<b>True</b>)
 print(sweep(chat, <em>"Where is order 42?"</em>))</code></pre>
 <div class="ap-output">
-<p class="ap-status">AgentProbe sweep: 17 scenarios (17 passed). Tools: lookup_order, refund_order</p>
+<p class="ap-status">AgentProbe sweep: 18 scenarios (18 passed). Tools: lookup_order, refund_order</p>
 <p>Tool errors go back to the model. A step limit stops the loop, and a fallback gives the user a reply when the model returns nothing.</p>
 </div>
 </div>

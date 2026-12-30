@@ -23,7 +23,7 @@ That one call runs your agent through the standard failures for each tool the mo
 (up to five by default; `max_tools=` raises it), including tools added later, with no scenarios to
 write: tool errors, timeouts, rate limits and empty results, unknown tools and invalid
 arguments, a model that keeps calling tools, an empty model reply (also after it narrates a tool
-call), and a follow-up question in the
+call, and to a second question), and a follow-up question in the
 same session. In one open-source app it ran 31 scenarios in about 3 seconds. See
 [Sweep an agent for failures](sweep.md) for the report and the options, and
 [Keep a finding as a regression test](sweep.md#keep-a-finding-as-a-regression-test) for targeted
@@ -107,7 +107,7 @@ one-line checks for files from PyPI and from GitHub releases.
 A failing sweep tells you what broke and how it's usually fixed, grouped by cause:
 
 ```text
-AgentProbe sweep: 17 scenarios (7 passed, 10 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 18 scenarios (7 passed, 11 failed). Tools: lookup_order, refund_order
 Tool faults ran on both tools.
 
 3 problems found:
@@ -117,7 +117,7 @@ Tool faults ran on both tools.
    e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
    Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
 
-2. The user gets an empty reply (2 scenarios)
+2. The user gets an empty reply (3 scenarios)
    e.g. model returns an empty reply: the request ended without an error, but the user got no visible reply
    Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 

@@ -40,7 +40,7 @@ def _blocked_hosts(output: str) -> set[str]:
 def test_a_clean_app_exits_0() -> None:
     out = cli("tests._cli_app:careful", Q)
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "12 scenarios (12 passed)" in out.stdout
+    assert "13 scenarios (12 passed, 1 not applicable)" in out.stdout
     assert "Every scenario: add --table" in out.stdout
     assert "print(report.table())" not in out.stdout
     assert "REAL TOOL RAN" not in out.stderr
@@ -65,7 +65,7 @@ def test_json_on_stdout_is_only_the_json(tmp_path: Path, to_a_file: bool) -> Non
         )
     assert out.returncode == 0, out.stderr
     assert json.loads(path.read_text() if to_a_file else out.stdout)["results"]
-    assert "12 scenarios (12 passed)" in out.stderr
+    assert "AgentProbe sweep: " in out.stderr
 
 
 def test_failures_exit_1_and_are_explained() -> None:

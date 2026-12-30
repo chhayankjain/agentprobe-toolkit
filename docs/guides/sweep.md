@@ -177,6 +177,17 @@ session, and checks that it reaches the model and gets its own answer. This catc
 treat a failed step as an interrupt and "resume" it on the next message, answering the old
 question and dropping the new one.
 
+**An empty reply to the second question.** *Since 1.12.* One more scenario, `stale_answer`, answers
+the first question normally and then returns nothing for the second. An app that looks back through
+the session for the last reply with text sends the first answer again, as if it answered the new
+question. With a single question there's no older answer to find, so the `empty_reply` scenario
+can't show it. The scenario fails when the user gets the first answer again, their own question back, a
+blank reply (also inside a response such as `{"answer": ""}`) or an exception. It passes when the app
+asks the model again or sends its own message. It's reported as not tested when the first answer comes
+back with new words around it, since the sweep can't tell a changing footer from a message that says
+it's an earlier answer. It needs a session argument, and it doesn't apply when the app sends the second
+question to the model without tools. `followup=False` turns it off.
+
 ## Reading the report
 
 `print(report)` starts with the counts and, under them, how many tools a fault actually ran on
@@ -312,7 +323,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `narration`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `stale_answer`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
