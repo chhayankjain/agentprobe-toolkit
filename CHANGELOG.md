@@ -25,6 +25,7 @@
 
 ### Changed
 - `sweep()` is no longer experimental. The `agentprobe.sweep` module (its options, report fields, scenario kinds and cause keys) follows the [API stability policy](docs/stability.md), and the API snapshot test guards it. A minor release may still add scenarios and causes, listed in its Upgrading note. `Probe.intercept()`, `compare`, and the `agentprobe sweep` and `init` commands stay experimental.
+- Getting started and the sweep guide show how to try the sweep with `uv run --with`, with no new dependency in the project, and what a sweep can newly find after an upgrade from 1.11.
 - The docs homepage introduces AgentProbe Toolkit with a before-and-after sweep of the LangGraph support bot. Getting started now separates the OpenAI SDK and LangChain setup steps. A runnable streaming example shows how a keepalive can cancel a tool and how to keep the read pending.
 - The documentation, README and GitHub Action use the full AgentProbe Toolkit name. The site and README use the new Lens logo.
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).

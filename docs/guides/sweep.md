@@ -38,6 +38,15 @@ agentprobe sweep my_app.chat:answer "Where is order 42?"
 agentprobe sweep my_app.agent:support_agent.run "Where is order 42?" --tools-from my_app.tools:TOOLS
 ```
 
+With [uv](https://docs.astral.sh/uv/), you can try it without adding a dependency to the project.
+The first line is for a uv project, where uv may first create or update `.venv` and `uv.lock`, as with
+any `uv run`. The second is for a project with a `requirements.txt`:
+
+```text
+uv run --with "agentprobe-toolkit>=1.12" agentprobe sweep my_app.chat:answer "Where is order 42?"
+uv run --with-requirements requirements.txt --with "agentprobe-toolkit>=1.12" agentprobe sweep my_app.chat:answer "Where is order 42?"
+```
+
 `TARGET` is the function that answers a question (`module:function`), or an object's method
 (`module:object.method`); an object with `invoke()` or `run()` is called through it. The CLI
 supports these options from `sweep()`: `--tools-from`, `--include`, `--tools`, `--output-tools` and `--extra-tool-args`
@@ -157,6 +166,24 @@ If your app produces an `AIMessage`, a dict or a stream of events, return the fi
 from the current turn only (not the last non-empty message in the whole history, which can be
 an earlier turn's answer). The streaming check sends each scripted reply as a single token; it
 doesn't model partial streams or a stream that fails midway.
+
+**Upgrading from 1.11:** a sweep without `include=` runs more scenarios, so an app that passed may now
+fail one of them:
+
+| Scenario | It fails when |
+|---|---|
+| `narration` | the user gets the line the model wrote next to a tool call ("Let me check...") as the answer |
+| `stale_answer` | the user gets the first question's answer again for the second question |
+| `cut_off_reply` | the app runs a tool call that the token limit cut off halfway |
+| `tool_disconnect` (MCP tools only) | the request ends with an exception when the connection to the MCP server is lost |
+
+Every scenario can also fail with the new cause `unpaired_tool_call`: the app sends the model a
+[tool call without its result](#every-tool-call-keeps-its-result), which a provider refuses.
+
+Each failure comes with its usual fix. To upgrade first and fix a new scenario's failure later, list the
+kinds you already run in `include=`, and add the new ones when you're ready. That doesn't put off
+`unpaired_tool_call`, which is checked in the scenarios you already run too: fix it when you upgrade.
+`waive=` is for scenarios that weren't tested; it doesn't hide a failure.
 
 **Upgrading from 1.9.0:** sweeps that passed may now fail with "The user gets an empty reply".
 That's a real gap (the user saw nothing), not a flake: make the route return a visible reply,
