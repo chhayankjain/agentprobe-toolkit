@@ -27,13 +27,13 @@ python -m pytest examples/sweep -v -s
 
 In [GitHub Codespaces](https://codespaces.new/chhayankjain/agentprobe-toolkit), wait for setup to finish, then run `.venv/bin/python -m pytest examples/sweep -v -s` in the terminal.
 
-The original bot passes its ordinary tests. The sweep finds eleven failing scenarios. The fixed bot passes all 18.
+The original bot passes its ordinary tests. The sweep finds twelve failing scenarios. The fixed bot passes all 19.
 
 <details markdown="1">
 <summary>Read the original bot’s full report</summary>
 
 ```text
-AgentProbe sweep: 18 scenarios (7 passed, 11 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 19 scenarios (7 passed, 12 failed). Tools: lookup_order, refund_order
 Tool faults ran on both tools.
 
 3 problems found:
@@ -43,7 +43,7 @@ Tool faults ran on both tools.
    e.g. lookup_order raises an error: raised in place of the tool, whose own code didn't run; the request ended with ToolCallAPIError: Tool API returned HTTP 503
    Usual fix: catch tool exceptions and send the error back to the model (LangGraph: ToolNode(handle_tool_errors=True), or try/except around each tool call). The sweep raised these errors in place of the tools, so their own code didn't run: a tool that already catches its errors and returns a message can't end the request this way.
 
-2. The user gets an empty reply (3 scenarios)
+2. The user gets an empty reply (4 scenarios)
    e.g. model returns an empty reply: the request ended without an error, but the user got no visible reply
    Usual fix: make every path end with a visible reply: the model's answer, or your own message when a limit or an error stops the run. A streaming route must send that message too, even when no tokens were streamed.
 

@@ -123,7 +123,14 @@ def test_a_naive_sdk_agent_fails_the_standard_failures():
         """
     )
     assert out.strip() == str(
-        ["empty_answer", "invalid_args", "tool_failure", "unbounded", "unknown_tool"]
+        [
+            "cut_off_reply",
+            "empty_answer",
+            "invalid_args",
+            "tool_failure",
+            "unbounded",
+            "unknown_tool",
+        ]
     )
 
 
@@ -136,7 +143,7 @@ def test_a_hardened_sdk_agent_passes_every_scenario_with_follow_ups():
         no_langchain_loaded()
         """
     )
-    assert out.strip() == "18 True"
+    assert out.strip() == "19 True"
 
 
 def test_a_streaming_sdk_agent_is_swept():

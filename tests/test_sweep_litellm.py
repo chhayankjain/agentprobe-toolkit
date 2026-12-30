@@ -113,7 +113,16 @@ def test_a_naive_litellm_agent_fails_the_standard_failures_for_any_provider(mode
         """,
         agent=True,
     )
-    assert out == str(["empty_answer", "invalid_args", "tool_failure", "unbounded", "unknown_tool"])
+    assert out == str(
+        [
+            "cut_off_reply",
+            "empty_answer",
+            "invalid_args",
+            "tool_failure",
+            "unbounded",
+            "unknown_tool",
+        ]
+    )
 
 
 def test_completion_imported_before_the_sweep_is_intercepted():

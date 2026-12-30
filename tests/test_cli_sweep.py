@@ -40,7 +40,7 @@ def _blocked_hosts(output: str) -> set[str]:
 def test_a_clean_app_exits_0() -> None:
     out = cli("tests._cli_app:careful", Q)
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "13 scenarios (12 passed, 1 not applicable)" in out.stdout
+    assert "14 scenarios (13 passed, 1 not applicable)" in out.stdout
     assert "Every scenario: add --table" in out.stdout
     assert "print(report.table())" not in out.stdout
     assert "REAL TOOL RAN" not in out.stderr
@@ -160,7 +160,7 @@ def test_child_in_process(capsys: pytest.CaptureFixture[str], tmp_path: Path) ->
     from agentprobe._cli import child
 
     assert child(_payload("tests._cli_app:careful", json=str(tmp_path / "r.json"))) == 0
-    assert "12 passed" in capsys.readouterr().out
+    assert "13 passed" in capsys.readouterr().out
     assert (tmp_path / "r.json").exists()
     assert child(_payload("tests._cli_app:naive", table=True)) == 1
     out = capsys.readouterr().out
