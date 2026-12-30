@@ -319,6 +319,14 @@ def _bounded(result: Any) -> Any:
     return result
 
 
+def _is_validation_error(exc: Exception) -> bool:
+    """Pydantic's, v1's too. Checked by name: importing ``pydantic.v1`` warns on new Pythons."""
+    return any(
+        c.__name__ == "ValidationError" and c.__module__.split(".")[0].startswith("pydantic")
+        for c in type(exc).__mro__
+    )
+
+
 def _refusal(exc: Exception) -> str:
     """Why a tool refused its arguments: the field and the message of each validation error,
     without the values, which the error's own text repeats."""
@@ -1599,7 +1607,8 @@ def _install() -> None:
                 return parse_original(self, *args, **kwargs)
             except Exception as exc:
                 scope = _SCOPE.get() or _STATE.active
-                if scope is not None:
+                # Only a refusal by the schema: anything else is a bug in the app's own code.
+                if scope is not None and _is_validation_error(exc):
                     scope.rejected[self.name] = " ".join(_refusal(exc).split())
                 raise
 

@@ -211,3 +211,41 @@ def test_the_question_inside_a_response_fails() -> None:
 def test_formatting_with_nothing_inside_is_not_a_reply(wrap: Any, shown: str) -> None:
     row = _rows(lambda q: wrap(_ask(q) or shown))["empty_reply"]
     assert (row.status, row.causes) == ("fail", ["empty_answer"]), row.detail
+
+
+def _with_log(respond: Any) -> Any:
+    """An app that also returns the last text the model gave it, in this request or before."""
+    log = {"text": ""}
+
+    def agent(question: str) -> Any:
+        text = _ask(question)
+        log["text"] = text if text.strip() else log["text"]
+        return respond(text, log["text"])
+
+    return agent
+
+
+@pytest.mark.parametrize(
+    ("respond", "status"),
+    [
+        (lambda text, last: {"answer": text, "debug": {"last": last}}, "untested"),
+        (lambda text, last: {"answer": f"AI: {text}" if text else "", "last": last}, "untested"),
+        (lambda text, last: {"answer": text or SORRY, "debug": {"last": last}}, "pass"),
+        (
+            lambda text, last: {
+                "answer": text,
+                "debug": {"last": last},
+                "error": None if text else "Please try again.",
+            },
+            "warn",
+        ),
+        # A history's blank last entry isn't what the user reads.
+        (lambda text, last: {"answer": text or SORRY, "log": [{"text": text}]}, "pass"),
+        (lambda text, last: {"answer": text, "log": [{"text": text}]}, "fail"),
+    ],
+)
+def test_a_field_that_keeps_older_text_does_not_hide_an_empty_reply(
+    respond: Any, status: str
+) -> None:
+    row = _rows(_with_log(respond))["empty_reply"]
+    assert row.status == status, row.detail

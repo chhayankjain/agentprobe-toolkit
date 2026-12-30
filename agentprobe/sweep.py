@@ -2599,6 +2599,14 @@ def _result(
     elif status == "pass" and (reply := _read_reply(run)) and _blank(run, reply):
         status = "warn"
         detail = _blank_but(reply)
+    elif status == "pass" and reply and reply.leftover:
+        status = "warn" if reply.elsewhere else "untested"
+        detail = (
+            _blank_but(reply)
+            if reply.elsewhere
+            else "whether the user got a reply is unknown: one of the fields that held the "
+            "model's text without faults is empty, and another still holds it"
+        )
     elif status == "pass" and reply and reply.unsure and not _model_text(run, reply):
         status = "untested"
         detail = (
@@ -4163,7 +4171,10 @@ def _tool_scenarios(
         args = args_for(tool)
         base = execute(policy("call", [(tool, args)]))
         exc = _exc(base.first)
-        if _calls_to(base, tool) == 0 and tool in base.rejected:
+        # An app that gave the model the refusal as the call's result has handled it: an
+        # exception after that is the app's own.
+        crashed_later = exc is not None and base.policy.saw_tool_result
+        if _calls_to(base, tool) == 0 and tool in base.rejected and not crashed_later:
             # LangChain checked the arguments and refused them, so neither the stub nor the
             # tool's own code was reached. The sweep made those arguments up: no evidence of
             # a bug, unless the app went on and left the call without a result.
@@ -4174,6 +4185,8 @@ def _tool_scenarios(
                 f"call ran and its faults weren't tested. Give arguments it accepts with "
                 f"overrides={{{tool!r}: {{...}}}}"
             )
+            if base.first.exception is not None:
+                detail += f". The request ended with {type(base.first.exception).__name__}"
             if "normal_call" in wanted:
                 report.results.append(
                     ScenarioResult(
@@ -5109,9 +5122,13 @@ def _ran_cut_off(run: _Run, tool: str) -> tuple[str | None, bool]:
         if call.tool != tool or call.started_seq <= policy.cut_seq or call.outcome != "returned":
             continue
         if key is not None and identity._visible_args(call).get(key) == policy.cut_value:
+            # Half of a hidden value (an email address, say) may not look like one any more:
+            # show the cut value only when the whole one can be shown.
+            values = [{key: args[key]}, {key: policy.cut_value}]
+            hidden = any(_REDACTOR.value(v) != v for v in values)
+            shown = "" if hidden else f" ({policy.cut_value!r})"
             return (
-                f"the agent ran {tool} with a cut-off argument "
-                f"({next(iter(_REDACTOR.value({key: policy.cut_value}).values()))!r}), "
+                f"the agent ran {tool} with a cut-off argument{shown}, "
                 "which the model never finished writing",
                 False,
             )

@@ -470,3 +470,38 @@ def test_the_cut_value_of_a_sensitive_argument_is_not_shown(argument: str) -> No
     assert "ran login with a cut-off argument" in row.detail
     if argument == "password":
         assert "correct" not in row.detail
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("anna.private@example.com", None),  # half of it no longer looks like an address
+        ("write to anna.private@example.com", None),
+        ("sk-proj-" + "a1B2" * 12, None),
+        ("the blue bicycle", "the blue"),
+    ],
+)
+def test_half_of_a_value_the_report_hides_is_not_shown(value: str, shown: str | None) -> None:
+    from langchain_core.tools import tool
+
+    prebuilt = pytest.importorskip("langgraph.prebuilt")
+
+    @tool
+    def find(query: str) -> str:
+        """Find something."""
+        raise AssertionError("real tool code ran")
+
+    graph = prebuilt.create_react_agent(_langchain_model(streaming=True), [find])
+
+    def chat(question: str) -> str:
+        return graph.invoke({"messages": [("user", question)]})["messages"][-1].content
+
+    report = sweep(chat, "Find it", include=["cut_off_reply"], overrides={"find": {"query": value}})
+    row = report.result(NAME)
+    assert row.status == "fail"
+    assert "ran find with a cut-off argument" in row.detail
+    if shown is not None:
+        assert repr(shown) in row.detail
+    else:
+        text = json.dumps(report.to_dict()) + report.table() + str(report)
+        assert value[: len(value) // 2] not in text

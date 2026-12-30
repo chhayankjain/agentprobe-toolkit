@@ -354,3 +354,68 @@ def test_two_results_for_one_call_count_for_anthropic() -> None:
 def test_what_a_provider_refuses(owner: Any, messages: list[Any], expected: str | None) -> None:
     what = _unpaired_call(messages, owner, set())
     assert what is None if expected is None else expected in (what or "")
+
+
+def _refusing(error: type[Exception], then: Callable[[], None] | None, answers: bool) -> Any:
+    """An app whose tool refuses the made-up arguments with *error*. It answers the refused
+    call (or not), then does *then*."""
+
+    class Order(BaseModel):
+        order_id: str
+
+        @field_validator("order_id")
+        @classmethod
+        def known(cls, value: str) -> str:
+            raise error("must start with ORD-")
+
+    @tool(args_schema=Order)
+    def get_status(order_id: str) -> str:
+        """Look up an order."""
+        return "ok"
+
+    model = ChatOpenAI(model="gpt-4o", api_key="sk-dummy").bind_tools([get_status])
+
+    def chat(question: str) -> str:
+        messages: list[Any] = [HumanMessage(question)]
+        reply = model.invoke(messages)
+        for call in reply.tool_calls:
+            messages.append(reply)
+            try:
+                get_status.invoke(call["args"])
+            except Exception:
+                if then is None:
+                    raise
+                if answers:
+                    messages.append(ToolMessage("refused", tool_call_id=call["id"]))
+                    model.invoke(messages)
+            if then is not None:
+                then()
+        return str(reply.content) or SORRY
+
+    return chat
+
+
+def _crash() -> None:
+    raise KeyError("app bug")
+
+
+@pytest.mark.parametrize(
+    ("error", "then", "answers", "status", "says"),
+    [
+        # The schema's refusal of arguments the sweep made up is no evidence of a bug...
+        (ValueError, None, False, "untested", "ended with ValidationError"),
+        # ...but the validator's own crash is, and so is one after the app handled the refusal.
+        (RuntimeError, None, False, "fail", "RuntimeError"),
+        (ValueError, _crash, True, "fail", "KeyError"),
+        # Never answered: the refusal may be why the app ended the request.
+        (ValueError, _crash, False, "untested", "ended with KeyError"),
+        (ValueError, lambda: None, True, "untested", "overrides="),
+    ],
+)
+def test_a_crash_is_told_from_refused_arguments(
+    error: type[Exception], then: Any, answers: bool, status: str, says: str
+) -> None:
+    report = sweep(_refusing(error, then, answers), QUESTION, include=["normal_call"])
+    row = report.result("get_status: normal call")
+    assert (row.status, says in row.detail) == (status, True), row.detail
+    assert row.causes == (["crash"] if status == "fail" else [])

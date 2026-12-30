@@ -62,6 +62,9 @@ class Reply:
     #: The field that held the reply holds a whole response now (``"text"`` became
     #: ``{"answer": "", "status": "ok"}``), and nothing in it reads as a message.
     unsure: bool = False
+    #: One of the fields that held the reply is blank, and the others say nothing of the
+    #: app's own: a log or a cache may still hold the model's text.
+    leftover: bool = False
 
     def message(self, redact: Callable[[Any], Any]) -> str:
         """The first of those messages for a report, redacted with the names of the fields it
@@ -142,6 +145,9 @@ def read(result: Any, shape: Shape, known: Sequence[str] = ()) -> Reply:
         tuple(field for _, field in elsewhere),
         tuple(path for path, _ in elsewhere),
         _unsure(value, found, seen),
+        any(not visible(t) for t in held)
+        and any(visible(t) for t in held)
+        and not any(new_words(t, f"{seen}\n{shape.wrapper}") for t in held),
     )
 
 
