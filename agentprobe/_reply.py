@@ -126,10 +126,9 @@ def read(result: Any, shape: Shape, known: Sequence[str] = ()) -> Reply:
     value = _value(result)
     if isinstance(value, str):
         return Reply(value)
-    held = [_at(value, path) for path in shape.paths]
+    found = [_same_field(value, path) for path in shape.paths]
+    held = [_at(value, path) for paths in found for path in paths[:1]]
     seen = "\n".join((shape.rest, *known))
-    now = [_held(value, path) for path in shape.paths]
-    grown = [v for v in now if isinstance(v, (Mapping, list, tuple)) or _attributes(v)]
     elsewhere = [
         (path, field)
         for path, field in _fields(value)
@@ -142,12 +141,24 @@ def read(result: Any, shape: Shape, known: Sequence[str] = ()) -> Reply:
         "\n".join(t for t in held if t),
         tuple(field for _, field in elsewhere),
         tuple(path for path, _ in elsewhere),
-        bool(grown)
-        and not any(
-            len(re.findall(r"\w+", field)) > 1 and new_words(field, seen)
-            for v in grown
-            for _, field in _fields(v)
-        ),
+        _unsure(value, found, seen),
+    )
+
+
+def _unsure(value: Any, found: list[list[_Path]], seen: str) -> bool:
+    """There is something to read where the reply was, but no telling whether it is one: more
+    than one field could be it, or a text became a response with no message in it."""
+    texts = [field for paths in found for p in paths for _, field in _fields(_held(value, p))]
+    if not any(visible(field) for field in texts):
+        return False
+    if any(len(paths) > 1 for paths in found):
+        return True
+    now = [_held(value, paths[0]) for paths in found]
+    grown = [v for v in now if isinstance(v, (Mapping, list, tuple)) or _attributes(v)]
+    return bool(grown) and not any(
+        len(re.findall(r"\w+", field)) > 1 and new_words(field, seen)
+        for v in grown
+        for _, field in _fields(v)
     )
 
 
@@ -239,6 +250,9 @@ class _Whole:
     def search(self, text: str) -> re.Match[str] | None:
         return self.pattern.search(_folded(text))
 
+    def fullmatch(self, text: str) -> re.Match[str] | None:
+        return self.pattern.fullmatch(_folded(text))
+
     def sub(self, new: str, text: str) -> str:
         """*text* without it, casefolded."""
         return self.pattern.sub(new, _folded(text))
@@ -305,10 +319,17 @@ def _in_list(key: Any) -> bool:
     return isinstance(key, _FromEnd)
 
 
+#: Fields that hold a list of messages about what went wrong.
+_ERROR_LISTS = frozenset(("error", "errors", "warning", "warnings", "detail"))
+
+
 def _in_record(path: _Path) -> bool:
     """Inside an entry of a list (a conversation, a trace): a record of the run, not a message
-    to the user."""
-    return any(_in_list(key) for key in path[:-1])
+    to the user. A list of errors (``"errors": [{"message": ...}]``) is one to the user."""
+    return any(
+        _in_list(key) and not (i and str(path[i - 1]).casefold() in _ERROR_LISTS)
+        for i, key in enumerate(path[:-1])
+    )
 
 
 def _attributes(value: Any) -> dict[str, Any]:
@@ -345,6 +366,30 @@ def _fields(value: Any, cut: list[bool] | None = None) -> Iterator[tuple[_Path, 
             stack.extend(((*path, k), v) for k, v in reversed(_children(item)))
     if stack and cut is not None:
         cut.append(True)
+
+
+def _same_field(value: Any, path: _Path) -> list[_Path]:
+    """Where the field at *path* is in this response. An app may key its responses by a
+    request ID, so when that place is gone, the fields of the same name as deep in the
+    response are possible (not a list's entries, which are records)."""
+    inner = value
+    for key in path:
+        for k, v in _children(inner):
+            if k == key:
+                inner = v
+                break
+        else:
+            break
+    else:
+        return [path]
+    if len(path) < 2 or any(_in_list(key) for key in path):
+        return [path]
+    others = [
+        p
+        for p, _ in _fields(value)
+        if len(p) == len(path) and p[-1] == path[-1] and not any(_in_list(key) for key in p)
+    ]
+    return others or [path]
 
 
 def _held(value: Any, path: _Path) -> Any:
