@@ -1534,8 +1534,8 @@ class TestModelReceived:
             b = p.model(script.reply("ok"))
             snapshot = type(a)._snapshot  # how the run's report copies each model's calls
 
-            def copy_calls(model):
-                records = snapshot(model)
+            def copy_calls(model, start, stop):
+                records = snapshot(model, start, stop)
                 if model is a:
                     # A new request arrives after A was copied, before B is copied.
                     a.langchain().invoke("between")

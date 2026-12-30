@@ -316,7 +316,8 @@ def test_sse_utf8_and_line_breaks_at_every_byte_boundary() -> None:
     for cut in range(1, len(body)):
         out = consume(iter([body[:cut], body[cut:]]))
         assert out.text == "café" and not out.unparsed, (cut, out)
-    out = consume(iter([body, b"\xc3"]))
+    # An incomplete byte before termination is evidence. After [DONE] we stop reading.
+    out = consume(iter([body.split(b"data: [DONE]")[0], b"\xc3"]))
     assert out.text == "café" and out.unparsed == ["bytes"]
     out = consume(iter(['data: {"output": ""}\r\n\r', "\ndata: [DONE]\r\n\r\n"]))
     assert out._answered and not out.text

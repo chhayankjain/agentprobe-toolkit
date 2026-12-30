@@ -41,6 +41,8 @@
 - `agentprobe --version` prints the installed version. It printed the help and exited 2.
 - `agentprobe init` keeps emoji and other characters outside the basic Unicode range in the question it writes. If the workflow can't be written, the test file is put back as it was, and a destination that isn't a regular file is refused before anything is written.
 - `agentprobe init` refuses a value with a Unicode line separator (U+2028, U+2029, U+0085) or another character YAML can't hold. It wrote a workflow file that didn't parse before.
+- A tool or model call that starts after `p.run` has read the run's calls, while it's still building the result, now belongs to the next result. It was missing from both before. Reusing one probe for many runs copies only each run's own calls.
+- A streamed answer with several model choices (`n=2`) is unassessed: the choices used to be joined into one answer. Text a server sends after `data: [DONE]` isn't part of the answer.
 
 ### Changed
 - Calling the `agentprobe.sweep` module directly (for example after `from agentprobe import sweep`) now raises a `TypeError` pointing to `from agentprobe.sweep import sweep` instead of the generic `'module' object is not callable` (#282).

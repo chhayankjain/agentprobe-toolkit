@@ -774,14 +774,14 @@ class ScriptedModel:
             self._order.visible(self._id)
             return self._snapshot_locked()
 
-    def _snapshot(self) -> list[ModelCallRecord]:
+    def _snapshot(self, start: int = 0, stop: int | None = None) -> list[ModelCallRecord]:
         """:attr:`calls` for AgentProbe's own reports: reading it shows nothing to the app."""
         with self._lock:
-            return self._snapshot_locked()
+            return self._snapshot_locked(start, stop)
 
-    def _snapshot_locked(self) -> list[ModelCallRecord]:
+    def _snapshot_locked(self, start: int = 0, stop: int | None = None) -> list[ModelCallRecord]:
         # Deep copies: editing a report must never rewrite the observations.
-        return [copy.deepcopy(r) for r in self._records]
+        return [copy.deepcopy(r) for r in self._records[start:stop]]
 
     def problems(self) -> list[str]:
         """Gate failures: rejected requests (except late ones) and unused steps."""

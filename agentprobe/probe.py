@@ -1160,6 +1160,8 @@ class ProbeResult:
             )
         if self.cancelled:
             return ("unassessed", "the agent was cancelled at the deadline; no final answer")
+        if isinstance(self.raw_output, StreamedOutput) and self.raw_output._ambiguity:
+            return ("unassessed", self.raw_output._ambiguity)
         if isinstance(self.raw_output, StreamedOutput) and self.raw_output.truncated:
             return (
                 "unassessed",
@@ -3242,6 +3244,12 @@ class Probe:
         with self._lock:
             signatures = dict(self._signatures)
             models = list(self._models)
+            # The mark must match this snapshot even if another tool starts while
+            # the result is assembled. Such a call belongs to the next result.
+            call_end = len(self._calls)
+            calls = [_snapshot(c) for c in self._calls[first_call:call_end]]
+            scenarios = self.scenarios()
+            tools = list(self._known_tools)
             model_ends, timeline = self._request_order.finish_run()
         result = ProbeResult(
             # The sentinel stays internal: an omitted input is reported as None,
@@ -3258,13 +3266,13 @@ class Probe:
             cancel_requested=cancel_requested,
             # The calls and model requests since the previous result (pending calls
             # included); earlier results' evidence never counts here.
-            calls=self.calls[first_call:],
-            scenarios=self.scenarios(),
-            known_tools=list(self._known_tools),
+            calls=calls,
+            scenarios=scenarios,
+            known_tools=tools,
             model_calls=[
                 r
                 for m in models
-                for r in m._snapshot()[model_marks.get(m._id, 0) : model_ends.get(m._id, 0)]
+                for r in m._snapshot(model_marks.get(m._id, 0), model_ends.get(m._id, 0))
             ],
             model_problems=self._model_problems(),
             scripted_models=len(models),
@@ -3275,7 +3283,7 @@ class Probe:
         )
         with self._lock:
             self._results.append(result)
-            self._evidence_mark = (len(self._calls), model_ends)
+            self._evidence_mark = (call_end, model_ends)
         return result
 
     # ---- gate ------------------------------------------------------------------------

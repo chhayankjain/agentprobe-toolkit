@@ -164,3 +164,61 @@ def test_a_stream_the_sweep_cannot_read_is_not_tested() -> None:
     baseline = by_name(report.results)["no faults (plain reply)"]
     assert baseline.status == "untested", baseline
     assert "can't read" in baseline.detail
+
+
+@pytest.mark.parametrize("shape", ["json", "object", "interleaved", "sse", "duplicate-index"])
+def test_choices_are_never_joined_into_one_answer(shape):
+    from types import SimpleNamespace
+
+    from agentprobe.sweep import _unread_stream
+
+    def agent():
+        choices = [
+            dict(index=0, delta=dict(content="red")),
+            dict(index=1, delta=dict(content="blue")),
+        ]
+        if shape == "duplicate-index":
+            choices[1]["index"] = 0
+        if shape in ("json", "duplicate-index"):
+            yield dict(choices=choices)
+        elif shape == "object":
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(index=c["index"], delta=SimpleNamespace(**c["delta"]))
+                    for c in choices
+                ]
+            )
+        elif shape == "sse":
+            import json
+
+            yield "data: " + json.dumps(dict(choices=choices)) + "\n\n"
+        else:
+            for c in choices:
+                yield dict(choices=[c])
+
+    with probe() as p:
+        result = p.run(agent)
+        assert not result.answer
+        assert "choices" in _unread_stream(result)
+        result.assert_answer_contains("redblue", required=False)
+        assert result.assertions[-1].status == "unassessed"
+
+
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_done_ends_the_answer_but_the_app_runs_to_its_end(use_async):
+    saved = []
+
+    def chunks():
+        yield "data: red\n\ndata: [DO"
+        yield "NE]\n\ndata: blue\n\n"
+        yield "data: green\n\n"
+        saved.append("conversation")  # what many apps do after the last event
+
+    async def async_chunks():
+        for item in chunks():
+            yield item
+
+    with probe() as p:
+        result = await p.arun(async_chunks) if use_async else p.run(chunks)
+        assert result.answer == "red" and result.exception is None
+        assert saved == ["conversation"]

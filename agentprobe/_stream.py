@@ -56,8 +56,29 @@ class StreamedOutput:
     _line: list[str] = field(default_factory=list, repr=False)
     _after_cr: bool = field(default=False, repr=False)
 
+    #: ``data: [DONE]`` was read. The stream is still read to its end, as a server does:
+    #: the app's code after its last ``yield`` (saving the conversation, say) must run.
+    _done: bool = field(default=False, repr=False)
+    _choice_index: int | None = field(default=None, repr=False)
+    _multiple_choices: bool = field(default=False, repr=False)
+
+    def _choice(self, index: Any, position: int, content: Any) -> None:
+        # A second alternative in one event is ambiguous even with missing or
+        # reused indices. Across events, the same index continues one answer.
+        if not isinstance(index, int):
+            index = 0
+        if self._choice_index is None:
+            self._choice_index = index
+        if position or index != self._choice_index:
+            self._multiple_choices = True
+        if isinstance(content, str):
+            self._from_content = True
+            self._chunks.append(content)
+
     def _add(self, item: Any) -> None:
         self.items.append(item)
+        if self._done:
+            return  # after [DONE]: read to the end, but not part of the answer
         if item is None:
             return
         if not isinstance(item, _BINARY):
@@ -91,6 +112,12 @@ class StreamedOutput:
             self.unparsed.append(name)
 
     @property
+    def _ambiguity(self) -> str | None:
+        if self._multiple_choices:
+            return "the stream contained multiple model choices, so no single answer is known"
+        return None
+
+    @property
     def _answered(self) -> bool:
         """The stream stated its final answer (a state snapshot, an ``output``, a final
         message), even an empty one: what the user got is known."""
@@ -106,6 +133,9 @@ class StreamedOutput:
                 # Some servers omit the last blank line.
                 _read_event("\n".join(self._sse), self)
             self._sse = None
+        if self._multiple_choices:
+            self._unparsed_name("multiple model choices")
+            return self
         chunks = "".join(self._chunks)
         self.text = chunks if chunks else (self._snapshot or "")
         return self
@@ -125,7 +155,7 @@ def consume(stream: Iterator[Any]) -> StreamedOutput:
     for item in stream:
         out._add(item)
         if len(out.items) >= MAX_ITEMS:
-            out.truncated = True
+            out.truncated = not out._done  # the answer was complete at [DONE]
             _close(stream)
             break
     return out._finish()
@@ -136,7 +166,7 @@ async def aconsume(stream: AsyncIterator[Any]) -> StreamedOutput:
     async for item in stream:
         out._add(item)
         if len(out.items) >= MAX_ITEMS:
-            out.truncated = True
+            out.truncated = not out._done  # the answer was complete at [DONE]
             aclose = getattr(stream, "aclose", None)
             if aclose is not None:
                 await aclose()
@@ -232,12 +262,11 @@ def _read(item: Any, out: StreamedOutput) -> bool:
         return _read_tuple(item, out)
     if hasattr(item, "choices"):
         # An OpenAI chat-completion chunk: the delta's text.
-        for choice in getattr(item, "choices", None) or []:
+        for pos, choice in enumerate(getattr(item, "choices", None) or []):
             delta = getattr(choice, "delta", None) or getattr(choice, "message", None)
             content = getattr(delta, "content", None)
-            if isinstance(content, str):
-                out._from_content = True
-                out._chunks.append(content)
+            index = getattr(choice, "index", None)
+            out._choice(index, pos, content)
         return True
     if hasattr(item, "content") and isinstance(getattr(item, "type", None), str):
         # A LangChain message or chunk; only the assistant's text is the answer.
@@ -301,6 +330,8 @@ def _read_text(text: str, out: StreamedOutput, *, binary: bool = False) -> bool:
         elif out._sse:
             _read_event("\n".join(out._sse), out)
             out._sse.clear()
+            if out._done:
+                return True
     if tail:
         out._line.append(tail)
     return True
@@ -316,6 +347,7 @@ def _read_event(event: str, out: StreamedOutput) -> None:
         return  # event names, IDs, comments, a keepalive
     data = "\n".join(line[5:].removeprefix(" ") for line in lines)
     if data.strip() == "[DONE]":
+        out._done = True
         return
     try:
         value = json.loads(data)
@@ -332,14 +364,13 @@ def _read_event(event: str, out: StreamedOutput) -> None:
 def _read_choices(choices: Any, out: StreamedOutput) -> bool:
     if not isinstance(choices, list):
         return False
-    for choice in choices:
+    for pos, choice in enumerate(choices):
         if not isinstance(choice, dict):
             return False
         delta = choice.get("delta") or choice.get("message") or {}
         content = delta.get("content") if isinstance(delta, dict) else None
-        if isinstance(content, str):
-            out._from_content = True
-            out._chunks.append(content)
+        index = choice.get("index")
+        out._choice(index, pos, content)
     return True
 
 
