@@ -12,6 +12,7 @@ AgentProbe Toolkit follows [semantic versioning](https://semver.org/): within a 
 | `agentprobe.faults` | `ToolCallError` and the built-in faults |
 | `agentprobe.script` | Script steps for scripted models: `tool_call`, `tool_calls`, `reply`, `repeat`, `rate_limited`, `timed_out`, and `Seen`, what a computed-arguments function receives (AgentProbe Toolkit constructs it) |
 | `agentprobe.errors` | `AgentProbeError` (the base class of AgentProbe Toolkit's own exceptions), `ProbeError`, `HarnessLimitation`, `ParallelToolCallsUnsupported` |
+| `agentprobe.sweep` | `sweep()`, `SweepReport`, `ScenarioResult`, the scenario kinds (`SCENARIO_KINDS`) and the cause keys (`CAUSES`). *Since 1.12* |
 
 For these, the names, the parameters of public functions and methods, and the public attributes of results and records are part of the API. A snapshot test (`tests/test_api_snapshot.py`) guards their structure: exported names, base classes, parameter names, order, kinds and defaults, whether a function or method is async, properties, and public fields of results and records. Changing any of these makes it fail. It doesn't check types, return values or behaviour; those are covered by the rest of the test suite and by review, not by the snapshot.
 
@@ -22,7 +23,9 @@ For these, the names, the parameters of public functions and methods, and the pu
 
 **The research toolkit** (`agentprobe.benchmark`, `agentprobe.injector`, `agentprobe.observer`, `agentprobe.agents`, `python -m agentprobe.demo` and the top-level `agentprobe` exports) is supported and follows the same versioning, but isn't checked by the snapshot test. Framework adapters have their own support levels (#97), and the pyautogen 0.1.14 adapter is kept for reproducing the paper.
 
-**Experimental:** `Probe.intercept()` and the `agentprobe.sweep` module may change or be removed in any release, without a deprecation period. Their docstrings and guide say so. The snapshot test lists `Probe.intercept()` only so that a change to it is deliberate. One exception: the sweep report's JSON layout (`report.save()`, `report.to_dict()`, `schema_version` 1.1, [JSON Schema](schemas/sweep-1.1.json)) follows the same rules as the report schema above, so CI tooling that reads saved reports keeps working.
+**The sweep** (*since 1.12*): your call to `sweep()` and what you read from its report keep working within 1.x, including the scenario kinds, names and causes you use in `include=`, `waive=` and `report.causes()`. What a sweep finds can grow: a minor release may add scenarios and causes, and may correct a verdict that was wrong, so a sweep that passed can fail on a problem it didn't check before. New scenarios and causes are listed in the release's **Upgrading** note. To choose when you take a new kind of scenario, list the kinds you run in `include=`. It selects kinds, not single scenarios, so a scenario or check added to a kind you list still runs. The report's JSON layout (`report.save()`, `report.to_dict()`, `schema_version` 1.1, [JSON Schema](schemas/sweep-1.1.json)) follows the same rules as the report schema above.
+
+**Experimental:** `Probe.intercept()`, `agentprobe.compare`, the `agentprobe sweep`, `init` and `compare` commands, and the sweep's support for apps that call the OpenAI Responses API or the Anthropic SDK directly may change or be removed in any release, without a deprecation period. The snapshot test lists `Probe.intercept()` only so that a change to it is deliberate.
 
 **Not covered:**
 - Modules and names starting with `_`, and anything not in a module's `__all__`.
@@ -33,7 +36,7 @@ For these, the names, the parameters of public functions and methods, and the pu
 ## How changes are made
 
 - **Patch releases (1.6.1)** fix bugs and security issues only.
-- **Minor releases (1.7.0)** add features. They may also fix a bug that let a test pass without testing anything, such as a fault that never fired or an assertion that checked nothing. Such a fix can turn a test that passed by accident into a failing one. Every one is called out in an **Upgrading** note at the top of that release's changelog entry.
+- **Minor releases (1.7.0)** add features. They may also fix a bug that let a test pass without testing anything, such as a fault that never fired or an assertion that checked nothing. Such a fix can turn a test that passed by accident into a failing one. They may add sweep scenarios and causes. Each such change is called out in an **Upgrading** note at the top of that release's changelog entry.
 - **Major releases (2.0.0)** may remove or change stable API, but only after a deprecation.
 
 ## Deprecation

@@ -1,4 +1,4 @@
-# Sweep an agent for failures (experimental)
+# Sweep an agent for failures
 
 **Its tests pass. The sweep finds 12 failing scenarios.**
 
