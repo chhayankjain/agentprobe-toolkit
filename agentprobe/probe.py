@@ -2724,9 +2724,10 @@ class Probe:
         stub_result: Any = "AgentProbe stub result",
     ) -> contextlib.AbstractContextManager[None]:
         """Experimental (may change in any release): route LangChain chat models, the
-        OpenAI SDK's ``chat.completions.create()``/``parse()``, and LangChain tools
-        through the probe for the duration of a ``with`` block, without passing
-        anything into the app. One block at a time per process.
+        OpenAI SDK's chat completions and Responses API, the Anthropic SDK's
+        ``messages``, and LangChain tools through the probe for the duration of a
+        ``with`` block, without passing anything into the app. One block at a time per
+        process.
 
         ``model`` is a :meth:`model` (or a sweep policy); every chat-model request is
         served from it. ``tools="probe"`` records each tool call and applies

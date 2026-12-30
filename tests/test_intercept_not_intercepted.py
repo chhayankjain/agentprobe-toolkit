@@ -1,6 +1,7 @@
 """Model APIs the intercept doesn't serve are refused, never sent (found sweeping an app
-that calls the OpenAI Responses API: its requests went out during the sweep, with the
-app's key, and a tool ran on the reply before the sweep said it couldn't intercept)."""
+whose model API wasn't served yet: its requests went out during the sweep, with the app's
+key, and a tool ran on the reply before the sweep said it couldn't intercept). The OpenAI
+SDK's older completions API stands for them here."""
 
 from __future__ import annotations
 
@@ -13,8 +14,9 @@ import pytest
 
 pytest.importorskip("langchain_core")
 openai = pytest.importorskip("openai")
-pytest.importorskip("openai.resources.responses", reason="needs openai>=1 with the Responses API")
+pytest.importorskip("openai.resources.completions", reason="needs openai>=1")
 
+from agentprobe._intercept import EndpointNotInterceptedError  # noqa: E402
 from agentprobe.errors import ProbeError  # noqa: E402
 from agentprobe.sweep import sweep  # noqa: E402
 from agentprobe.testing import probe, script  # noqa: E402
@@ -65,16 +67,18 @@ def _client(provider: _Provider, cls=None):
     return (cls or openai.OpenAI)(api_key="sk-dummy", base_url=provider.url, max_retries=0)
 
 
-def test_a_responses_api_app_is_refused_and_nothing_is_sent(provider):
+def test_a_completions_api_app_is_refused_and_nothing_is_sent(provider):
     client = _client(provider)
     ran: list[str] = []
 
     def chat(question: str) -> str:
-        reply = client.responses.create(model="gpt-4o", input=question)
+        reply = client.completions.create(model="gpt-4o", prompt=question)
         ran.append("tool ran on the reply")  # what the app would do next
-        return reply.output_text
+        return reply.choices[0].text
 
-    with pytest.raises(ProbeError, match=r"OpenAI Responses API \(client\.responses\.create\(\)\)"):
+    with pytest.raises(
+        ProbeError, match=r"OpenAI completions API \(client\.completions\.create\(\)\)"
+    ):
         sweep(chat, "Where is order 42?")
     assert provider.paths == [], f"requests reached the provider: {provider.paths}"
     assert ran == []
@@ -85,7 +89,7 @@ def test_an_app_that_catches_the_refusal_still_gets_a_clear_error(provider):
 
     def chat(question: str) -> str:
         try:
-            return client.responses.create(model="gpt-4o", input=question).output_text
+            return client.completions.create(model="gpt-4o", prompt=question).choices[0].text
         except Exception:  # an app that turns every model error into an apology
             return "Sorry, something went wrong."
 
@@ -94,39 +98,24 @@ def test_an_app_that_catches_the_refusal_still_gets_a_clear_error(provider):
     assert provider.paths == []
 
 
-def test_async_responses_and_streaming_are_refused(provider):
+def test_async_completions_and_streaming_are_refused(provider):
     client = _client(provider, openai.AsyncOpenAI)
 
     async def chat(question: str) -> str:
-        reply = await client.responses.create(model="gpt-4o", input=question, stream=False)
-        return reply.output_text
+        reply = await client.completions.create(model="gpt-4o", prompt=question, stream=False)
+        return reply.choices[0].text
 
-    with pytest.raises(ProbeError, match="Responses API"):
+    with pytest.raises(ProbeError, match="completions API"):
         sweep(chat, "Where is order 42?")
 
     sync = _client(provider)
 
     def streaming(question: str) -> str:
-        with sync.responses.stream(model="gpt-4o", input=question) as events:
-            return "".join(str(e) for e in events)
+        events = sync.completions.create(model="gpt-4o", prompt=question, stream=True)
+        return "".join(e.choices[0].text for e in events)
 
-    with pytest.raises(ProbeError, match=r"client\.responses\.stream\(\)"):
+    with pytest.raises(ProbeError, match=r"client\.completions\.create\(\)"):
         sweep(streaming, "Where is order 42?")
-    assert provider.paths == []
-
-
-def test_the_anthropic_sdk_is_refused(provider):
-    anthropic = pytest.importorskip("anthropic")
-    client = anthropic.Anthropic(api_key="sk-dummy", base_url=provider.url, max_retries=0)
-
-    def chat(question: str) -> str:
-        reply = client.messages.create(
-            model="claude-x", max_tokens=10, messages=[{"role": "user", "content": question}]
-        )
-        return reply.content[0].text
-
-    with pytest.raises(ProbeError, match=r"Anthropic SDK \(client\.messages\.create\(\)\)"):
-        sweep(chat, "Where is order 42?")
     assert provider.paths == []
 
 
@@ -138,13 +127,13 @@ def test_a_mixed_app_is_swept_and_the_refused_api_is_noted(provider):
             model="gpt-4o", messages=[{"role": "user", "content": question}]
         )
         try:  # a side request through an API the sweep doesn't serve
-            client.responses.create(model="gpt-4o", input="summarize")
+            client.completions.create(model="gpt-4o", prompt="summarize")
         except Exception:
             pass
         return reply.choices[0].message.content or ""
 
     report = sweep(chat, "Where is order 42?", followup=False)
-    assert any("Responses API" in n and "refused, not sent" in n for n in report.notes), (
+    assert any("completions API" in n and "refused, not sent" in n for n in report.notes), (
         report.notes
     )
     assert provider.paths == []
@@ -155,8 +144,8 @@ def test_a_probe_intercept_block_refuses_too(provider):
     with probe(enforce=False) as p:
         model = p.model(script.reply("ok"), allow_unused=True)
         with p.intercept(model):
-            with pytest.raises(ProbeError, match="refused a request to the OpenAI Responses API"):
-                client.responses.create(model="gpt-4o", input="hi")
+            with pytest.raises(ProbeError, match="refused a request to the OpenAI completions API"):
+                client.completions.create(model="gpt-4o", prompt="hi")
     assert provider.paths == []
 
 
@@ -167,8 +156,8 @@ def test_outside_an_intercept_the_api_works_as_usual(provider):
         with p.intercept(model):
             pass
     with pytest.raises(openai.BadRequestError):  # the stand-in's 400: the request was sent
-        client.responses.create(model="gpt-4o", input="hi")
-    assert provider.paths == ["/v1/responses"]
+        client.completions.create(model="gpt-4o", prompt="hi")
+    assert provider.paths == ["/v1/completions"]
 
 
 def test_a_tools_only_intercept_lets_model_requests_through(provider):
@@ -177,8 +166,8 @@ def test_a_tools_only_intercept_lets_model_requests_through(provider):
     with probe(enforce=False) as p:
         with p.intercept(None, tools="probe"):
             with pytest.raises(openai.BadRequestError):
-                client.responses.create(model="gpt-4o", input="hi")
-    assert provider.paths == ["/v1/responses"]
+                client.completions.create(model="gpt-4o", prompt="hi")
+    assert provider.paths == ["/v1/completions"]
 
 
 def test_refusal_from_work_that_outlived_the_block_says_so(provider):
@@ -201,7 +190,7 @@ def test_refusal_from_work_that_outlived_the_block_says_so(provider):
 async def _later(client, late, gate) -> None:
     await gate
     try:
-        await client.responses.create(model="gpt-4o", input="late")
+        await client.completions.create(model="gpt-4o", prompt="late")
     except ProbeError as exc:
         late.append(exc)
 
@@ -265,7 +254,7 @@ def test_a_refused_captured_call_names_the_endpoint(provider):
 
 
 def test_a_refusal_during_a_fault_scenario_is_a_coverage_gap(provider):
-    """The app falls back to the Responses API only when a tool returns nothing."""
+    """The app falls back to the completions API only when a tool returns nothing."""
     from langchain_core.messages import HumanMessage, ToolMessage
     from langchain_core.tools import tool
     from langchain_openai import ChatOpenAI
@@ -289,7 +278,7 @@ def test_a_refusal_during_a_fault_scenario_is_a_coverage_gap(provider):
                 out = lookup.invoke({**call, "type": "tool_call"})
                 if not out.content:  # the fallback path
                     try:
-                        client.responses.create(model="gpt-4o", input=question)
+                        client.completions.create(model="gpt-4o", prompt=question)
                     except Exception:
                         pass
                 messages.append(ToolMessage(out.content or "(none)", tool_call_id=call["id"]))
@@ -297,7 +286,7 @@ def test_a_refusal_during_a_fault_scenario_is_a_coverage_gap(provider):
 
     report = sweep(chat, "Where is order 42?", include=["tool_empty"], followup=False)
     empty = next(r for r in report.results if r.name == "lookup returns nothing")
-    assert empty.status == "untested" and "Responses API" in empty.detail, report.table()
+    assert empty.status == "untested" and "completions API" in empty.detail, report.table()
     assert provider.paths == []
 
 
@@ -353,7 +342,7 @@ def test_assistants_runs_are_refused_and_thread_messages_pass_through(provider):
 
 def _side_call_agent(client, side=None):
     """A main agent the sweep fully intercepts, plus one side call per turn (a title, by
-    default through the Responses API) whose refusal the app handles."""
+    default through the completions API) whose refusal the app handles."""
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
     from langchain_core.tools import tool
@@ -375,7 +364,7 @@ def _side_call_agent(client, side=None):
     def chat(question: str) -> str:
         try:
             if side is None:
-                client.responses.create(model="gpt-4o", input=f"Title for: {question}")
+                client.completions.create(model="gpt-4o", prompt=f"Title for: {question}")
             else:
                 side(question)
         except Exception:
@@ -403,7 +392,7 @@ def test_a_refused_side_call_can_be_waived_for_just_that_endpoint(provider):
     """One refused endpoint makes the scenarios not tested; waiving that endpoint, and
     nothing else, lets assert_ok() pass without waiving the scenarios."""
     report = sweep(_side_call_agent(_client(provider)), "Where is order 42?", followup=False)
-    key = "refused:POST /responses"
+    key = "refused:POST /completions"
     gaps = report.gaps
     assert gaps and all(r.refused == [key] for r in gaps), report.table()
     assert key in str(report), str(report)  # the waive hint names the key
@@ -412,7 +401,7 @@ def test_a_refused_side_call_can_be_waived_for_just_that_endpoint(provider):
     with pytest.raises(AssertionError):
         report.assert_ok(waive=["refused:client.chat.completions.create()"])
     report.assert_ok(waive=[key])
-    report.assert_ok(waive=["refused:client.responses.create()"])  # the method form too
+    report.assert_ok(waive=["refused:client.completions.create()"])  # the method form too
     assert provider.paths == []
 
 
@@ -420,7 +409,7 @@ def test_the_endpoint_waiver_doesnt_cover_other_gaps(provider):
     """A scenario that is not tested for another reason too isn't waived by a refusal key;
     nor is a failure, and an empty key is an error."""
     report = sweep(_side_call_agent(_client(provider)), "Where is order 42?", followup=False)
-    key = "refused:POST /responses"
+    key = "refused:POST /completions"
     other = next(r for r in report.gaps if r.refused)
     other.refused = []  # as when the scenario also had another gap
     assert other in report.unwaived_gaps([key])
@@ -429,23 +418,21 @@ def test_the_endpoint_waiver_doesnt_cover_other_gaps(provider):
 
 
 def test_a_direct_and_a_captured_call_to_one_endpoint_share_one_key(provider):
-    """client.responses.create() refused directly and through a method captured before the
+    """client.completions.create() refused directly and through a method captured before the
     sweep (refused at the transport) are one endpoint: one key waives both."""
     client = _client(provider)
-    captured = client.responses.create  # bound before the sweep: reaches the transport
+    captured = client.completions.create  # bound before the sweep: reaches the transport
 
     def side(question: str) -> None:
-        for call in (client.responses.create, captured):
-            try:
-                call(model="gpt-4o", input=question)
-            except Exception:
-                pass
+        for call in (client.completions.create, captured):
+            with pytest.raises(EndpointNotInterceptedError):
+                call(model="gpt-4o", prompt=question)
 
     report = sweep(_side_call_agent(client, side), "Where is order 42?", followup=False)
-    assert report.gaps and all(r.refused == ["refused:POST /responses"] for r in report.gaps), [
+    assert report.gaps and all(r.refused == ["refused:POST /completions"] for r in report.gaps), [
         r.refused for r in report.gaps
     ]
-    report.assert_ok(waive=["refused:POST /responses"])
+    report.assert_ok(waive=["refused:POST /completions"])
     assert provider.paths == []
 
 

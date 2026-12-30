@@ -605,7 +605,7 @@ The adapter's `tool_interceptors` don't run in a sweep. If yours catch a failure
 connection included; to declare that one alone, use the key `"disconnect"`. The message reaches the app
 in the installed adapter's format.
 
-## Agents that call the OpenAI SDK directly
+## Agents that call the OpenAI or Anthropic SDK directly
 
 The OpenAI SDK's `client.chat.completions.create()` and `parse()` are intercepted too, on every
 client (sync and async, including Azure and OpenAI-compatible base URLs): the sweep returns real
@@ -614,11 +614,22 @@ client (sync and async, including Azure and OpenAI-compatible base URLs): the sw
 **No LangChain needed.** An app that only calls the OpenAI SDK installs the core package with
 no extras (`pip install agentprobe-toolkit`): the sweep serves the SDK through its own
 framework-neutral core, and LangChain's hooks are installed only when langchain-core is present.
-*Since 1.11; before, the sweep needed the `[langchain]` extra even for these apps.* Only chat
-completions are served this way; a request to the Responses API (`client.responses`) is refused,
-never sent (see [Limits](#limits)).
+*Since 1.11; before, the sweep needed the `[langchain]` extra even for these apps.*
 
-Tools are the difference. An SDK agent runs plain functions itself, which the sweep can't stub on
+**The Anthropic SDK and the OpenAI Responses API** are intercepted as well (*since 1.12*):
+
+- Anthropic: `client.messages` and `client.beta.messages`, with `create()` (`stream=True`
+  included), `stream()`, `parse()` and the SDK's tool runner.
+- OpenAI: `client.responses`, with `create()` (`stream=True` included), `stream()`, `parse()` and
+  `previous_response_id`.
+
+Sync, async and raw responses work too. The sweep answers with the response body the provider
+would send, and the installed SDK builds the objects and stream events your code gets from it.
+Your client's key isn't used and nothing is sent. Token counting isn't a model reply, so it still
+goes to the provider. A Responses API request with a custom tool (`"type": "custom"`) or with a
+reference to an item from outside this run, or one to `/responses/compact`, is refused, and the sweep's report says so.
+
+Tools are the difference. An agent that calls an SDK directly runs plain functions itself, which the sweep can't stub on
 its own, so by default it **skips every scenario that would run a tool** and says so in the
 report: no real tool code runs. Pass `tools_from` to name the agent's tool lookup;
 the sweep stubs those functions
@@ -777,18 +788,19 @@ hard isolation, run the sweep in its own process.
 
 ## Limits
 
-- LangChain and LangGraph models and tools, the OpenAI SDK's chat completions, and LiteLLM's
-  `completion()`/`acompletion()` (*since 1.11*). The Anthropic SDK, the OpenAI Responses API
-  (directly or through `litellm.responses()`), embeddings and non-chat LLMs aren't intercepted.
-  While the sweep runs, a request to the Responses API, the OpenAI completions API or the
-  Anthropic SDK is refused, never sent to the provider, and the sweep's error names the API.
+- LangChain and LangGraph models and tools, the OpenAI SDK's chat completions, LiteLLM's
+  `completion()`/`acompletion()` (*since 1.11*), and the OpenAI Responses API and the Anthropic
+  SDK's messages (*since 1.12*) are intercepted. `litellm.responses()`, the older OpenAI
+  completions API, Assistants runs, embeddings and non-chat LLMs aren't.
+  While the sweep runs, a request to the OpenAI completions API or an Assistants run is refused,
+  never sent to the provider, and the sweep's error names the API.
   A model-reply request through those two SDKs that the sweep didn't serve, such as one through a
   client method captured before the sweep started, is refused too; embeddings, moderation and token
   counting pass through. *Since 1.10.1.* A scenario in which the agent asked a refused API is
   *not tested*; if a side call (a title, say) is the only reason, waive just that endpoint with
-  the key the report prints, `assert_ok(waive=["refused:POST /responses"])`. Each endpoint has
+  the key the report prints, `assert_ok(waive=["refused:POST /completions"])`. Each endpoint has
   one key, whether the call was direct or through a captured method; the method form
-  (`"refused:client.responses.create()"`) works too, and IDs in a path are placeholders
+  (`"refused:client.completions.create()"`) works too, and IDs in a path are placeholders
   (`"refused:POST /threads/{thread_id}/runs"`). Batch
   jobs (OpenAI's `/batches`, Anthropic's `/messages/batches`) aren't blocked: they reach the
   provider and start real, billed work. Other clients aren't covered: Google's SDK, Bedrock,

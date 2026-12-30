@@ -44,9 +44,9 @@ def test_the_guard_and_test_run_offline_on_the_example(tmp_path: Path):
         "import os\nimport socket\n\nimport pytest\n\n\ndef test_dns_is_blocked():\n"
         "    with pytest.raises(ConnectionRefusedError):\n"
         "        socket.getaddrinfo('example.com', 443)\n\n\n"
-        "def test_only_the_dummy_key_is_left():\n"
+        "def test_only_the_dummy_keys_are_left():\n"
         "    assert os.environ['OPENAI_API_KEY'] == 'sk-dummy'\n"
-        "    assert 'ANTHROPIC_API_KEY' not in os.environ\n"
+        "    assert os.environ['ANTHROPIC_API_KEY'] == 'sk-dummy'\n"
     )
     (tmp_path / "support_bot.py").write_text((ROOT / "examples/sweep/support_bot.py").read_text())
     done = subprocess.run(

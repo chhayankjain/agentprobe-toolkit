@@ -103,7 +103,9 @@ _FORMATS = {
     "uri": "https://example.com",
     "uuid": "00000000-0000-4000-8000-000000000000",
 }
-_SDK_MODELS = {"Completions", "AsyncCompletions"}  # openai.resources.chat.completions
+#: Model clients an app calls directly, so its tools are plain functions: the OpenAI SDK's
+#: chat completions, its Responses API and the Anthropic SDK (agentprobe._sdk_http).
+_SDK_MODELS = {"Completions", "AsyncCompletions", "OpenAIResponses", "AnthropicMessages"}
 _FINISH = re.compile(r"(^|_)(done|finish|final|complete|end)", re.IGNORECASE)
 
 
@@ -1624,6 +1626,19 @@ class _Policy:
         return self.capped if self.first_turn is None else self.first_turn[1]
 
     def respond(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
+        message = self._respond(owner, messages, kwargs)
+        asked = kwargs.get("response_format")
+        if (
+            isinstance(asked, dict)
+            and asked.get("type") == "json_object"
+            and message.content in (REPLY, FIRST_REPLY, FOLLOWUP_REPLY)
+            and not message.tool_calls
+        ):
+            # JSON mode with no schema: the provider's reply is always a JSON object.
+            return message.model_copy(update={"content": json.dumps({"answer": message.content})})
+        return message
+
+    def _respond(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
         from agentprobe._intercept import mcp_bindings
 
         messages = self._unalias(messages)
@@ -3215,33 +3230,27 @@ def sweep(
     except _Stop:
         report.notes.append("the sweep stopped: the agent didn't finish its first, fault-free run.")
         return report
-    supported = (
-        "a LangChain chat model, OpenAI chat completions: "
-        "client.chat.completions.create, or LiteLLM's completion()/acompletion()"
-    )
+    from agentprobe._intercept import SERVED
+
     if discovery.policy.requests == 0:
         result = _REDACTOR.text(_exc(discovery.first) or repr(discovery.first._shown_answer()))
         if discovery.refused:
             raise ProbeError(
                 f"the agent asked {_and(discovery.refused)} for a reply, which the sweep "
                 "doesn't intercept, so there was nothing to script. Those requests were "
-                "refused, not sent to the real provider. The sweep intercepts LangChain chat "
-                "models, OpenAI chat completions (client.chat.completions.create) and "
-                "LiteLLM's completion()/acompletion(). "
+                f"refused, not sent to the real provider. The sweep intercepts {SERVED}. "
                 f"(result: {result})"
             )
         if getattr(discovery.first, "exception", None) is not None:
             raise ProbeError(
                 f"the agent raised {result} before any model request the sweep intercepts "
-                f"({supported}), "
+                f"({SERVED}), "
                 "so there was nothing to script. Check that TARGET answers a question as "
                 "called (one question argument, plus a session ID if it takes one), and that "
                 "the agent calls one of those models"
             )
         raise ProbeError(
-            "the agent never called a chat model the sweep intercepts (a LangChain chat "
-            "model, OpenAI chat completions: client.chat.completions.create, or LiteLLM's "
-            "completion()/acompletion()), so there "
+            f"the agent never called a chat model the sweep intercepts ({SERVED}), so there "
             f"was nothing to script. Check that the agent ran (result: {result})"
         )
     if discovery.policy.forced_without_finish:
@@ -3370,7 +3379,7 @@ def sweep(
                 f"the agent fails even without faults: {base_exc}"
                 + (
                     ". No request was intercepted on the first turn. Check that the "
-                    f"agent calls {supported}."
+                    f"agent calls one of {SERVED}."
                     if discovery.policy.first_requests == 0
                     else ""
                 ),
@@ -3453,7 +3462,7 @@ def sweep(
         )
     if uncovered and not tools_from and (discovery.policy.models <= _SDK_MODELS):
         report.notes.append(
-            "the agent calls the OpenAI SDK directly, so its tools are plain functions. Tools "
+            "the agent calls its model's SDK directly, so its tools are plain functions. Tools "
             "no stub covers were not run. Pass tools_from=['my_app.tools:TOOLS'] (the dict or "
             "list the agent looks its tools up in) to test them."
         )

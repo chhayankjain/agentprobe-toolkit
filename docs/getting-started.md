@@ -12,7 +12,7 @@ Run the support bot offline, then try a sweep on your own agent. The examples ne
 pip install "agentprobe-toolkit>=1.11.0" pytest
 ```
 
-Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. The core package includes `sweep()` for apps that call OpenAI Chat Completions directly. Install the `[langchain]` extra for LangChain and LangGraph, including the scripted LangChain model. The `[observability]` and `[research]` extras add tracing and research tools.
+Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. The core package includes `sweep()` for apps that call the OpenAI SDK directly. *Since 1.12*, that includes the OpenAI Responses API and the Anthropic SDK. Install the `[langchain]` extra for LangChain and LangGraph, including the scripted LangChain model. The `[observability]` and `[research]` extras add tracing and research tools.
 
 ## Try the support bot
 
@@ -73,7 +73,7 @@ def test_the_agent_survives_failures():
     sweep(chat, "Where is order 42?", tools_from=["my_app.tools:TOOLS"]).assert_ok()
 ```
 
-[See the SDK setup](guides/sweep.md#agents-that-call-the-openai-sdk-directly) for plain functions and supported endpoints.
+[See the SDK setup](guides/sweep.md#agents-that-call-the-openai-or-anthropic-sdk-directly) for plain functions and supported endpoints.
 
 ### LangChain and LangGraph
 

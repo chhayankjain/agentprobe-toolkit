@@ -87,37 +87,22 @@ class EndpointNotInterceptedError(ProbeError):
     reply in the middle of a test."""
 
 
+#: The model APIs the intercept serves, for messages.
+SERVED = (
+    "LangChain chat models, the OpenAI SDK (client.chat.completions and client.responses), "
+    "the Anthropic SDK (client.messages) and LiteLLM's completion()/acompletion()"
+)
+
 #: Model APIs an intercept block refuses rather than lets through: (package, module,
-#: classes, methods, what to call it). The sweep serves LangChain chat models and OpenAI
-#: chat completions; these are the other common ways an app asks a model for a reply.
+#: classes, methods, what to call it). Those it serves are in :data:`SERVED`; these are the
+#: other common ways an app asks a model for a reply.
 _NOT_INTERCEPTED = (
-    (
-        "openai",
-        "openai.resources.responses",
-        ("Responses", "AsyncResponses"),
-        ("create", "stream", "parse"),
-        ("the OpenAI Responses API", "client.responses"),
-    ),
     (
         "openai",
         "openai.resources.completions",
         ("Completions", "AsyncCompletions"),
         ("create",),
         ("the OpenAI completions API", "client.completions"),
-    ),
-    (
-        "anthropic",
-        "anthropic.resources.messages",
-        ("Messages", "AsyncMessages"),
-        ("create", "stream", "parse"),
-        ("the Anthropic SDK", "client.messages"),
-    ),
-    (
-        "anthropic",
-        "anthropic.resources.beta.messages",
-        ("Messages", "AsyncMessages"),
-        ("create", "stream", "parse"),
-        ("the Anthropic SDK", "client.beta.messages"),
     ),
 )
 
@@ -148,7 +133,7 @@ def _not_intercepted_hooks() -> list[tuple[type, str, str]]:
 #: as /v1): the backstop refuses only these. Other SDK calls (moderation, embeddings,
 #: token counting, adding a message to an Assistants thread) pass through as before.
 _REPLY_PATHS = re.compile(
-    r"^/(chat/completions|responses|completions|messages|complete"
+    r"^/(chat/completions|responses(/compact)?|completions|messages|complete"
     r"|threads(/[^/]+)?/runs|threads/[^/]+/runs/[^/]+/submit_tool_outputs)$"
 )
 _VERSION = re.compile(r"^/v\d+[a-z0-9]*(?=/)")
@@ -161,20 +146,38 @@ _TRANSPORTS = (
 
 
 def _transport_hooks() -> list[tuple[type, str]]:
-    """(class, label) for each installed SDK's transport class."""
+    """(class, label) for each installed SDK's transport class. Raises ProbeError if an SDK
+    is installed but its transport changed: its requests would reach the network."""
     hooks = []
     for package, module_name, classes, sdk in _TRANSPORTS:
         if importlib.util.find_spec(package) is None:
             continue
+        version = _version(package)
+        if package == "openai" and version.split(".")[0] == "0":
+            continue  # the legacy client has no such transport, and isn't intercepted
         try:
             module = importlib.import_module(module_name)
         except ImportError:
-            continue
+            module = None
         for cls_name in classes:
             cls = getattr(module, cls_name, None)
-            if isinstance(cls, type) and callable(getattr(cls, "request", None)):
-                hooks.append((cls, sdk))
+            if not (isinstance(cls, type) and callable(getattr(cls, "request", None))):
+                raise ProbeError(
+                    f"intercept() can't run with {package} {version}: {module_name}."
+                    f"{cls_name}.request moved, so {sdk} SDK requests couldn't be intercepted. "
+                    f"Nothing was patched and no request was sent. Use an {package} version "
+                    "AgentProbe is tested against, or upgrade agentprobe-toolkit."
+                )
+            hooks.append((cls, sdk))
     return hooks
+
+
+def _post_path(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[Any, str]:
+    """A transport call's options, and the path it posts to ("" when it isn't a POST)."""
+    options = kwargs.get("options", args[1] if len(args) > 1 else None)
+    url = str(getattr(options, "url", "") or "")
+    method = str(getattr(options, "method", "post") or "post").upper()
+    return options, url.split("?", 1)[0].rstrip("/") if method == "POST" else ""
 
 
 def _reply_endpoint(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
@@ -182,49 +185,211 @@ def _reply_endpoint(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None
     reply, else None. Only a POST to a whole reply path counts (creating an Assistants run
     or submitting its tool outputs included), so /messages/count_tokens, adding a message
     to a thread (/threads/{id}/messages) and a GET listing are not reply requests."""
-    options = kwargs.get("options", args[1] if len(args) > 1 else None)
-    url = str(getattr(options, "url", "") or "")
-    path = url.split("?", 1)[0].rstrip("/")
-    method = str(getattr(options, "method", "post") or "post").upper()
-    if method != "POST" or not _REPLY_PATHS.match(_VERSION.sub("", path)):
-        return None  # a GET, or a call that doesn't produce a model reply
-    return f"{method} {path}"
+    _, path = _post_path(args, kwargs)
+    return f"POST {path}" if _REPLY_PATHS.match(_VERSION.sub("", path)) else None
 
 
-def _refusing_transport(original: Any, sdk: str) -> Any:
-    """``original`` (an SDK's transport), refusing model-reply requests the intercept
-    didn't serve: a client method captured before the intercept started reaches here."""
+def _transport(original: Any, sdk: str) -> Any:
+    """``original`` (an SDK's transport), with the endpoints in ``_sdk_http`` answered by
+    the intercept's route. Any other model-reply request is refused: an endpoint the
+    intercept doesn't serve, or a client method captured before the intercept started."""
+    from agentprobe import _sdk_http
 
-    def check(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-        endpoint = _reply_endpoint(args, kwargs)
-        if endpoint is None:
-            return
-        what = f"the {sdk} API ({endpoint})"
+    package = sdk.lower()
+
+    def target(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[Any, Any, dict[str, Any]]:
+        """(route, endpoint, request body), or Nones to send the request on."""
+        options, full = _post_path(args, kwargs)
+        path = _VERSION.sub("", full)
+        served = _sdk_http.endpoint(package, path)
+        if served is None and _reply_endpoint(args, kwargs) is None:
+            return None, None, {}
+        what = f"the {sdk} API (POST {full})"
         action, scope = _decide()
         if action == "refuse":
             raise _closed(f"a request to {what}")
-        if action == "route" and scope is not None and scope.route is not None:
-            if what not in scope.refused:
-                scope.refused.append(what)
+        if action != "route" or scope is None or scope.route is None:
+            return None, None, {}
+        body = _sdk_http.request_body(options) if served is not None else {}
+        unserved = _sdk_http.unserved(package, body, scope.route.history)
+        if served is not None and unserved is None:
+            return scope.route, served, body
+        if what not in scope.refused:
+            scope.refused.append(what)
+        if unserved is not None:
             raise EndpointNotInterceptedError(
-                f"refused a request to {what}: the intercept didn't serve it (a client "
-                "method captured before the intercept started, or an endpoint it doesn't "
-                "intercept), so it was not sent to the real provider"
+                f"refused a request to {what}: it has {unserved}. The intercept can't answer it, "
+                "so it was not sent to the real provider"
             )
+        raise EndpointNotInterceptedError(
+            f"refused a request to {what}: the intercept didn't serve it (a client "
+            "method captured before the intercept started, or an endpoint it doesn't "
+            "intercept), so it was not sent to the real provider"
+        )
+
+    def client(body: dict[str, Any], content: bytes, is_async: bool) -> Any:
+        return _sdk_http.offline_client(package, is_async, content, bool(body.get("stream")))
 
     if inspect.iscoroutinefunction(original):
 
-        async def refuse_async(self: Any, *args: Any, **kwargs: Any) -> Any:
-            check(args, kwargs)
-            return await original(self, *args, **kwargs)
+        async def request_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            route, served, body = target(args, kwargs)
+            if route is None:
+                return await original(self, *args, **kwargs)
+            messages, request = served.read(body, route.history)
+            message, returned = await route.aparts(served.owner, messages, request)
+            content = served.write(message, body, route.history)
+            result = await original(client(body, content, True), *args, **kwargs)
+            returned()
+            return _bounded(result)
 
-        return refuse_async
+        return request_async
 
-    def refuse(self: Any, *args: Any, **kwargs: Any) -> Any:
-        check(args, kwargs)
-        return original(self, *args, **kwargs)
+    def request_sync(self: Any, *args: Any, **kwargs: Any) -> Any:
+        route, served, body = target(args, kwargs)
+        if route is None:
+            return original(self, *args, **kwargs)
+        messages, request = served.read(body, route.history)
+        message, returned = route.parts(served.owner, messages, request)
+        content = served.write(message, body, route.history)
+        result = original(client(body, content, False), *args, **kwargs)
+        returned()
+        return _bounded(result)
 
-    return refuse
+    return request_sync
+
+
+def _bounded(result: Any) -> Any:
+    """An SDK stream that stops an app reading it in a loop after it ended (see
+    :class:`_Stream`); anything else as it is."""
+    cls = type(result)
+    if cls.__name__.endswith("APIResponse"):  # with_raw_response: the stream is in parse()
+        parse = result.parse
+        if inspect.iscoroutinefunction(parse):
+
+            async def parse_async(*args: Any, **kwargs: Any) -> Any:
+                return _bounded(await parse(*args, **kwargs))
+
+            result.parse = parse_async
+        else:
+            result.parse = lambda *args, **kwargs: _bounded(parse(*args, **kwargs))
+        return result
+    if cls.__name__ not in ("Stream", "AsyncStream") or hasattr(cls, "_agentprobe_bounded"):
+        return result
+    scope, starts = current_scope(), [0]
+
+    def start() -> None:
+        starts[0] += 1
+        if starts[0] > _EMPTY_READS:
+            raise _endless(scope)
+
+    class Bounded(cls):  # type: ignore[misc,valid-type]
+        _agentprobe_bounded = True
+
+        if hasattr(cls, "__aiter__"):
+
+            async def __anext__(self) -> Any:
+                try:
+                    return await super().__anext__()
+                except StopAsyncIteration:
+                    start()
+                    raise
+
+            def __aiter__(self) -> Any:
+                start()
+                return super().__aiter__()
+
+        else:
+
+            def __next__(self) -> Any:
+                try:
+                    return super().__next__()
+                except StopIteration:
+                    start()
+                    raise
+
+            def __iter__(self) -> Any:
+                start()
+                return super().__iter__()
+
+    Bounded.__name__ = cls.__name__
+    Bounded.__qualname__ = cls.__qualname__
+    result.__class__ = Bounded
+    return result
+
+
+class _ReadOnce:
+    """An iterator the SDK reads a stream through (``messages.stream()``), stopped like a
+    :class:`_Stream` when an app keeps reading it after its end."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self._scope = current_scope()
+        self._empty_reads = 0
+
+    def __getattr__(self, name: str) -> Any:  # a generator's close() and aclose()
+        return getattr(self._inner, name)
+
+    def _end(self) -> None:
+        self._empty_reads += 1
+        if self._empty_reads > _EMPTY_READS:
+            raise _endless(self._scope)
+
+    def __iter__(self) -> _ReadOnce:
+        return self
+
+    def __next__(self) -> Any:
+        try:
+            return next(self._inner)
+        except StopIteration:
+            self._end()
+            raise
+
+    def __aiter__(self) -> _ReadOnce:
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            return await self._inner.__anext__()
+        except StopAsyncIteration:
+            self._end()
+            raise
+
+
+#: The SDKs' stream helpers, and the methods that make the iterators they read through.
+_STREAM_HELPERS = (
+    ("anthropic.lib.streaming", ("MessageStream", "AsyncMessageStream")),
+    ("anthropic.lib.streaming", ("BetaMessageStream", "BetaAsyncMessageStream")),
+    ("openai.lib.streaming.responses._responses", ("ResponseStream", "AsyncResponseStream")),
+)
+
+
+def _stream_helper_hooks() -> dict[tuple[type, str], Any]:
+    """Stop an app that reads a finished stream helper in a loop. An SDK without one of
+    these has no guard for it: the sweep's own timeout still ends the scenario."""
+
+    def guarded(original: Any) -> Any:
+        @functools.wraps(original)
+        def make(self: Any) -> Any:
+            inner = original(self)
+            raw = type(getattr(self, "_raw_stream", None))
+            return _ReadOnce(inner) if hasattr(raw, "_agentprobe_bounded") else inner
+
+        return make
+
+    hooks = {}
+    for module_name, classes in _STREAM_HELPERS:
+        if importlib.util.find_spec(module_name.split(".")[0]) is None:
+            continue
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        for cls in (getattr(module, name, None) for name in classes):
+            for attr in ("__stream__", "__stream_text__"):
+                if cls is not None and attr in vars(cls):
+                    hooks[(cls, attr)] = guarded(vars(cls)[attr])
+    return hooks
 
 
 def _refusing(original: Any, what: str) -> Any:
@@ -239,9 +404,7 @@ def _refusing(original: Any, what: str) -> Any:
                 scope.refused.append(what)
             raise EndpointNotInterceptedError(
                 f"refused a request to {what}: AgentProbe doesn't intercept this API, so "
-                "the request was not sent to the real provider. It intercepts LangChain chat "
-                "models, OpenAI chat completions (client.chat.completions) and LiteLLM's "
-                "completion()/acompletion()."
+                f"the request was not sent to the real provider. It intercepts {SERVED}."
             )
 
     if inspect.iscoroutinefunction(original):
@@ -400,6 +563,8 @@ class _Route:
         self._chat: Any = None
         self._script: ScriptedModel | None = None
         self._respond: Callable[..., Any] | None = None
+        #: Responses API conversations the provider would keep: response ID -> messages.
+        self.history: dict[str, list[Any]] = {}
         if isinstance(model, ScriptedModel):
             if _langchain() is not None:
                 self._chat = model.langchain()
@@ -824,6 +989,16 @@ def _raw_if_asked(kwargs: dict[str, Any], result: Any) -> Any:
 _EMPTY_READS = 1000
 
 
+def _endless(scope: Any) -> EndlessStreamError:
+    if scope is not None:
+        scope.looped_stream = True
+    return EndlessStreamError(
+        f"the app read a finished model stream {_EMPTY_READS:,} more times without "
+        "sending another request: a loop that never ends. End it when the stream "
+        "ends, whatever the finish reason."
+    )
+
+
 class _Stream:
     """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers. As with a
     real one, each chunk is read once: iterating a finished stream again gives nothing.
@@ -846,13 +1021,7 @@ class _Stream:
             return self._chunks[self._next - 1]
         self._empty_reads += 1
         if self._empty_reads > _EMPTY_READS:
-            if self._scope is not None:
-                self._scope.looped_stream = True
-            raise EndlessStreamError(
-                f"the app read a finished model stream {_EMPTY_READS:,} more times without "
-                "sending another request: a loop that never ends. End it when the stream "
-                "ends, whatever the finish reason."
-            )
+            raise _endless(self._scope)
         return None
 
     def __iter__(self) -> _Stream:
@@ -1201,6 +1370,7 @@ def _install() -> None:
         return
     _check_litellm()
     sdk = _openai_classes()
+    transports = _transport_hooks()  # raises before anything is patched
     thread_start_original = threading.Thread.start
     pool_submit = concurrent.futures.ThreadPoolExecutor.submit
 
@@ -1536,11 +1706,10 @@ def _install() -> None:
     for cls, attr, what in _not_intercepted_hooks():
         if (cls, attr) not in patched:
             patched[(cls, attr)] = _refusing(getattr(cls, attr), what)
-    for transport, sdk_name in _transport_hooks():
+    for transport, sdk_name in transports:
         if (transport, "request") not in patched:
-            patched[(transport, "request")] = _refusing_transport(
-                getattr(transport, "request"), sdk_name
-            )
+            patched[(transport, "request")] = _transport(getattr(transport, "request"), sdk_name)
+    patched.update(_stream_helper_hooks())
 
     _install_litellm()
     for (cls, attr), fn in patched.items():

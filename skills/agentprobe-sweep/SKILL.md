@@ -23,10 +23,11 @@ Look at how the app calls its model before writing anything.
   and `ChatAnthropic`), and the OpenAI Python SDK's `client.chat.completions.create()` /
   `parse()`, sync or async, including Azure and OpenAI-compatible base URLs. Since 1.11, also
   LiteLLM's `completion()` / `acompletion()` for any provider (streaming and `Router` included).
-- **Not supported yet:** the Anthropic SDK called directly, the OpenAI Responses API
-  (`client.responses`), LiteLLM's `responses()` and `text_completion()`, Google's SDK, Bedrock,
+  Since 1.12, also the Anthropic SDK called directly (`client.messages`, `client.beta.messages`)
+  and the OpenAI Responses API (`client.responses`), streaming included.
+- **Not supported yet:** LiteLLM's `responses()` and `text_completion()`, Google's SDK, Bedrock,
   and model calls the app sends itself over HTTP (`requests`, `httpx`). Inside a sweep, requests to
-  the Responses API, the OpenAI completions API, the Anthropic SDK and those LiteLLM functions are
+  the OpenAI completions API and those LiteLLM functions are
   refused, never sent; raw HTTP isn't, so the network guard below must be in place. If the
   agent's main model call goes through one of these, stop and tell the user: the sweep can't test
   that agent yet.
@@ -95,7 +96,7 @@ sys.addaudithook(_block)
 # clients that insist on a key at construction.
 for key in [k for k in os.environ if k.endswith("_API_KEY")]:
     del os.environ[key]
-os.environ["OPENAI_API_KEY"] = "sk-dummy"
+os.environ["OPENAI_API_KEY"] = os.environ["ANTHROPIC_API_KEY"] = "sk-dummy"
 ```
 
 - The guard stays on for the rest of that pytest session (Python has no way to remove it), so keep
@@ -168,8 +169,8 @@ kind, with a comment saying why:
 report.assert_ok(waive=["Done"])  # Done ends the turn by design
 ```
 
-A refused side call (a title through the Responses API, say) can be waived by the endpoint key the
-report prints, such as `waive=["refused:POST /responses"]`. `waive` never hides a failure.
+A refused side call (a title through the older completions API, say) can be waived by the endpoint
+key the report prints, such as `waive=["refused:POST /completions"]`. `waive` never hides a failure.
 
 ## 8. Keep a fix fixed
 
