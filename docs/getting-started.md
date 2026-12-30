@@ -14,6 +14,16 @@ pip install "agentprobe-toolkit>=1.11.0" pytest
 
 Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. The core package includes `sweep()` for apps that call the OpenAI SDK directly. *Since 1.12*, that includes the OpenAI Responses API and the Anthropic SDK. Install the `[langchain]` extra for LangChain and LangGraph, including the scripted LangChain model. The `[observability]` and `[research]` extras add tracing and research tools.
 
+## Sweep your own app
+
+With [uv](https://docs.astral.sh/uv/), one command from the project's folder sweeps your app offline, with no test to write and no new dependency in the project (*since 1.12*). As with any `uv run`, uv may first create or update the project's `.venv` and `uv.lock`:
+
+```bash
+uv run --with "agentprobe-toolkit>=1.12" agentprobe sweep my_app:chat "Where is order 42?"
+```
+
+`my_app:chat` is the function that answers a question. Without uv, or with a `requirements.txt`, see [Try it from the command line](guides/sweep.md#try-it-from-the-command-line).
+
 ## Try the support bot
 
 Run the LangGraph example in a fresh environment without provider credentials. The test supplies a dummy key and AgentProbe Toolkit answers the model requests offline.
@@ -56,7 +66,7 @@ Tool faults ran on both tools.
    Usual fix: add a result for every tool call, also when the tool fails or never ran (an error message will do), and keep each call with its result when you save or trim the conversation.
 ```
 
-A scenario the sweep couldn't exercise is reported as *not tested*, never as passed. Once a finding is fixed, run just that scenario on every pull request. The sweep is experimental: see [Sweep an agent for failures](guides/sweep.md) for what it covers.
+A scenario the sweep couldn't exercise is reported as *not tested*, never as passed. Once a finding is fixed, run just that scenario on every pull request. See [Sweep an agent for failures](guides/sweep.md) for what the sweep covers.
 
 </details>
 

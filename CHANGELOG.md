@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+> **Upgrading from 1.11:** a full `sweep()` runs four more scenarios, so an app that passed can newly fail on a problem 1.11 didn't check: `narration`, `stale_answer` and `cut_off_reply`, and `tool_disconnect` for tools from an MCP server. Every scenario also checks that each tool call in the conversation has a result (cause `unpaired_tool_call`). To add the new scenarios later, list the kinds you run now in `include=`; the new check still applies to those. `compare` lists what is new separately when the base report was saved by 1.11.
+
 ### Added
 - A standalone pytest example in `examples/recovery_scenarios` shows when a repeated refund call is safe and when it pays twice (#222).
 - `assert_model_received(..., before_call="place")` checks the input that prompted a tool call. Both this assertion and `assert_tool_result_delivered` accept `occurrence=` to select a repeated call (#210).
@@ -22,6 +24,8 @@
 - `tools_from` stand-ins carry the plain data an app attached to a tool function (`get_weather.tool_info = {...}`, a decorator's `name` or `schema`). Frameworks that only register functions with such data ignored the stand-ins, so none of their tools were tested. Attributes that could lead to the real function (functions, objects, containers that hold them) are left out.
 
 ### Changed
+- `sweep()` is no longer experimental. The `agentprobe.sweep` module (its options, report fields, scenario kinds and cause keys) follows the [API stability policy](docs/stability.md), and the API snapshot test guards it. A minor release may still add scenarios and causes, listed in its Upgrading note. `Probe.intercept()`, `compare`, and the `agentprobe sweep` and `init` commands stay experimental.
+- Getting started and the sweep guide show how to try the sweep with `uv run --with`, with no new dependency in the project, and what a sweep can newly find after an upgrade from 1.11.
 - The docs homepage introduces AgentProbe Toolkit with a before-and-after sweep of the LangGraph support bot. Getting started now separates the OpenAI SDK and LangChain setup steps. A runnable streaming example shows how a keepalive can cancel a tool and how to keep the read pending.
 - The documentation, README and GitHub Action use the full AgentProbe Toolkit name. The site and README use the new Lens logo.
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).

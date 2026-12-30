@@ -61,7 +61,7 @@ nav:
   - Documentation:
       - Getting started: getting-started.md
       - Guides:
-          - Sweep an agent for failures (experimental): guides/sweep.md
+          - Sweep an agent for failures: guides/sweep.md
           - Streaming keepalives: guides/streaming-keepalive.md
           - Why not just mock?: guides/why-not-mock.md
           - Test that your agent retries: guides/retries.md
