@@ -33,6 +33,7 @@ STABLE_MODULES = (
     "agentprobe.faults",
     "agentprobe.script",
     "agentprobe.errors",
+    "agentprobe.sweep",
 )
 
 
@@ -130,6 +131,8 @@ def current_api() -> str:
                     lines.extend(_members(obj))
             elif callable(obj):
                 lines.append(f"{_def(obj)} {name}{_signature(obj)}")
+            elif isinstance(obj, dict):  # its keys are the API, the text they map to isn't
+                lines.append(f"{name}: keys {', '.join(sorted(obj))}")
             else:
                 lines.append(f"{name} = {obj!r}")
         lines.append("")

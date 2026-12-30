@@ -1,6 +1,6 @@
 """Compare two sweep reports: how behaviour under failure changed between runs.
 
-*Experimental since 1.11*, like :mod:`agentprobe.sweep`.
+*Experimental since 1.11*: it may change in any release.
 
 Run the sweep on the base branch and on a pull request, save both reports, then::
 

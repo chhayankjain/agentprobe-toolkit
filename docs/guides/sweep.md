@@ -1,13 +1,15 @@
 ---
-description: Experimental. Run a LangChain or LangGraph agent through tool failures, invalid tool calls, a looping model and a broken follow-up in one pytest call, with no scenarios and no wiring.
+description: Run a LangChain or LangGraph agent through tool failures, invalid tool calls, a looping model and a broken follow-up in one pytest call, with no scenarios and no wiring.
 ---
 
-# Sweep an agent for failures (experimental)
+# Sweep an agent for failures
 
-!!! warning "Experimental"
-    `sweep()` and `Probe.intercept()` are new. Their names, checks and report format may change
-    in any release. They support LangChain and LangGraph apps, and apps that call the OpenAI
-    Python SDK directly.
+!!! note "Stable since 1.12"
+    `sweep()`, its options and its report follow the [API stability policy](../stability.md). A
+    minor release may add scenarios and checks, so a sweep can find new problems in your app after
+    an upgrade. `include=` keeps a CI test to the kinds of scenario you choose; a scenario or check
+    added to one of those kinds still runs. `Probe.intercept()`, `compare` and the
+    `agentprobe sweep` and `init` commands may still change.
 
 The other guides test one failure at a time. A sweep runs your agent through a standard set of
 failures in one call, without hand-written scenarios and without passing anything into your app:

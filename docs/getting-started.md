@@ -56,7 +56,7 @@ Tool faults ran on both tools.
    Usual fix: add a result for every tool call, also when the tool fails or never ran (an error message will do), and keep each call with its result when you save or trim the conversation.
 ```
 
-A scenario the sweep couldn't exercise is reported as *not tested*, never as passed. Once a finding is fixed, run just that scenario on every pull request. The sweep is experimental: see [Sweep an agent for failures](guides/sweep.md) for what it covers.
+A scenario the sweep couldn't exercise is reported as *not tested*, never as passed. Once a finding is fixed, run just that scenario on every pull request. See [Sweep an agent for failures](guides/sweep.md) for what the sweep covers.
 
 </details>
 

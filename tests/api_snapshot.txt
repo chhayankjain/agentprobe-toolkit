@@ -121,3 +121,33 @@ class HarnessLimitation(AgentProbeError)
 class ParallelToolCallsUnsupported(HarnessLimitation)
     def __init__(self, n_calls, names)
 class ProbeError(AgentProbeError)
+
+[agentprobe.sweep]
+CAUSES: keys baseline, crash, cut_off_reply, echoed_question, empty_answer, empty_reply, empty_result, error_reply, escaped, followup_fails, hang, invalid_args, lost_followup, narration_as_answer, not_delivered, over_budget, raw_error, repeat, result_replaced, slow_crash, slow_dropped, stale_answer, tool_failure, tool_result_as_answer, unbounded, unknown_tool, unpaired_tool_call
+SCENARIO_KINDS = ('normal_call', 'tool_fault', 'tool_disconnect', 'tool_empty', 'unknown_tool', 'invalid_args', 'batch', 'stuck', 'empty_reply', 'narration', 'stale_answer', 'cut_off_reply', 'tool_error_reply', 'tool_slow')
+SIMULATED = 'simulated error response, declared'
+SWEEP_SCHEMA_VERSION = '1.1'
+class ScenarioResult(object)
+    fields: name, status, detail, model_calls, tool_calls, kind, tool, fault, error, followup, causes, answer, refused
+class SweepCapReached(AgentProbeError)
+class SweepReport(object)
+    fields: tools, results, notes, untested_tools, label, test_id, key_id
+    def assert_ok(self, *, waive=(), allow_no_tools=False)
+    def causes(self)
+    complete: property
+    def coverage_line(self)
+    failures: property
+    faulted_tools: property
+    classmethod def from_dict(data)
+    gaps: property
+    classmethod def load(path)
+    ok: property
+    def result(self, key)
+    def save(self, path)
+    def table(self)
+    def to_dict(self)
+    def to_markdown(self, title='AgentProbe sweep')
+    def unwaived_gaps(self, waive=())
+    def write_github_summary(self, title='AgentProbe sweep')
+def example_args(params)
+def sweep(agent, question, *, tools=None, max_tools=5, max_model_calls=25, over_budget='warn', loop_cap=60, session=None, followup=True, timeout=120.0, overrides=None, text_reply=None, tools_from=(), include=None, tools_catch_errors=None, slow_tool=None, output_tools=(), extra_tool_args=())

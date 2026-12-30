@@ -1,4 +1,4 @@
-"""Failure sweep (experimental): run an agent through a standard set of failures with
+"""Failure sweep: run an agent through a standard set of failures with
 no hand-written scenarios and no wiring.
 
     from agentprobe.sweep import sweep

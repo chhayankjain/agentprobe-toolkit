@@ -63,7 +63,7 @@ Details are in the [changelog](CHANGELOG.md).
 
 ## Now: real agents, real friction
 
-Now: AgentProbe Toolkit on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (experimental since 1.8; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe Toolkit adds the most. The sweep's names, checks and report format stay open to change until real use settles them.
+Now: AgentProbe Toolkit on real agents. Developers trying it on their own agents (#68), and fixing whatever gets in the way before adding features. The focus is finding failures developers didn't know to test: a developer who already suspects a failure can usually reproduce it with their own fakes, so the sweep (since 1.8, stable since 1.12; targeted regression tests since 1.9), the gate's proof that a scenario ran, and call budgets are where AgentProbe Toolkit adds the most. `sweep()` and its report are stable since 1.12; minor releases may still add scenarios.
 
 ## Planned: 1.10 to 1.12, find agent failures you didn't think to test
 
