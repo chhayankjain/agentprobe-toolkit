@@ -1380,6 +1380,16 @@ class ProbeResult:
             self._record(name, "fail", f"answer was {self._answer_preview()}", required)
         return self
 
+    @property
+    def _unread_rest(self) -> str | None:
+        """Why what the agent did later is unknown: AgentProbe stopped reading its stream."""
+        if isinstance(self.raw_output, StreamedOutput) and self.raw_output.truncated:
+            return (
+                f"the agent streamed at least {len(self.raw_output.items)} items, and AgentProbe "
+                "stopped reading it before the end, so what happened after that isn't known"
+            )
+        return None
+
     def assert_no_crash(self, *, required: bool = True) -> ProbeResult:
         """No exception escaped the agent."""
         name = "no unhandled exception"
@@ -1387,6 +1397,8 @@ class ProbeResult:
             self._record(name, "unassessed", "the agent did not finish", required)
         elif self.exception is not None:
             self._record(name, "fail", self._exception_preview(), required)
+        elif self._unread_rest:
+            self._record(name, "unassessed", self._unread_rest, required)
         else:
             self._record(name, "pass", "none raised", required)
         return self
@@ -1402,6 +1414,8 @@ class ProbeResult:
             self._record(name, "fail", took + " and was cancelled", required)
         elif self.elapsed_ms > seconds * 1000:
             self._record(name, "fail", took, required)
+        elif self._unread_rest:
+            self._record(name, "unassessed", self._unread_rest, required)
         else:
             self._record(name, "pass", took, required)
         return self
@@ -1419,6 +1433,8 @@ class ProbeResult:
             self._record(
                 name, "unassessed", "not yet called, and the agent is still running", required
             )
+        elif self._unread_rest:
+            self._record(name, "unassessed", self._unread_rest, required)
         else:
             self._record(name, "fail", "0 calls", required)
         return self
@@ -1436,6 +1452,8 @@ class ProbeResult:
             self._record(
                 name, "unassessed", "not called yet, but the agent is still running", required
             )
+        elif self._unread_rest:
+            self._record(name, "unassessed", self._unread_rest, required)
         else:
             self._record(name, "pass", "0 calls", required)
         return self
@@ -1553,6 +1571,9 @@ class ProbeResult:
             status = "fail"
         elif self.still_running:
             status = "unassessed"
+        elif self._unread_rest:
+            self._record(name, "unassessed", self._unread_rest, required)
+            return self
         elif at_most or count == n:
             status = "pass"
         else:
@@ -1581,6 +1602,8 @@ class ProbeResult:
             self._record(name, "fail", message, required)
         elif self.still_running:
             self._record(name, "unassessed", f"{message}; the agent was still running", required)
+        elif self._unread_rest:
+            self._record(name, "unassessed", self._unread_rest, required)
         else:
             self._record(name, "pass", message, required)
         return self
@@ -2766,10 +2789,12 @@ class Probe:
         ]
 
     def _begin(
-        self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+        self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any], *, langchain: bool
     ) -> tuple[CallRecord, _Action | None]:
         """Record the call at entry (pending) and decide its fault, atomically."""
-        public_kwargs = _public_kwargs(kwargs)
+        # LangChain adds its own arguments to a tool's call. In a plain function's call the
+        # same names are the caller's.
+        public_kwargs = _public_kwargs(kwargs) if langchain else dict(kwargs)
         exact_args = tuple(_exact_or_opaque(v) for v in args)
         exact_kwargs = {k: _exact_or_opaque(v) for k, v in public_kwargs.items()}
         with self._lock:
@@ -2783,7 +2808,7 @@ class Probe:
                     args=self._report_args(args, sig),
                     kwargs=_jsonable(public_kwargs, redactor=self._redactor),
                     raw_args=tuple(args),
-                    raw_kwargs=_public_kwargs(kwargs),
+                    raw_kwargs=dict(public_kwargs),
                     exact_args=exact_args,
                     exact_kwargs=exact_kwargs,
                     signature=sig,
@@ -2814,7 +2839,7 @@ class Probe:
                 args=self._report_args(args, sig),
                 kwargs=_jsonable(public_kwargs, redactor=self._redactor),
                 raw_args=tuple(args),
-                raw_kwargs=_public_kwargs(kwargs),
+                raw_kwargs=dict(public_kwargs),
                 exact_args=exact_args,
                 exact_kwargs=exact_kwargs,
                 signature=sig,
@@ -2865,7 +2890,7 @@ class Probe:
         key: int | None,
         adapt: Callable[[Any], Any] | None = None,
     ) -> Any:
-        rec, action = self._begin(name, args, kwargs)
+        rec, action = self._begin(name, args, kwargs, langchain=key is not None)
         started = time.perf_counter()
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
@@ -2902,7 +2927,7 @@ class Probe:
         key: int | None,
         adapt: Callable[[Any], Any] | None = None,
     ) -> Any:
-        rec, action = self._begin(name, args, kwargs)
+        rec, action = self._begin(name, args, kwargs, langchain=key is not None)
         started = time.perf_counter()
         token = _ACTIVE_WRAPPERS.set(_ACTIVE_WRAPPERS.get() | {key}) if key is not None else None
         try:
