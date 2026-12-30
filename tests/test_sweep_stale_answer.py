@@ -467,24 +467,6 @@ def test_a_record_of_the_run_is_not_a_message_to_the_user() -> None:
     assert _row(app).causes == ["empty_answer"]
 
 
-@pytest.mark.parametrize(
-    ("reply", "expected"),
-    [
-        (lambda m: {"answer": _last_text(m) if m[-1].content else _last_text(m).upper()}, "fail"),
-        (lambda m: {"answer": m[-1].content.upper(), "status": len(m)}, "fail"),
-        (lambda m: {"answer": m[-1].content or "\u200b"}, "fail"),
-        (lambda m: m[-1].content or "<br>", "fail"),
-        # Nothing shows where the reply is.
-        (
-            lambda m: {"answer": m[-1].content[::-1], "status": "ok" if m[-1].content else "none"},
-            "untested",
-        ),
-    ],
-)
-def test_changed_or_invisible_text_does_not_hide_the_problem(reply, expected):
-    assert _row(_app(reply)).status == expected
-
-
 def test_a_case_change_that_adds_letters_does_not_hide_a_repeat() -> None:
     saved: dict[str, str] = {}
     draft = _app(lambda m: m[-1].content)

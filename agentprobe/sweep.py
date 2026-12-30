@@ -1778,6 +1778,11 @@ class _Run:
     #: The declared error message a tool was made to return, word for word: a call's own
     #: record holds a shortened repr of it, in the shape the tool's results have.
     declared: str | None = None
+    #: Where the reply is in what the agent returns, from the fault-free run; None when that
+    #: run's reply didn't include the model's text.
+    shape: _reply.Shape | None = None
+    #: What the agent returned in that run.
+    plain: Any = None
 
 
 def _session_param(agent: Callable[..., Any], session: str | None) -> str | None:
@@ -2283,7 +2288,7 @@ def _result(
         # unknown, so neither a pass nor an empty-reply failure would be true.
         status = "untested"
         detail = f"what the user got is unknown: {unread}"
-    elif status in ("pass", "warn") and _empty_answer(run.first):
+    elif status in ("pass", "warn") and _no_reply(run):
         status = "fail"
         # The scenario's own wording ("handled", "replied") would contradict the failure.
         if detail in ("handled", "replied"):
@@ -2291,6 +2296,16 @@ def _result(
         else:
             detail = f"{detail}, but the user got no visible reply"
         found.append("empty_answer")
+    elif status == "pass" and (reply := _read_reply(run)) and _blank(run, reply):
+        status = "warn"
+        detail = _blank_but(reply)
+    elif status in ("pass", "warn") and kind == "empty_reply" and _unlocated(run):
+        status = "untested"
+        detail = (
+            "whether the user got a reply is unknown: without faults, what the agent returns "
+            "doesn't include the model's text, so the sweep can't tell where the reply is in it. "
+            "Return the reply's text from the entry point"
+        )
     if run.policy.untraced:
         names = sorted(run.policy.untraced)
         gap = (
@@ -2400,7 +2415,7 @@ def _raw_error_reply(run: _Run) -> bool:
     answer = getattr(first, "answer", None)
     if not isinstance(answer, str) or getattr(first, "exception", None) is not None:
         return False
-    said = _normalized(answer).strip("'\"")
+    said = _normalized(_reply_text(run)).strip("'\"")
     if not said:
         return False
     for call in getattr(first, "calls", []):
@@ -2425,8 +2440,7 @@ def _echoed(run: _Run) -> bool:
     first = run.first
     if not run.question or getattr(first, "exception", None) is not None:
         return False
-    answer = getattr(first, "answer", None)
-    return isinstance(answer, str) and _normalized(answer) == _normalized(run.question)
+    return _normalized(_reply_text(run)) == _normalized(run.question)
 
 
 def _unread_stream(result: Any) -> str | None:
@@ -2461,9 +2475,14 @@ def _unread_stream(result: Any) -> str | None:
     return None
 
 
-def _says(reply: str, text: str) -> bool:
-    """*reply* holds *text*, whatever its case and line breaks."""
-    return _normalized(text) in _normalized(reply)
+def _unread_object(result: Any) -> str | None:
+    kind = _reply.unreadable(result)
+    if kind is None or getattr(result, "exception", None) is not None:
+        return None
+    return (
+        f"the agent returned a {kind} object with no text AgentProbe can read. Return the "
+        "reply's text, or a dict or an object with the text in a field"
+    )
 
 
 def _empty_answer(result: Any) -> bool:
@@ -2472,6 +2491,64 @@ def _empty_answer(result: Any) -> bool:
         return False
     answer = getattr(result, "answer", None)
     return answer is None or (isinstance(answer, str) and not _reply.visible(answer))
+
+
+def _says(reply: str, text: str) -> bool:
+    """*reply* holds *text*, whatever its case and line breaks."""
+    return _normalized(text) in _normalized(reply)
+
+
+def _only_says(run: _Run, text: str) -> bool:
+    """The reply is *text* and nothing else, apart from formatting. Words the app puts around
+    every reply are its own message to the user, which may explain it."""
+    reply = _reply_text(run)
+    whole = _reply.whole(text)
+    if whole.fullmatch(reply.strip()):
+        return True
+    wrapper = run.shape.wrapper if run.shape else ""
+    return (
+        whole.search(reply) is not None
+        and re.search(r"\w", wrapper) is None
+        and _reply.adds_nothing(whole.sub(" ", reply), wrapper)
+    )
+
+
+def _read_reply(run: _Run) -> _reply.Reply | None:
+    """The turn's reply, read where the fault-free run had the model's text."""
+    if run.shape is None or getattr(run.first, "exception", None) is not None:
+        return None
+    known = (run.question, REPLY, NARRATION, STUB_RESULT)
+    return _reply.read(run.first, run.shape, known)
+
+
+def _reply_text(run: _Run) -> str:
+    reply = _read_reply(run)
+    answer = getattr(run.first, "answer", None)
+    return reply.text if reply else answer if isinstance(answer, str) else ""
+
+
+def _no_reply(run: _Run) -> bool:
+    """The user got nothing to read: no text at all, or an empty reply inside a response
+    (``{"answer": ""}``) with no message of the app's own in another field."""
+    if _empty_answer(run.first):
+        return True
+    reply = _read_reply(run)
+    return reply is not None and _blank(run, reply) and not reply.elsewhere
+
+
+def _unlocated(run: _Run) -> bool:
+    """The reply can't be found in what the agent returns, and nothing else shows that the
+    user got a message."""
+    return (
+        run.shape is None
+        and run.plain is not None
+        and getattr(run.first, "exception", None) is None
+        and _reply.own_message(run.first, run.plain) is None
+    )
+
+
+def _blank(run: _Run, reply: _reply.Reply) -> bool:
+    return run.shape is not None and _reply.adds_nothing(reply.text, run.shape.wrapper)
 
 
 #: Tool faults are raised by the stub, never by the tool's own code; every detail says so.
@@ -3116,6 +3193,9 @@ def sweep(
         pol.registry = runner.registry_functions()
         return pol
 
+    shape: _reply.Shape | None = None  # set from the fault-free run, below
+    plain: Any = None
+
     def execute(pol: _Policy, rules: Callable[[Any], None] | None = None) -> _Run:
         """Run one scenario; stop the sweep if it didn't finish."""
 
@@ -3131,6 +3211,7 @@ def sweep(
         else:
             followup_hung = late(run.followup)
             if not late(run.first) and not followup_hung:
+                run.shape, run.plain = shape, plain
                 return run
             running = (run.followup if followup_hung else run.first).still_running
             stopped = run
@@ -3319,7 +3400,7 @@ def sweep(
             )
         )
         return report
-    if unread := _unread_stream(discovery.first):
+    if unread := _unread_stream(discovery.first) or _unread_object(discovery.first):
         report.results.append(
             ScenarioResult(
                 "no faults (plain reply)",
@@ -3345,12 +3426,14 @@ def sweep(
         return report
     expected = discovery.policy.text_reply or REPLY
     answer = getattr(discovery.first, "answer", None)
+    shape, plain = _reply.shape_of(discovery.first, expected), discovery.first
     # Shown as reports show it: binary content by type and size.
     shown_answer = getattr(discovery.first, "_shown_answer", None)
     shown = shown_answer() if callable(shown_answer) else answer
     swapped = (
         isinstance(answer, str)
         and not _says(answer, expected)
+        and shape is None
         and not discovery.policy.issued  # not a forced finishing call's own output
     )
     report.results.append(
@@ -4093,13 +4176,13 @@ def _judge_slow(run: _Run, tool: str, seconds: float) -> ScenarioResult:
         len(texts) == 1 and _carries(texts[0], STUB_RESULT)
         for texts in (pol.deliveries.get(i, []) for i in ids)
     )
-    if rerun and not _empty_answer(run.first):
+    if rerun and not _no_reply(run):
         return result(
             "warn",
             f"{took}; the app ran the call again and the re-run's result reached the model, "
             "not the slow call's own",
         )
-    if _empty_answer(run.first):
+    if _no_reply(run):
         return result(
             "fail",
             f"{took}; its result never reached the model, and the user got no reply",
@@ -4279,7 +4362,7 @@ def _judge_error_reply(
         and missing == [len(ran) - 1]
         and last is not None
         and pol.first_requests <= pol.attempt_request.get(last, 0)
-        and not _empty_answer(run.first)
+        and not _no_reply(run)
     )
     if stopped_after_last and retry:
         return result(
@@ -4486,7 +4569,7 @@ def _model_scenarios(
             n = run.policy.first_requests
             causes = ["unbounded"]
             # Don't claim a reply the user never saw (an empty one fails in _result).
-            stopped = "stopped" if _empty_answer(run.first) else "stopped with a reply"
+            stopped = "stopped" if _no_reply(run) else "stopped with a reply"
             if run.policy.first_scripted == 0 and not _exc(run.first):
                 status, detail, causes = "untested", _not_asked(run), []
             elif run.policy.first_capped:
@@ -4846,14 +4929,13 @@ def _narration_scenario(
     tool = working[0]
     run = execute(policy("narrate", [(tool, args_for(tool))]))
     status, detail, causes = _exercised(run, _crash(run, "empty_reply", ok="handled"))
-    answer = getattr(run.first, "answer", None)
-    if status in ("pass", "warn") and isinstance(answer, str) and answer.strip() == NARRATION:
+    if status in ("pass", "warn") and _only_says(run, NARRATION):
         status, detail, causes = (
             "fail",
             "the user got the model's narration (the text next to its tool call) as the answer",
             ["narration_as_answer"],
         )
-    elif status in ("pass", "warn") and isinstance(answer, str) and answer.strip() == STUB_RESULT:
+    elif status in ("pass", "warn") and _only_says(run, STUB_RESULT):
         # The sweep's stub returned that text: the app fell back to the tool's output.
         status, detail, causes = (
             "fail",

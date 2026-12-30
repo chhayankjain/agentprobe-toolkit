@@ -204,6 +204,9 @@ class _Whole:
     def search(self, text: str) -> re.Match[str] | None:
         return self.pattern.search(text.casefold())
 
+    def fullmatch(self, text: str) -> re.Match[str] | None:
+        return self.pattern.fullmatch(text.casefold())
+
     def sub(self, new: str, text: str) -> str:
         """*text* without it, casefolded."""
         return self.pattern.sub(new, text.casefold())
@@ -270,10 +273,17 @@ def _in_list(key: Any) -> bool:
     return isinstance(key, _FromEnd)
 
 
+#: Fields that hold a list of messages about what went wrong.
+_ERROR_LISTS = frozenset(("error", "errors", "warning", "warnings", "detail"))
+
+
 def _in_record(path: _Path) -> bool:
     """Inside an entry of a list (a conversation, a trace): a record of the run, not a message
-    to the user."""
-    return any(_in_list(key) for key in path[:-1])
+    to the user. A list of errors (``"errors": [{"message": ...}]``) is one to the user."""
+    return any(
+        _in_list(key) and not (i and str(path[i - 1]).casefold() in _ERROR_LISTS)
+        for i, key in enumerate(path[:-1])
+    )
 
 
 def _attributes(value: Any) -> dict[str, Any]:
