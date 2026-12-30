@@ -12,11 +12,15 @@ Writes two files from the same settings ``agentprobe sweep`` took:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
@@ -172,9 +176,15 @@ def wheel_hash(version: str) -> str | None:
     return None
 
 
+def _literal(text: str) -> str:
+    """*text* as Python source. JSON's escapes are Python's for ASCII only: JSON writes an
+    emoji as two surrogates, which Python reads as two broken characters."""
+    return json.dumps(text) if text.isascii() else repr(text)
+
+
 def test_file(args: argparse.Namespace) -> str:
     argv = "".join(
-        f"\n            {json.dumps(a)}," for a in ["-m", "agentprobe", "sweep", *sweep_args(args)]
+        f"\n            {_literal(a)}," for a in ["-m", "agentprobe", "sweep", *sweep_args(args)]
     )
     return f'''"""Written by `agentprobe init`: the app's failure sweep, kept as a test.
 
@@ -271,6 +281,11 @@ jobs:
 """
 
 
+#: Line breaks (YAML also ends a line at U+0085, U+2028 and U+2029) and the characters a YAML
+#: file can't hold: most control characters, lone surrogates, U+FFFE and U+FFFF.
+_NOT_IN_YAML = re.compile(r"[\x00-\x08\n-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
+
+
 def _unsafe(values: Sequence[str]) -> str | None:
     """Why these values can't go into the workflow's ``run:`` block, or None. A line break
     ends the YAML block early, and ``${{`` starts a GitHub Actions expression, which the
@@ -279,7 +294,7 @@ def _unsafe(values: Sequence[str]) -> str | None:
     for v in values:
         if "${{" in v:
             return f"{v!r} contains '${{{{', which GitHub Actions would evaluate as an expression"
-        if any(c in v for c in "\r\n") or any(ord(c) < 32 and c != "\t" for c in v):
+        if _NOT_IN_YAML.search(v):
             return (
                 f"{v!r} contains a line break or control character, which the workflow can't hold"
             )
@@ -292,6 +307,57 @@ def _shown(path: Path, root: Path) -> str:
         return str(path.relative_to(root))
     except ValueError:
         return str(path)
+
+
+#: What os.link raises where the file system has no hard links (exFAT, some shares).
+#: Windows gives EINVAL.
+_NO_LINKS = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL)
+
+
+def _write_pair(test: Path, source: str, workflow: Path, yaml: str, existing: set[Path]) -> None:
+    """Stage both files before publishing. Roll back the first if the second fails."""
+    for path in (test, workflow):
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    def publish(staged: Path, dest: Path) -> None:
+        if dest in existing:
+            staged.chmod(dest.stat().st_mode)
+            staged.replace(dest)
+        else:
+            # Exclusive even if two missing names alias on a case-insensitive volume.
+            try:
+                os.link(staged, dest)
+            except OSError as exc:
+                if exc.errno not in _NO_LINKS:
+                    raise
+                content = staged.read_bytes()
+                f = dest.open("xb")  # an existing file raises here, and is left alone
+                try:
+                    with f:
+                        f.write(content)
+                except BaseException:
+                    dest.unlink()  # half-written, and it would make the next run refuse
+                    raise
+
+    with (
+        tempfile.TemporaryDirectory(dir=test.parent) as first,
+        tempfile.TemporaryDirectory(dir=workflow.parent) as second,
+    ):
+        one, two = Path(first) / "test", Path(second) / "workflow"
+        one.write_text(source, encoding="utf-8")
+        two.write_text(yaml, encoding="utf-8")
+        backup = Path(first) / "previous"
+        if test in existing:
+            shutil.copy2(test, backup)
+        publish(one, test)
+        try:
+            publish(two, workflow)
+        except OSError:
+            if test in existing:
+                backup.replace(test)
+            else:
+                test.unlink()  # this run created it: publish() never replaces a new name
+            raise
 
 
 def main(argv: Sequence[str]) -> int:
@@ -324,14 +390,19 @@ def main(argv: Sequence[str]) -> int:
     # catches hard links, which --force must never turn into a double write.
     try:
         target = test_path.resolve()
-        collision = target == workflow_path.resolve() or (
+        destination = workflow_path.resolve()
+        collision = target == destination or (
             test_path.exists() and workflow_path.exists() and test_path.samefile(workflow_path)
         )
     except (OSError, RuntimeError) as exc:
         print(f"{PROG}: error: cannot resolve output paths: {exc}", file=sys.stderr)
         return 2
-    if collision:
+    if collision or target in destination.parents or destination in target.parents:
         return reject_collision()
+    for path in (target, destination):
+        if path.exists() and not path.is_file():
+            print(f"{PROG}: error: {path} is not a regular file", file=sys.stderr)
+            return 2
     existing = [p for p in (test_path, workflow_path) if p.exists()]
     if existing and not args.force:
         names = ", ".join(_shown(p, root) for p in existing)
@@ -339,22 +410,18 @@ def main(argv: Sequence[str]) -> int:
         return 2
     digest = wheel_hash(__version__)
     install = args.install or _default_install(root)
-    test_path.parent.mkdir(parents=True, exist_ok=True)
-    workflow_path.parent.mkdir(parents=True, exist_ok=True)
-    # For two missing names, only the filesystem knows whether case or Unicode
-    # normalization makes them aliases. Reserve a new file without clobbering one.
-    if test_path not in existing:
-        try:
-            target.touch(exist_ok=False)
-        except OSError as exc:
-            print(f"{PROG}: error: cannot create test file: {exc}", file=sys.stderr)
-            return 2
-        if workflow_path.exists() and target.samefile(workflow_path):
-            target.unlink()  # only the empty file just created above
-            return reject_collision()
-    test_path.write_text(test_file(args), encoding="utf-8")
     branch = args.branch or default_branch(root)
-    workflow_path.write_text(workflow(args, __version__, digest, install, branch), encoding="utf-8")
+    try:
+        _write_pair(
+            target,
+            test_file(args),
+            destination,
+            workflow(args, __version__, digest, install, branch),
+            {p.resolve() for p in existing},
+        )
+    except OSError as exc:
+        print(f"{PROG}: error: cannot write generated files: {exc}", file=sys.stderr)
+        return 2
     print(f"Wrote {_shown(test_path, root)} and {_shown(workflow_path, root)}.")
     old = too_old(__version__, args)
     if old:

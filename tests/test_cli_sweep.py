@@ -67,6 +67,8 @@ def test_blocked_connections_are_reported_even_when_the_app_catches_them() -> No
     out = cli("tests._cli_app:phones_home", Q)
     assert out.returncode == 0
     assert "the network guard blocked" in out.stdout
+    # A proxy or service on loopback can still pass requests on: don't claim nothing left.
+    assert "a proxy or service on this machine can still pass requests on" in out.stdout
     assert _blocked_hosts(out.stdout) == {"telemetry.example.com"}
 
 
@@ -286,6 +288,7 @@ def test_proxy_settings_are_cleared_so_a_local_proxy_sees_nothing() -> None:
     assert seen == [], f"the app's request reached the local proxy: {seen}"
     assert out.returncode == 0, out.stdout + out.stderr
     assert _blocked_hosts(out.stdout) == {"api.example.com"}
+    assert "libraries that read them didn't use that proxy" in out.stdout
     assert "proxy settings (ALL_PROXY, HTTP_PROXY, https_proxy) were cleared" in out.stdout
 
 

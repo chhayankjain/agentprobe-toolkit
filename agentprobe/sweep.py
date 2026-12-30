@@ -656,9 +656,17 @@ class SweepReport:
         )
 
     def save(self, path: str | os.PathLike[str]) -> None:
-        """Write :meth:`to_dict` to *path* as JSON (UTF-8)."""
+        """Write :meth:`to_dict` to *path* as JSON (UTF-8). An existing report is replaced
+        in one step, so a failed write leaves it as it was."""
+        from agentprobe._report_file import write_private
+
         text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
-        pathlib.Path(path).write_text(text + "\n", encoding="utf-8")
+        target = pathlib.Path(path)
+        if target.exists() and not target.is_file():
+            # /dev/stdout or a pipe. Not resolved: on Linux a pipe's link has no real path.
+            target.write_text(text + "\n", encoding="utf-8")
+        else:
+            write_private(target.resolve(), text + "\n")  # a link stays a link
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> SweepReport:
@@ -2696,6 +2704,14 @@ def _identity_value(value: Any) -> Any:
     return value
 
 
+def _is_default(name: str, value: Any) -> bool:
+    default = inspect.signature(sweep).parameters[name].default
+    if isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        # An empty include= or tools= asks for none of them, unlike leaving it out.
+        return not value and not default and name not in ("include", "tools")
+    return value is None if default is None else bool(value == default)
+
+
 def _sweep_signature(question: str, kwargs: Mapping[str, Any]) -> tuple[str, str] | None:
     """Stable options, or None when these inputs cannot be safely compared."""
     options: dict[str, Any] = {}
@@ -2704,8 +2720,8 @@ def _sweep_signature(question: str, kwargs: Mapping[str, Any]) -> tuple[str, str
             if name not in kwargs:
                 continue
             value = kwargs[name]
-            if name in ("session", "slow_tool") and value is None:
-                continue
+            if _is_default(name, value):
+                continue  # passed or left out, it's the same sweep
             if name == "timeout":
                 # The CLI supplies the default explicitly, while Python callers can omit it.
                 value = float(value)
@@ -2785,6 +2801,10 @@ def _key_id() -> str:
     return hmac.new(key.encode(), b"agentprobe report key id", hashlib.sha256).hexdigest()[:12]
 
 
+def _private_opener(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 def _save_in(
     report: SweepReport, folder: str, signature: tuple[str, str] | None = ("", "")
 ) -> pathlib.Path:
@@ -2816,7 +2836,8 @@ def _save_in(
                 report.test_id = ""  # same identity as an earlier report: can't be matched
             text = json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n"
             try:
-                with path.open("x", encoding="utf-8") as f:
+                # Autosaves must be exclusive across workers, never replacements.
+                with open(path, "x", encoding="utf-8", opener=_private_opener) as f:
                     f.write(text)
                 return path
             except FileExistsError:

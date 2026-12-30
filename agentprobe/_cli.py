@@ -338,15 +338,15 @@ def _blocked_note(proxies: Sequence[str], *, include_spawns: bool = True) -> str
         more = f" and {len(hosts) - 10} more" if len(hosts) > 10 else ""
         parts.append(
             f"the network guard blocked {sum(hosts.values())} connection attempt(s): "
-            f"{shown}{more}. Loopback stays open, and nothing else left this process "
-            "directly. If the app sent a model request over its own HTTP client, the sweep "
-            "didn't serve it, so the scenarios around it don't show what the app does with "
-            "a reply."
+            f"{shown}{more}. Loopback stays open, so a proxy or service on this machine can "
+            "still pass requests on. If the app sent a model request over its own HTTP client, "
+            "the sweep didn't serve it, so the scenarios around it don't show what the app does "
+            "with a reply."
         )
     if proxies:
         parts.append(
-            f"proxy settings ({', '.join(proxies)}) were cleared, so a proxy on this "
-            "machine couldn't carry requests out."
+            f"proxy settings ({', '.join(proxies)}) were cleared, so "
+            "libraries that read them didn't use that proxy."
         )
     if not parts:
         return None

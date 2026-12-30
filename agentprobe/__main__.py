@@ -18,7 +18,11 @@ commands:
   compare-tests BASE.xml HEAD.xml
                       compare two pytest --junitxml files: exit 1 when a test newly fails
   summary REPORT...   add saved sweep reports (files or folders) to the GitHub Actions
-                      job summary, and print them as Markdown"""
+                      job summary, and print them as Markdown
+
+options:
+  -h, --help          show this help
+  --version           show the installed version"""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -41,6 +45,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return tests_main(args[1:])
     if args and args[0] == "summary":
         return _summary(args[1:])
+    if args == ["--version"]:
+        from agentprobe import __version__
+
+        print(f"agentprobe-toolkit {__version__}")
+        return 0
     print(USAGE, file=sys.stderr if args else sys.stdout)
     return 2 if args and args[0] not in ("-h", "--help") else 0
 

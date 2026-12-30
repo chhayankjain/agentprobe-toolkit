@@ -425,12 +425,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
     changed = sorted(only_base & only_head) if base.is_dir() and head.is_dir() else []
     if changed:
-        # Same key, same test, new identity: the sweep's question or options changed, so
-        # it's a different sweep. Compared as one gone and one new, and said so.
-        text = (
-            f"{', '.join(changed[:5])}{', …' if len(changed) > 5 else ''}: the sweep's question "
-            "or options changed, so it's compared as a new sweep (its failures count as new)"
-        )
+        # Same key, same test, new identity: the sweep's question or options changed, or
+        # another release saved the base and told sweeps apart by fewer options. Either way
+        # it's compared as one gone and one new, and said so.
+        versions = [
+            {
+                r._agentprobe_version or "an unknown version"
+                for _, *reports in pairs
+                if (r := reports[side]) and r.label in changed
+            }
+            for side in (0, 1)
+        ]
+        shown = f"{', '.join(changed[:5])}{', …' if len(changed) > 5 else ''}"
+        if versions[0] == versions[1]:
+            text = (
+                f"{shown}: the sweep's question or options changed, so it's compared as a new "
+                "sweep (its failures count as new)"
+            )
+        else:
+            text = (
+                f"{shown}: compared as a new sweep (its failures count as new). The reports come "
+                f"from different AgentProbe versions (base: {', '.join(sorted(versions[0]))}; "
+                f"head: {', '.join(sorted(versions[1]))}), which can match sweeps by different "
+                "options: make the base reports again with the head's version. If the message "
+                "stays, the sweep's question or options changed"
+            )
         print(text)
         if args.summary:
             write_step_summary(f"*{text}*\n")

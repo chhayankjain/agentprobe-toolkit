@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -349,6 +350,15 @@ def test_an_app_that_scrubs_key_variables_keeps_the_report_key(pytester, report_
     assert reports and all(r.test_id for r in reports[:2])
 
 
+def test_version_prints_the_installed_version(capsys):
+    from agentprobe import __version__
+
+    assert cli(["--version"]) == 0
+    assert capsys.readouterr().out == f"agentprobe-toolkit {__version__}\n"
+    assert cli(["--versoin"]) == 2
+    assert "--version" in capsys.readouterr().err
+
+
 def test_empty_folders_are_named_not_silent(tmp_path, capsys):
     from agentprobe.__main__ import main
 
@@ -389,6 +399,28 @@ def test_a_changed_question_is_a_new_sweep_not_a_key_mismatch(tmp_path, monkeypa
     assert cli(["compare", str(base), str(head)]) == 1  # the new sweep's failure is new
     out = capsys.readouterr()
     assert "question or options changed" in out.out and "KEY" not in out.err
+
+
+def test_reports_from_another_version_say_to_make_the_base_again(tmp_path, monkeypatch, capsys):
+    """A release that told sweeps apart by fewer options saved the base: its reports don't
+    match, though neither the question nor the options changed."""
+    import json
+
+    import agentprobe.sweep as sweep_module
+
+    base, head = tmp_path / "base", tmp_path / "head"
+    monkeypatch.setattr(sweep_module, "_report_key", lambda: "k" * 64)
+    _save_run(base, [("Where is order 42?", "fail")], monkeypatch)
+    _save_run(head, [("Where is order 42?", "fail")], monkeypatch)
+    (saved,) = base.glob("*.json")
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    data["agentprobe_version"], data["test_id"] = "1.10.1", "0" * 32
+    saved.unlink()
+    (base / "old.json").write_text(json.dumps(data), encoding="utf-8")
+    assert cli(["compare", str(base), str(head)]) == 1
+    out = capsys.readouterr().out
+    assert "base: 1.10.1; head: " in out and "make the base reports again" in out
+    assert "options changed, so" not in out
 
 
 def test_reports_record_which_key_made_their_identity(tmp_path, monkeypatch):
@@ -548,3 +580,70 @@ def test_the_order_of_a_list_option_does_not_matter():
     assert _sweep_signature("q", {"tools": ["a", "b"]}) == _sweep_signature(
         "q", {"tools": ("b", "a")}
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_new_sweep_reports_are_private_by_default(tmp_path):
+    import stat
+
+    report = SweepReport(tools=[])
+    direct = tmp_path / "direct.json"
+    old = os.umask(0o022)
+    try:
+        report.save(direct)
+        saved = _save_in(report, str(tmp_path))
+    finally:
+        os.umask(old)
+    for path in (direct, saved):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert SweepReport.load(path).tools == []
+
+
+def test_failed_sweep_save_preserves_previous_report(tmp_path, monkeypatch):
+    path = tmp_path / "old.json"
+    path.write_text("previous")
+
+    def no_replace(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", no_replace)
+    with pytest.raises(OSError, match="disk full"):
+        SweepReport(tools=[]).save(path)
+    assert path.read_text() == "previous"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links and pipes")
+def test_a_link_is_followed_and_a_pipe_is_written_to(tmp_path):
+    import threading
+
+    real, link, pipe = tmp_path / "real.json", tmp_path / "link.json", tmp_path / "pipe"
+    link.symlink_to(real)
+    SweepReport(tools=["a"]).save(link)
+    assert link.is_symlink() and SweepReport.load(real).tools == ["a"]
+
+    os.mkfifo(pipe)
+    read: list[str] = []
+    reader = threading.Thread(target=lambda: read.append(pipe.read_text()), daemon=True)
+    reader.start()
+    SweepReport(tools=["b"]).save(pipe)
+    reader.join(5)
+    assert '"b"' in read[0]
+
+
+def test_a_report_with_a_long_file_name_is_saved(tmp_path) -> None:
+    path = tmp_path / ("a" * 240 + ".json")
+    SweepReport(tools=[], results=[]).save(path)
+    assert SweepReport.load(path).results == []
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="needs /dev/fd")
+def test_a_report_can_be_written_to_an_open_pipe() -> None:
+    """``report.save("/dev/stdout")`` in ``... | jq``."""
+    read, write = os.pipe()
+    try:
+        SweepReport(tools=[], results=[]).save(f"/dev/fd/{write}")
+    finally:
+        os.close(write)
+    with os.fdopen(read, encoding="utf-8") as f:
+        assert json.load(f)["results"] == []

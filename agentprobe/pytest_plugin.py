@@ -33,12 +33,10 @@ requirement, so having AgentProbe installed can't break an unrelated test suite.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import os
 import re
-import tempfile
 from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -353,18 +351,9 @@ def _dump(report: dict[str, Any]) -> str:
 
 
 def _write_private(target: Path, text: str) -> None:
-    """Write *text* to *target* atomically. The temporary file gets a random name and is
-    created exclusively, readable by the owner only, so another user can't redirect or
-    read the write; a failed write leaves any previous report in place."""
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    from agentprobe._report_file import write_private
+
+    write_private(target, text)
 
 
 def _overall(state: _TestState) -> str:

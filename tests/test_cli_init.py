@@ -241,6 +241,10 @@ def test_wheel_hash_reads_pypi_json(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         (["my_app:chat", "Where is ${{ secrets.OPENAI_API_KEY }}?"], "expression"),
         (["my_app:chat", "line one\nline two"], "line break"),
+        (["my_app:chat", "line one\u2028line two"], "line break"),
+        (["my_app:chat", "line one\u2029line two"], "line break"),
+        (["my_app:chat", "line one\x85line two"], "line break"),
+        (["my_app:chat", "q", "--tools-catch-errors", "find=Sorry\x7f"], "control character"),
         (["my_app:chat", "q", "--python", "${{ github.token }}"], "expression"),
         (["my_app:chat", "q", "--include", "${{ github.token }}"], "expression"),
         (["my_app:chat", "q", "--install", "pip install .\ncurl evil"], "line break"),
@@ -441,3 +445,115 @@ def test_timeout_round_trips_in_both_outputs(project: Path, value: str) -> None:
     command = next(s["run"] for s in steps if s.get("name") == "Sweep")
     for tokens in ([ast.literal_eval(e) for e in argv.elts[1:]], shlex.split(command)):
         assert float(tokens[tokens.index("--timeout") + 1]) == float(value)
+
+
+def test_supplementary_unicode_roundtrips_through_python_argv(project):
+    question = "hello 🌍 𠀀"
+    assert _init_main("demo:ask", question) == 0
+    tree = ast.parse((project / _init.TEST_PATH).read_text(encoding="utf-8"))
+    args = next(n for n in ast.walk(tree) if isinstance(n, ast.List))
+    actual = ast.literal_eval(args.elts[-1])
+    assert os.fsencode(actual) == os.fsencode(question)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_invalid_second_target_leaves_first_untouched(project, existing):
+    target = project / "one.py"
+    if existing:
+        target.write_bytes(b"original")
+    (project / "directory").mkdir()
+    assert (
+        _init_main(
+            "demo:ask", "hello", "--force", "--test-path", "one.py", "--workflow-path", "directory"
+        )
+        == 2
+    )
+    assert target.read_bytes() == b"original" if existing else not target.exists()
+
+
+def test_nested_output_paths_cannot_be_parents(project):
+    assert _init_main("demo:ask", "hello", "--test-path", "one", "--workflow-path", "one/file") == 2
+    assert not (project / "one").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_second_publish_failure_restores_test(project, monkeypatch, existing):
+    first = project / "one.py"
+    if existing:
+        first.write_bytes(b"original")
+    second = project / "two.yml"
+    original_link = os.link
+
+    def fail_second(src, dst, *args, **kwargs):
+        if Path(dst) == second:
+            raise OSError("out of space")
+        return original_link(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", fail_second)
+    assert (
+        _init_main(
+            "demo:ask",
+            "hello",
+            "--force",
+            "--test-path",
+            first.name,
+            "--workflow-path",
+            second.name,
+        )
+        == 2
+    )
+    assert first.read_bytes() == b"original" if existing else not first.exists()
+    assert not second.exists()
+
+
+@pytest.mark.parametrize("name", ["ENOTSUP", "EINVAL"])  # EINVAL: exFAT on Windows
+def test_init_works_where_the_file_system_has_no_hard_links(project, monkeypatch, name):
+    import errno
+
+    def no_links(src, dst, *args, **kwargs):
+        raise OSError(getattr(errno, name), "no hard links here")
+
+    monkeypatch.setattr(os, "link", no_links)
+    assert _init_main("demo:ask", "hello") == 0
+    assert "agentprobe" in (project / _init.TEST_PATH).read_text()
+    assert _init_main("demo:ask", "bye", "--force") == 0
+    assert '"bye"' in (project / _init.TEST_PATH).read_text()
+
+
+@pytest.mark.parametrize("which", ["test", "workflow"])
+def test_a_half_written_file_does_not_block_the_next_init(project, monkeypatch, which):
+    import errno
+
+    def no_links(src, dst, *args, **kwargs):
+        raise OSError(errno.ENOTSUP, "no hard links here")
+
+    test, workflow = project / "one.py", project / "two.yml"
+    full = test if which == "test" else workflow
+    original_open = Path.open
+
+    class DiskFull:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, data):
+            self.file.write(data[:5])
+            raise OSError(errno.ENOSPC, "no space left")
+
+    def open_(self, mode="r", *args, **kwargs):
+        file = original_open(self, mode, *args, **kwargs)
+        return DiskFull(file) if mode == "xb" and self == full else file
+
+    monkeypatch.setattr(os, "link", no_links)
+    args = ("demo:ask", "hi", "--test-path", test.name, "--workflow-path", workflow.name)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "open", open_)
+        assert _init_main(*args) == 2
+    assert not test.exists()
+    assert not workflow.exists()
+    assert _init_main(*args) == 0
