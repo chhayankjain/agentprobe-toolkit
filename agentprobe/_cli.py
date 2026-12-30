@@ -168,7 +168,11 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
     )
     if for_init:
         return p
-    p.add_argument("--json", metavar="PATH", help="also save the report as JSON")
+    p.add_argument(
+        "--json",
+        metavar="PATH",
+        help="also save the report as JSON (/dev/stdout: the text goes to stderr)",
+    )
     p.add_argument("--table", action="store_true", help="also print every scenario")
     p.add_argument(
         "--allow-network",
@@ -176,6 +180,14 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
         help="don't block outbound connections or replace provider keys (not offline)",
     )
     return p
+
+
+def _is_stdout(path: str) -> bool:
+    """*path* names this process's standard output (``/dev/stdout``, ``/dev/fd/1``)."""
+    from agentprobe.sweep import _descriptor
+
+    names = ("/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", f"/proc/{os.getpid()}/fd/1")
+    return _descriptor(path) in names
 
 
 def main(argv: Sequence[str]) -> int:
@@ -201,10 +213,21 @@ def main(argv: Sequence[str]) -> int:
         # process itself (sys.exit or os._exit at import, say) leaves no marker, so its exit
         # status can't pass for a finished sweep.
         done = Path(tmp) / "done"
-        payload = json.dumps({**vars(args), "_done": str(done), "_proxies": cleared})
+        options = {**vars(args), "_done": str(done), "_proxies": cleared}
+        streams: dict[str, Any] = {}
+        if args.json and _is_stdout(args.json):
+            # Only the JSON goes there: what the sweep and the app print goes to stderr.
+            out = os.dup(1)
+            options["json"] = f"/dev/fd/{out}"
+            streams = {"stdout": 2, "pass_fds": (out,)}
         proc = subprocess.run(
-            [sys.executable, "-m", "agentprobe._cli", payload], env=env, check=False
+            [sys.executable, "-m", "agentprobe._cli", json.dumps(options)],
+            env=env,
+            check=False,
+            **streams,
         )
+        for fd in streams.get("pass_fds", ()):
+            os.close(fd)
         marker = done.read_text(encoding="utf-8").strip() if done.is_file() else None
     if marker is None or marker != str(proc.returncode):
         return _fail(

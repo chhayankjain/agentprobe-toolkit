@@ -647,3 +647,21 @@ def test_a_report_can_be_written_to_an_open_pipe() -> None:
         os.close(write)
     with os.fdopen(read, encoding="utf-8") as f:
         assert json.load(f)["results"] == []
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="needs /dev/fd")
+@pytest.mark.parametrize("through_a_link", [False, True])
+def test_a_report_for_an_open_file_is_written_to_that_file(tmp_path, through_a_link):
+    """``report.save("/dev/stdout")`` in ``... > report.json``: the shell has that file open,
+    so replacing it would leave the shell's file, and whoever reads it, without the report."""
+    report = tmp_path / "report.json"
+    with report.open("w+", encoding="utf-8") as held:
+        name = f"/dev/fd/{held.fileno()}"
+        if through_a_link:
+            link = tmp_path / "out"
+            link.symlink_to(name)
+            name = str(link)
+        SweepReport(tools=["search"], results=[]).save(name)
+        held.seek(0)
+        assert json.loads(held.read())["tools"] == ["search"]
+        assert os.path.samestat(os.fstat(held.fileno()), report.stat())

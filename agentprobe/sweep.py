@@ -662,8 +662,9 @@ class SweepReport:
 
         text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
         target = pathlib.Path(path)
-        if target.exists() and not target.is_file():
-            # /dev/stdout or a pipe. Not resolved: on Linux a pipe's link has no real path.
+        if _descriptor(target) or (target.exists() and not target.is_file()):
+            # /dev/stdout or a pipe: written to, not replaced, also when it is redirected to a
+            # file. Not resolved: on Linux a pipe's link has no real path.
             target.write_text(text + "\n", encoding="utf-8")
         else:
             write_private(target.resolve(), text + "\n")  # a link stays a link
@@ -676,6 +677,21 @@ class SweepReport:
         except ValueError as e:
             raise ProbeError(f"{path}: not JSON: {exc_text(e)}") from None
         return cls.from_dict(data)
+
+
+_DESCRIPTOR = re.compile(r"/dev/(fd/\d+|std(in|out|err))|/proc/[^/]+/(task/\d+/)?fd/\d+")
+
+
+def _descriptor(path: str | os.PathLike[str]) -> str | None:
+    """The name of an open file (``/dev/stdout``) that *path* is or links to, else None."""
+    name = os.path.abspath(path)
+    for _ in range(40):  # as many links as an operating system follows
+        if _DESCRIPTOR.fullmatch(name):
+            return name
+        if not os.path.islink(name):
+            return None
+        name = os.path.abspath(os.path.join(os.path.dirname(name), os.readlink(name)))
+    return None
 
 
 def _copy(value: Any) -> Any:

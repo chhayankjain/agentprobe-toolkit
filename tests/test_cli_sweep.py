@@ -46,6 +46,28 @@ def test_a_clean_app_exits_0() -> None:
     assert "REAL TOOL RAN" not in out.stderr
 
 
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="needs /dev/fd")
+@pytest.mark.parametrize("to_a_file", [False, True])
+def test_json_on_stdout_is_only_the_json(tmp_path: Path, to_a_file: bool) -> None:
+    """``--json /dev/stdout | jq`` and ``--json /dev/stdout > report.json``."""
+    path = tmp_path / "report.json"
+    argv = [sys.executable, "-m", "agentprobe", "sweep", "tests._cli_app:careful", Q]
+    with path.open("w") as file:
+        out = subprocess.run(
+            [*argv, "--json", "/dev/fd/1"],
+            stdout=file if to_a_file else subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=ROOT,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+            timeout=300,
+            check=False,
+        )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(path.read_text() if to_a_file else out.stdout)["results"]
+    assert "12 scenarios (12 passed)" in out.stderr
+
+
 def test_failures_exit_1_and_are_explained() -> None:
     out = cli("tests._cli_app:naive", Q)
     assert out.returncode == 1
