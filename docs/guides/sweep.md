@@ -293,7 +293,7 @@ which scenarios now take more model calls. It exits 1 when a scenario newly fail
 newer report finds no tools where the older one found some (every tool's scenarios gone, so
 nothing could fail). Failures the base branch already has don't block a pull request, and neither
 does a failure of a scenario that the release which saved the base report didn't have yet (it's
-listed under "Failing a scenario new in this AgentProbe version"). `--markdown` prints a table, and
+listed under "Failing a scenario or check new in this AgentProbe version"). `--markdown` prints a table, and
 `--summary` also adds it to the GitHub Actions job page. *Experimental since 1.11.*
 
 ```text
@@ -364,6 +364,29 @@ def test_a_looping_model_is_stopped_at_the_limit():
     assert stuck.model_calls == 25
     assert "limit" in stuck.answer.lower()
 ```
+
+### Every tool call keeps its result
+
+OpenAI and Anthropic refuse a conversation (HTTP 400) that has a tool call with no result after
+it, or a result whose call is gone. An app that catches a tool's exception, says "Sorry" and saves
+the conversation as it is has given this answer, but the user's next message fails, and often every
+one after it. The sweep reads each conversation the app sends in every scenario, the follow-up
+question's included, and fails the scenario with the cause `unpaired_tool_call`. The usual ways to
+get there:
+
+- a tool raised, and no result was added for its call;
+- the app stopped at a step limit before sending the last results;
+- the token limit cut a call off, and the app kept it in the conversation;
+- trimming the history removed a call and kept its result.
+
+To fix it, add a result for every call before you save the conversation. An error message, or "not
+run", will do. When the exception that ended the
+request left the call behind, the report names that problem only, and `report.table()` still mentions the
+call. Do both when you catch the exception: reply to the user, and add a result for the call. A call left over from another scenario isn't counted, and apps that use
+`ChatOllama` aren't checked, because Ollama accepts such a conversation. *Since 1.12.*
+
+If your own model class repairs the conversation just before sending it, the sweep reads it before
+that repair and can report a problem the provider never sees: do the repair before calling the model.
 
 ### Check what the reply says, not only that there is one
 

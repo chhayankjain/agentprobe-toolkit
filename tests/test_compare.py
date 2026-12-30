@@ -392,7 +392,7 @@ def test_a_failure_of_a_kind_the_base_release_never_ran(version, base_has_kind, 
         assert _names(result.newly_failing) == [_NARRATED]
     else:
         assert _names(result.new_in_version) == [_NARRATED] and not result.newly_failing
-        assert "Failing a scenario new in this AgentProbe version (1)" in str(result)
+        assert "Failing a scenario or check new in this AgentProbe version (1)" in str(result)
         assert "changed, no new failures" in str(result)
         assert "new in this AgentProbe version" in result.to_markdown()
 
@@ -433,3 +433,62 @@ def test_every_scenario_kind_since_1_11_records_its_release():
         "a new scenario kind needs its first release in sweep._KIND_ADDED_IN, so comparing "
         "with a report an older release saved doesn't count its failures as new"
     )
+
+
+def _saved_by(version, *results):
+    report = _report(*results)
+    report._agentprobe_version = version
+    return report
+
+
+@pytest.mark.parametrize(
+    ("version", "causes", "listed"),
+    [
+        ("1.11.0", ["unpaired_tool_call"], "new_in_version"),
+        # The older release would have failed this one too.
+        ("1.11.0", ["unpaired_tool_call", "empty_answer"], "newly_failing"),
+        ("1.12.0", ["unpaired_tool_call"], "newly_failing"),
+        (None, ["unpaired_tool_call"], "newly_failing"),
+    ],
+)
+def test_a_check_the_base_release_did_not_have_is_listed_separately(version, causes, listed):
+    def row(status, causes=()):
+        return ScenarioResult(
+            "f: raises", status, "d", kind="tool_fault", tool="f", causes=list(causes)
+        )
+
+    result = compare(_saved_by(version, row("warn")), _report(row("fail", causes)))
+    assert _names(getattr(result, listed)) == ["f: raises"]
+    assert result.regressed is (listed == "newly_failing")
+    # Already failing for another reason: nothing new.
+    before = _saved_by(version, row("fail", ["crash"]))
+    assert not compare(before, _report(row("fail", causes))).regressed
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "new_in_version", "listed"),
+    [
+        (["pass", "pass"], ["new", "untested"], 1, "newly_untested"),
+        (["pass", "pass"], ["new", "old"], 1, "newly_failing"),
+        (["fail", "pass"], ["new", "new"], 1, None),
+        (["warn", "untested"], ["new", "untested"], 1, None),
+        (["pass", "pass"], ["new", "new"], 2, None),
+        (["untested", "untested", "pass"], ["new", "new", "untested"], 2, None),
+        (["pass", "untested", "untested"], ["new", "new", "untested"], 2, None),
+        (["fail", "pass"], ["new", "pass"], 0, None),
+    ],
+)
+def test_the_rest_of_a_group_is_compared_without_the_new_check(before, now, new_in_version, listed):
+    def row(status):
+        causes = {"new": ["unpaired_tool_call"], "old": ["empty_answer"]}.get(status, [])
+        status = "fail" if causes else status
+        return ScenarioResult("f: raises", status, "d", kind="tool_fault", tool="f", causes=causes)
+
+    result = compare(_saved_by("1.11.0", *map(row, before)), _report(*map(row, now)))
+    assert len(result.new_in_version) == new_in_version
+    changed = [
+        name
+        for name in ("newly_failing", "newly_untested", "fixed", "new", "other", "gone")
+        if getattr(result, name)
+    ]
+    assert changed == ([listed] if listed else [])

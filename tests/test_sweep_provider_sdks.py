@@ -188,10 +188,11 @@ def responses_app(style, careful=True):
     client = openai.OpenAI(**DEAD)
     histories: dict[str, list] = {}
     last: dict[str, str] = {}
+    unsent: dict[str, list] = {}  # results the model hasn't seen when the loop stops
 
     def chat(question: str, session_id: str) -> str:
         items = histories.setdefault(session_id, [])
-        new = [{"role": "user", "content": question}]
+        new = [*unsent.pop(session_id, []), {"role": "user", "content": question}]
         for _ in range(8 if careful else 10_000):
             items += new
             if style == "stored":  # the provider keeps the earlier turns
@@ -221,6 +222,7 @@ def responses_app(style, careful=True):
                     args = {}
                 output = run_tool(c.name, args, careful)
                 new.append({"type": "function_call_output", "call_id": c.call_id, "output": output})
+        unsent[session_id] = new
         return "I stopped after too many steps."
 
     return chat

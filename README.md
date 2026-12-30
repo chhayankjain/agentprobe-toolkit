@@ -42,11 +42,12 @@ def test_the_agent_survives_failures():
     sweep(chat, "Where is order 42?").assert_ok()
 ```
 
-The LangGraph support bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep) passes its own tests. On its original configuration (`build_chat(hardened=False)`), that one line finds 12 failing scenarios and 3 problems:
+The LangGraph support bot in [`examples/sweep`](https://github.com/chhayankjain/agentprobe-toolkit/tree/main/examples/sweep) passes its own tests. On its original configuration (`build_chat(hardened=False)`), that one line finds 12 failing scenarios and 4 problems:
 
 1. **If a tool raises, the request ends**: errors, timeouts and rate limits on both tools.
 2. **The user gets an empty reply** when the model returns nothing, also right after a tool result.
 3. **A model that keeps calling tools isn't stopped**: still going after 60 model calls.
+4. **A tool call cut off at the token limit stays in the conversation** without a result, so OpenAI refuses the user's next message.
 
 Each comes with the usual fix. The example's exported `chat` applies those fixes and passes the sweep.
 
@@ -57,7 +58,7 @@ Each comes with the usual fix. The example's exported `chat` applies those fixes
 AgentProbe sweep: 19 scenarios (7 passed, 12 failed). Tools: lookup_order, refund_order
 Tool faults ran on both tools.
 
-3 problems found:
+4 problems found:
 
 1. If a tool raises, the request ends (7 scenarios)
    Errors, timeouts and rate limits on both tools, and a failure in a two-call batch.
@@ -71,6 +72,10 @@ Tool faults ran on both tools.
 3. A model that keeps calling tools isn't stopped cleanly (1 scenario)
    e.g. model keeps calling tools: not stopped: still calling tools after 60 model calls (the sweep's limit; raise loop_cap= if the agent has a higher one)
    Usual fix: set a step limit (LangGraph: recursion_limit) and return a clear reply when it's reached, instead of an error.
+
+4. The app sends the model a tool call without its result, or a result without its call (1 scenario)
+   e.g. model's tool call is cut off at the token limit: the request ended without an error, but the user got no visible reply; with the next question, the app sent the model a call to lookup_order without its result, which OpenAI and Anthropic refuse (HTTP 400)
+   Usual fix: add a result for every tool call, also when the tool fails or never ran (an error message will do), and keep each call with its result when you save or trim the conversation.
 ```
 
 </details>

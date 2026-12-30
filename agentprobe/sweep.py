@@ -32,12 +32,14 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import copy
 import functools
 import importlib
 import inspect
 import json
+import math
 import os
 import pathlib
 import re
@@ -46,12 +48,14 @@ import time
 import types
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, NoReturn, ParamSpec
 
 from agentprobe import _reply
 from agentprobe._mcp import McpFaults, mcp_faults, mcp_result
+from agentprobe._messages import Message, kind as message_kind
 from agentprobe._redaction import Redactor
 from agentprobe._text import exc_text, message_text
 from agentprobe._threads import start_daemon
@@ -116,7 +120,7 @@ class SweepCapReached(AgentProbeError):
 #: Every problem the sweep can report: a title and the usual fix.
 CAUSES: dict[str, tuple[str, str]] = {
     "escaped": (
-        "Tool code ran outside AgentProbe",
+        "Tool code may have run outside AgentProbe",
         "a tool result reached the model without going through the stub, so real tool code "
         "may have run. The sweep stopped. Register the code that answered the call with "
         "tools_from (or, in a LangChain app, use a LangChain tool). If the agent's argument "
@@ -253,6 +257,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "After a failure, the next question in the same session is lost",
         "after an error, don't treat the session as interrupted: answer or discard the "
         "pending tool calls before handling the next message.",
+    ),
+    "unpaired_tool_call": (
+        "The app sends the model a tool call without its result, or a result without its call",
+        "add a result for every tool call, also when the tool fails or never ran (an error "
+        "message will do), and keep each call with its result when you save or trim the "
+        "conversation.",
     ),
     "followup_fails": (
         "After a failure, the next question in the same session fails too",
@@ -878,7 +888,9 @@ def _summary(cause: str, results: list[ScenarioResult], report: SweepReport) -> 
 def _example_detail(cause: str, r: ScenarioResult) -> str:
     if cause in ("lost_followup", "followup_fails") and r.followup:
         return r.followup
-    return r.detail.split("; the next question")[0] if r.followup else r.detail
+    detail = r.detail.split("; the next question")[0] if r.followup else r.detail
+    # What else the scenario found is in the table; this line shows one problem.
+    return detail if cause == "unpaired_tool_call" else detail.split(_LEFT_BEHIND)[0]
 
 
 def _passed_summary(results: list[ScenarioResult]) -> str:
@@ -952,6 +964,140 @@ def _merged(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+#: The most items made up for an array with a minimum length.
+_MOST_ITEMS = 100
+#: Different values of a format, by number (up to :data:`_MOST_ITEMS`).
+_NUMBERED_FORMATS: dict[str, Callable[[int], str]] = {
+    "date-time": lambda i: f"2026-01-15T{10 + i // 60:02}:{i % 60:02}:00",
+    "date": lambda i: f"{2026 + i}-01-15",
+    "time": lambda i: f"{10 + i // 60:02}:{i % 60:02}:00",
+    "email": lambda i: f"test{i}@example.com",
+    "uri": lambda i: f"https://example.com/{i}",
+    "uuid": lambda i: f"00000000-0000-4000-8000-{i:012}",
+}
+
+
+def _limit(schema: dict[str, Any], key: str) -> float | None:
+    value = schema.get(key)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _exact(value: float | None) -> Fraction | None:
+    """*value* as written (0.1 is a tenth), so a limit of any size can be calculated with."""
+    if value is None or isinstance(value, float) and not math.isfinite(value):
+        return None
+    return Fraction(value) if isinstance(value, int) else Fraction(str(value))
+
+
+def _numbers(schema: dict[str, Any], *, whole: bool) -> Iterator[float]:
+    """Numbers the schema's limits allow: 1 when it can be, then others near the limits."""
+    step = _exact(_limit(schema, "multipleOf")) or Fraction(0)
+    low, high = _exact(_limit(schema, "minimum")), _exact(_limit(schema, "maximum"))
+    above = _exact(_limit(schema, "exclusiveMinimum"))
+    below = _exact(_limit(schema, "exclusiveMaximum"))
+    grid = step if step > 0 else Fraction(1)
+
+    def allowed(n: Fraction) -> bool:
+        return (
+            (low is None or n >= low)
+            and (high is None or n <= high)
+            and (above is None or n > above)
+            and (below is None or n < below)
+            and (step <= 0 or n % step == 0)
+            and (not whole or n.denominator == 1)
+        )
+
+    lows = [n for n in (low, above) if n is not None]
+    highs = [n for n in (high, below) if n is not None]
+    tries = [Fraction(1), Fraction(0)]
+    if lows:
+        first = math.floor(max(lows) / grid)
+        tries += [max(lows), *((first + i) * grid for i in range(_MOST_ITEMS + 2))]
+    if highs:
+        last = math.ceil(min(highs) / grid)
+        tries += [min(highs), *((last - i) * grid for i in range(_MOST_ITEMS + 2))]
+    if lows and highs:
+        width = min(highs) - max(lows)
+        parts = _MOST_ITEMS + 2
+        tries += [max(lows) + width / 2, *(max(lows) + width * i / parts for i in range(parts))]
+    tries += [grid * i for i in range(1, _MOST_ITEMS + 2)]
+    for n in tries:
+        if allowed(n):
+            with contextlib.suppress(OverflowError):  # past what a float can hold
+                yield int(n) if whole else float(n)
+
+
+def _fit_length(text: str, schema: dict[str, Any]) -> str:
+    least, most = _limit(schema, "minLength"), _limit(schema, "maxLength")
+    if least is not None and len(text) < least <= 100_000:
+        text = (text * (int(least) // len(text) + 1))[: int(least)]
+    return text[: int(most)] if most is not None and most >= 0 else text
+
+
+def _variants(schema: Any, defs: dict[str, Any], depth: int = 0) -> Iterator[Any]:
+    """Different values the schema allows, for an array whose items must be unique. The
+    first is :func:`_example`'s; a schema that allows few values gives few."""
+    yield _example(schema, defs, depth)
+    if not isinstance(schema, dict) or depth > 8:
+        return
+    ref, parts = schema.get("$ref"), schema.get("allOf")
+    options = schema.get("anyOf") or schema.get("oneOf")
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), None)
+    if isinstance(ref, str):
+        yield from _variants(defs.get(ref.rsplit("/", 1)[-1], {}), defs, depth + 1)
+    elif isinstance(schema.get("enum"), list):
+        yield from schema["enum"]
+    elif "const" in schema:
+        return
+    elif kind == "object" or "properties" in schema:
+        base = _example(schema, defs, depth)
+        props = schema.get("properties") or {}
+        for key in schema.get("required") or []:
+            for value in _variants(props.get(key, {}), defs, depth + 1):
+                yield {**base, key: value}
+    elif isinstance(options, list):
+        for option in options:
+            yield from _variants(option, defs, depth + 1)
+    elif isinstance(parts, list) and parts:
+        merged = {k: v for k, v in schema.items() if k != "allOf"}
+        for part in parts:
+            if isinstance(part, dict) and isinstance(part.get("$ref"), str):
+                part = defs.get(part["$ref"].rsplit("/", 1)[-1], {})
+            merged = _merged(merged, part if isinstance(part, dict) else {})
+        yield from _variants(merged, defs, depth + 1)
+    elif kind in ("integer", "number"):
+        yield from _numbers(schema, whole=kind == "integer")
+    elif kind == "boolean":
+        yield from (True, False)
+    elif kind == "string":
+        numbered = _NUMBERED_FORMATS.get(str(schema.get("format", "")))
+        text = _fit_length("test", schema)
+        most = _limit(schema, "maxLength")
+        for i in range(2, _MOST_ITEMS + 2):
+            if numbered is not None:
+                yield numbered(i)
+            elif most is None or len(f"{text}{i}") <= most:
+                yield f"{text}{i}"
+            else:
+                # No room to add to it: letters and digits in place of its last characters.
+                room = max(int(most), 0)
+                end = _short(i, 1 if room == 1 else 2)
+                if room:
+                    yield (text[: room - len(end)] + end)[:room]
+
+
+def _short(i: int, width: int) -> str:
+    """*i* in *width* letters and digits."""
+    digits = "abcdefghijklmnopqrstuvwxyz0123456789"
+    out = ""
+    for _ in range(width):
+        i, rest = divmod(i, len(digits))
+        out = digits[rest] + out
+    return out
+
+
 def _example(schema: Any, defs: dict[str, Any], depth: int = 0) -> Any:
     if not isinstance(schema, dict) or depth > 8:
         return "test"
@@ -992,17 +1138,32 @@ def _example(schema: Any, defs: dict[str, Any], depth: int = 0) -> Any:
     if isinstance(kind, list):
         kind = next((k for k in kind if k != "null"), None)
     if kind == "string":
-        return _FORMATS.get(str(schema.get("format", "")), "test")
+        text = _FORMATS.get(str(schema.get("format", "")), "test")
+        return text if schema.get("format") else _fit_length(text, schema)
     if kind == "integer":
-        return 1
+        return next(_numbers(schema, whole=True), 1)
     if kind == "number":
-        return 1.0
+        return next(_numbers(schema, whole=False), 1.0)
     if kind == "boolean":
         return True
     if kind == "array":
-        return (
-            [_example(schema.get("items", {}), defs, depth + 1)] if schema.get("minItems") else []
-        )
+        fixed = schema.get("prefixItems")  # a tuple: one schema per position
+        least = schema.get("minItems")
+        # Only the positions that have to be there: the rest may be more than maxItems allows.
+        needed = fixed[:least] if isinstance(fixed, list) and isinstance(least, int) else []
+        items = [_example(part, defs, depth + 1) for part in needed]
+        if isinstance(least, int) and len(items) < least:
+            each = schema.get("items", {})
+            if schema.get("uniqueItems"):
+                for item in _variants(each, defs, depth + 1):
+                    if len(items) >= min(least, _MOST_ITEMS):
+                        break
+                    if item not in items:
+                        items.append(item)
+            else:
+                missing = min(least, _MOST_ITEMS) - len(items)
+                items += [_example(each, defs, depth + 1) for _ in range(missing)]
+        return items
     if kind == "object" or "properties" in schema:
         props = schema.get("properties") or {}
         return {
@@ -1055,7 +1216,13 @@ def _variant(
             continue
         if prop.get("type") == "string" and not prop.get("format") and not prop.get("pattern"):
             # Free text only: a string with a format or a pattern must keep its shape.
-            return {**args, key: f"{args[key]}-2"}
+            other = f"{args[key]}-2"
+            most = _limit(prop, "maxLength")
+            if most is not None and len(other) > most:
+                other = args[key][:-1] + ("2" if args[key][-1:] != "2" else "3")
+                if len(other) > most:
+                    continue
+            return {**args, key: other}
     return None
 
 
@@ -1071,7 +1238,7 @@ def _ai(
 
     tool_calls, raw = [], []
     for name, args in calls:
-        cid = f"call_{uuid.uuid4().hex[:16]}"
+        cid = _new_call_id()
         tool_calls.append({"name": name, "args": args, "id": cid})
         raw.append(
             {
@@ -1107,7 +1274,7 @@ def _cut_off(name: str, args: dict[str, Any], key: str | None) -> tuple[Any, str
         value = args[key][: len(args[key]) // 2]
         rest = {k: v for k, v in args.items() if k != key}
         raw = json.dumps({**rest, key: value})[: -len('"}')]
-    cid = f"call_{uuid.uuid4().hex[:16]}"
+    cid = _new_call_id()
     call = {
         "name": name,
         "args": raw,
@@ -1200,6 +1367,70 @@ def _call_ids(message: Any) -> list[str]:
         for call in (getattr(message, "tool_calls", None) or [])
         if (cid := (call.get("id") if isinstance(call, dict) else getattr(call, "id", None)))
     ]
+
+
+_LEFT_BEHIND = "; with the next question, "
+_REFUSED = "which OpenAI and Anthropic refuse (HTTP 400)"
+#: Every tool-call ID the sweeps in this process made up.
+_CALL_IDS: set[str] = set()
+
+
+def _new_call_id() -> str:
+    cid = f"call_{uuid.uuid4().hex[:16]}"
+    _CALL_IDS.add(cid)
+    return cid
+
+
+def _unpaired_call(messages: list[Any], owner: Any, issued: set[str]) -> str | None:
+    """What makes the OpenAI and Anthropic APIs refuse this conversation (HTTP 400), or None:
+    a tool call with no result before the next message, or a result with no call before it.
+
+    - Only this scenario's calls (*issued*) and the app's own count: an app with one history
+      for everyone carries another scenario's call here, and that scenario reports it.
+    - Calls in consecutive model messages are read together (the Responses API has one item
+      per call), and a system message between a call and its result is let through.
+    - A call LangChain couldn't parse (cut off at the token limit) counts for its OpenAI
+      models, which send it. ChatLiteLLM, for one, leaves it out.
+    - Ollama accepts such a conversation.
+    - A second result for one call counts for Anthropic, which documents one per call."""
+    kinds = type(owner).__mro__
+    modules = [c.__module__.split(".")[0] for c in kinds]
+    anthropic = "langchain_anthropic" in modules or "AnthropicMessages" in [
+        c.__name__ for c in kinds
+    ]
+    if "langchain_ollama" in modules:
+        return None
+    pending: dict[str, str] = {}
+    asked: set[str] = set()
+    answered: set[str] = set()
+    for m in messages:
+        kind = message_kind(m)  # a streamed reply kept as LangChain's chunk is one too
+        if kind == "tool":
+            cid = getattr(m, "tool_call_id", None) or ""
+            if cid and cid not in asked and (cid in issued or cid not in _CALL_IDS):
+                return f"a tool result without the call it answers, {_REFUSED}"
+            if anthropic and cid in answered and (cid in issued or cid not in _CALL_IDS):
+                return "two results for one tool call, which Anthropic refuses (HTTP 400)"
+            answered.add(cid)
+            pending.pop(cid, None)
+            continue
+        calls = list(getattr(m, "tool_calls", None) or []) if kind == "ai" else []
+        if (getattr(m, "response_metadata", None) or {}).get("stored_cut_off"):
+            asked.update(c.get("id") or "" for c in calls)
+            continue
+        # A Message is what an SDK request held: every call in it was sent.
+        if kind == "ai" and ("langchain_openai" in modules or isinstance(m, Message)):
+            calls += getattr(m, "invalid_tool_calls", None) or []
+        if pending and (kind == "human" or (kind == "ai" and not calls)):
+            break
+        for call in calls:
+            cid = call.get("id") or ""
+            asked.add(cid)
+            if cid and (cid in issued or cid not in _CALL_IDS):
+                pending[cid] = str(call.get("name"))
+    if pending:
+        return f"a call to {_and(sorted(set(pending.values())))} without its result, {_REFUSED}"
+    return None
 
 
 def _holds_call(messages: list[Any], cid: str) -> bool:
@@ -1295,6 +1526,9 @@ class _Policy:
         self.serial = False
         self.cap = cap
         self.overrides = overrides or {}
+        #: The first request a provider would refuse (:func:`_unpaired_call`): what it lacks,
+        #: and whether it was sent during the follow-up question.
+        self.unpaired: tuple[str, bool] | None = None
         self.requests = 0
         self.turn_requests = 0
         self.turn_tool_requests = 0
@@ -1333,6 +1567,8 @@ class _Policy:
         #: model was asked again after that call ran), matched by tool-call ID. A result the
         #: app produced on its own, such as an earlier lookup, doesn't count.
         self.issued: set[str] = set()
+        #: IDs of forced output calls: they need a result too when the app keeps them.
+        self.forced_ids: set[str] = set()
         #: Tool-call ID -> position in ``calls`` (the scenario's requested calls), so an
         #: execution that answers one of them is identified exactly.
         self.issued_ops: dict[str, int] = {}
@@ -1641,6 +1877,9 @@ class _Policy:
     def _respond(self, owner: Any, messages: list[Any], kwargs: dict[str, Any]) -> Any:
         from agentprobe._intercept import mcp_bindings
 
+        ours = self.issued | self.forced_ids
+        if self.unpaired is None and (what := _unpaired_call(messages, owner, ours)):
+            self.unpaired = (what, self.first_turn is not None)
         messages = self._unalias(messages)
         if self.first_turn is not None and any(
             getattr(m, "type", "") == "tool" and self.followup_question in message_text(m)
@@ -1673,7 +1912,9 @@ class _Policy:
             return self._issue(_ai(self._reply()))
         if forced is not None:  # structured output (one forced function): satisfy it
             self.structured.add(forced)
-            return _ai(calls=[(forced, self._args(forced, schemas[forced]))])
+            reply = _ai(calls=[(forced, self._args(forced, schemas[forced]))])
+            self.forced_ids.update(_call_ids(reply))
+            return reply
         structured = _structured(kwargs)
         if structured is not None:  # JSON-mode structured output: answer with the object
             name, params = structured
@@ -1797,6 +2038,8 @@ class _Run:
     params: dict[str, list[str]] = field(default_factory=dict)
     #: Model APIs the run called that the sweep doesn't intercept; refused, never sent.
     refused: list[str] = field(default_factory=list)
+    #: LangChain tools that refused a call's arguments before any tool code ran, with why.
+    rejected: dict[str, str] = field(default_factory=dict)
     #: The app read a finished model stream in a loop that had to be stopped.
     looped_stream: bool = False
     #: The declared error message a tool was made to return, word for word: a call's own
@@ -2142,6 +2385,7 @@ class _Runner:
                     run.code = code_tool_names() | set(self.registry)
                     run.params = params
                     run.refused = list(scope.refused) if scope is not None else []
+                    run.rejected = dict(scope.rejected) if scope is not None else {}
                     run.looped_stream = scope is not None and scope.looped_stream
                     return run
                 finally:
@@ -2401,6 +2645,15 @@ def _result(
         detail = f"{detail}; the follow-up's reply is unknown: {unread_followup}"
     else:
         note = _followup_note(run)
+    # An exception the sweep's own stub caused is a gap, not a bug: neither is what it left.
+    stub_gap = status == "untested" and _exc(run.first) is not None
+    if run.policy.unpaired is not None and not stub_gap:
+        status = "fail"
+        detail = f"{detail}{_unpaired_note(run)}"
+        # Lost on the way, or left behind by the exception that ended the request: that
+        # problem is already named, and its fix is this one's too.
+        if "not_delivered" not in found and not _exc(run.first):
+            found.append("unpaired_tool_call")
     if note is not None:
         status = "fail"
         detail = f"{detail}; {note}"
@@ -2420,6 +2673,14 @@ def _result(
         answer=getattr(run.first, "answer", None),
         refused=refused if status == "untested" else [],
     )
+
+
+def _unpaired_note(run: _Run) -> str:
+    """What a provider would refuse in the conversation the app sent, to add to a detail."""
+    if run.policy.unpaired is None:
+        return ""
+    what, followup = run.policy.unpaired
+    return f"{_LEFT_BEHIND if followup else '; '}the app sent the model {what}"
 
 
 _ERROR_PREFIX = re.compile(r"^\s*error\s*:\s*", re.IGNORECASE)
@@ -2784,6 +3045,9 @@ _KIND_ADDED_IN: dict[str, str] = {
     "stale_answer": "1.12.0",
     "cut_off_reply": "1.12.0",
 }
+#: The release that added a check every scenario runs, by its cause: a report an earlier
+#: release saved couldn't have failed on it.
+_CAUSE_ADDED_IN = {"unpaired_tool_call": "1.12.0"}
 
 SCENARIO_KINDS: tuple[str, ...] = (
     "normal_call",
@@ -3255,6 +3519,13 @@ def sweep(
         raise ProbeError(
             "extra_tool_args takes a list of argument names, e.g. extra_tool_args=['thought']"
         )
+    for option, number, least in (
+        ("max_tools", max_tools, 0),
+        ("max_model_calls", max_model_calls, 1),
+        ("loop_cap", loop_cap, 1),
+    ):
+        if isinstance(number, bool) or not isinstance(number, int) or number < least:
+            raise ProbeError(f"{option} takes a whole number, {least} or more, got {number!r}")
     if over_budget not in ("warn", "fail"):
         raise ProbeError(f'over_budget is "warn" or "fail", got {over_budget!r}')
     runner = _Runner(agent, question, _session_param(agent, session), followup, timeout, tools_from)
@@ -3892,6 +4163,32 @@ def _tool_scenarios(
         args = args_for(tool)
         base = execute(policy("call", [(tool, args)]))
         exc = _exc(base.first)
+        if _calls_to(base, tool) == 0 and tool in base.rejected:
+            # LangChain checked the arguments and refused them, so neither the stub nor the
+            # tool's own code was reached. The sweep made those arguments up: no evidence of
+            # a bug, unless the app went on and left the call without a result.
+            left = _unpaired_note(base) if exc is None else ""
+            why = _REDACTOR.text(base.rejected[tool])[:200]
+            detail = (
+                f"{tool} refused the arguments the sweep made up for it ({why}), so no normal "
+                f"call ran and its faults weren't tested. Give arguments it accepts with "
+                f"overrides={{{tool!r}: {{...}}}}"
+            )
+            if "normal_call" in wanted:
+                report.results.append(
+                    ScenarioResult(
+                        f"{tool}: normal call",
+                        "fail" if left else "untested",
+                        detail + left,
+                        model_calls=base.policy.first_requests,
+                        kind="normal_call",
+                        tool=tool,
+                        causes=["unpaired_tool_call"] if left else [],
+                    )
+                )
+            blocked(tool, detail, base)
+            unusable.add(tool)
+            continue
         if exc is None and _calls_to(base, tool) == 0:
             if base.policy.saw_tool_result:
                 report.results.append(

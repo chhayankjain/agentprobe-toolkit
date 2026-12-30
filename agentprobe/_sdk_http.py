@@ -391,6 +391,8 @@ def _write_responses(message: Any, body: dict[str, Any], history: dict[str, Any]
                 {"name": n, "args": _object(raw), "id": cid, "type": "tool_call"}
                 for cid, n, raw in calls
             ],
+            # The provider keeps this reply itself, so a call it cut off isn't the app's to answer.
+            response_metadata={"stored_cut_off": cut},
         ),
     ]
     for key in (response["id"], _conversation(body)):

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -62,7 +63,8 @@ class Comparison:
     #: Failing now, and not failing in the base (passed, warned, untested or new).
     newly_failing: list[Change] = field(default_factory=list)
     #: Failing in a kind of scenario the base report's (older) AgentProbe version didn't
-    #: run at all: shown, but not counted as newly failing, since the change didn't cause it.
+    #: run at all, or only on a check it didn't have: shown, but not counted as newly
+    #: failing, since the change didn't cause it.
     new_in_version: list[Change] = field(default_factory=list)
     #: Tested in the base, not tested now: a coverage gap the change introduced.
     newly_untested: list[Change] = field(default_factory=list)
@@ -107,7 +109,7 @@ class Comparison:
     def _sections(self) -> list[tuple[str, list[Change]]]:
         return [
             ("Newly failing", self.newly_failing),
-            ("Failing a scenario new in this AgentProbe version", self.new_in_version),
+            ("Failing a scenario or check new in this AgentProbe version", self.new_in_version),
             ("No longer tested", self.newly_untested),
             ("Fixed", self.fixed),
             ("Other changes", self.other),
@@ -193,6 +195,15 @@ def compare(base: SweepReport, head: SweepReport) -> Comparison:
             heads = [h for h in heads if h.status != "fail"]
             if not heads:
                 continue
+        newly = [h for h in heads if _only_new_checks(h, base)]
+        failed = sum(b.status == "fail" for b in bases)
+        failing = sum(h.status == "fail" for h in heads)
+        if newly := newly[: max(failing - failed, 0)]:
+            out.new_in_version += [Change(label, bases[0] if bases else None, h) for h in newly]
+            heads = [h for h in heads if not any(h is n for n in newly)]
+            if not heads:
+                continue
+            bases = _without_matches(bases, heads, len(newly))
         if len(heads) == 1 and len(bases) <= 1:
             _sort(out, Change(label, bases[0] if bases else None, heads[0]))
         else:
@@ -230,6 +241,17 @@ def _added_since(kind: str, base: SweepReport) -> bool:
     added = _version(_KIND_ADDED_IN.get(kind, ""))
     saved = _version(getattr(base, "_agentprobe_version", None))
     return added is not None and saved is not None and saved < added
+
+
+def _only_new_checks(head: ScenarioResult, base: SweepReport) -> bool:
+    """*head* fails, and only on checks added after the release that saved *base*."""
+    from agentprobe.sweep import _CAUSE_ADDED_IN
+
+    saved = _version(getattr(base, "_agentprobe_version", None))
+    if head.status != "fail" or not head.causes or saved is None:
+        return False
+    added = [_version(_CAUSE_ADDED_IN.get(cause, "")) for cause in head.causes]
+    return all(a is not None and saved < a for a in added)
 
 
 _Key = tuple[str, str, "str | None", "str | None"]
@@ -319,6 +341,24 @@ def _sort_group(
         out.new += [Change(label, None, h) for h in heads]
     elif sorted(r.status for r in bases) != sorted(r.status for r in heads):
         out.other.append(change(heads[0]))
+
+
+def _without_matches(
+    bases: list[ScenarioResult], heads: list[ScenarioResult], count: int
+) -> list[ScenarioResult]:
+    """*bases* without *count* rows that didn't fail, the ones *heads* has no equal for first:
+    what is left is what *heads* is compared with."""
+    spare = Counter(b.status for b in bases) - Counter(h.status for h in heads)
+    kept = list(bases)
+    for only_spare in (True, False):
+        for b in bases:
+            if count and b.status != "fail" and any(b is k for k in kept):
+                if only_spare and not spare[b.status]:
+                    continue
+                kept = [k for k in kept if k is not b]
+                spare[b.status] -= 1
+                count -= 1
+    return kept
 
 
 def _calls(c: Change) -> str:
