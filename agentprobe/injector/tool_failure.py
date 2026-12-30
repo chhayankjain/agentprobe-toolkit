@@ -276,7 +276,7 @@ class ToolFailureInjector:
             return False
         return self._rng.random() < self.config.failure_probability
 
-    def _execute_sync(self, fn: Callable[..., Any], name: str, *args: Any, **kwargs: Any) -> Any:
+    def _execute_sync(self, fn: Callable[..., Any], name: str, /, *args: Any, **kwargs: Any) -> Any:
         self._call_count += 1
         idx = self._call_count
         inject = self._should_inject()
@@ -306,12 +306,12 @@ class ToolFailureInjector:
                         time.sleep(self.config.timeout_seconds)
                     exc = self._build_exception()
                     span.set_status(Status(StatusCode.ERROR, str(exc)))
-                    rec.exception = exc
                     raise exc
                 result = fn(*args, **kwargs)
                 rec.return_value = result
                 return result
-            except ToolCallError:
+            except ToolCallError as exc:
+                rec.exception = exc
                 raise
             except Exception as exc:
                 # Real (non-injected) error — record it
@@ -325,7 +325,7 @@ class ToolFailureInjector:
                 self._log.append(rec)
 
     async def _execute_async(
-        self, fn: Callable[..., Any], name: str, *args: Any, **kwargs: Any
+        self, fn: Callable[..., Any], name: str, /, *args: Any, **kwargs: Any
     ) -> Any:
         self._call_count += 1
         idx = self._call_count
@@ -357,12 +357,12 @@ class ToolFailureInjector:
                         await asyncio.sleep(self.config.timeout_seconds)
                     exc = self._build_exception()
                     span.set_status(Status(StatusCode.ERROR, str(exc)))
-                    rec.exception = exc
                     raise exc
                 result = await fn(*args, **kwargs)
                 rec.return_value = result
                 return result
-            except ToolCallError:
+            except ToolCallError as exc:
+                rec.exception = exc
                 raise
             except Exception as exc:
                 span.set_status(Status(StatusCode.ERROR, str(exc)))

@@ -166,12 +166,13 @@ class LatencyFailureInjector:
         latencies = [r.total_latency_ms for r in self._log]
         sorted_lat = sorted(latencies)
         n = len(sorted_lat)
+        # Ceiling nearest rank, matching benchmark.metrics._percentile.
         return {
             "total_calls": n,
             "mean_latency_ms": sum(sorted_lat) / n,
-            "p50_latency_ms": sorted_lat[int(n * 0.50)],
-            "p90_latency_ms": sorted_lat[int(n * 0.90)],
-            "p99_latency_ms": sorted_lat[min(int(n * 0.99), n - 1)],
+            "p50_latency_ms": sorted_lat[(n * 50 - 1) // 100],
+            "p90_latency_ms": sorted_lat[(n * 90 - 1) // 100],
+            "p99_latency_ms": sorted_lat[(n * 99 - 1) // 100],
             "max_latency_ms": sorted_lat[-1],
             "spikes": sum(1 for r in self._log if r.was_spike),
         }
@@ -211,7 +212,7 @@ class LatencyFailureInjector:
             case _:
                 return 0.0, False, False
 
-    def _execute_sync(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    def _execute_sync(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
         self._call_count += 1
         delay, was_spike, was_cold = self._compute_delay()
 
@@ -244,7 +245,7 @@ class LatencyFailureInjector:
                     )
                 )
 
-    async def _execute_async(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    async def _execute_async(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
         self._call_count += 1
         delay, was_spike, was_cold = self._compute_delay()
 

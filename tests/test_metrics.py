@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from agentprobe.benchmark.metrics import MetricsCalculator
 from agentprobe.benchmark.runner import RunResult
 
@@ -176,3 +178,23 @@ class TestMetricLabels:
         run = {"success": True, "framework": "langgraph", "task": "calc", "failure_type": None}
         labels = self._labels(run, framework="mine", task="t", failure_type="api_error")
         assert labels == ("mine", "t", "api_error")
+
+
+@pytest.mark.parametrize("rows", [[], [{"status": "backend_error"}], [{"status": "skipped"}]])
+def test_no_observations_are_not_presented_as_success(rows):
+    metrics = MetricsCalculator().compute(rows)
+    assert "failure_rate=N/A" in str(metrics)
+    assert "p99=N/A" in str(metrics)
+    assert "mttr=N/A" in str(metrics)
+    assert f"executed=0/{len(rows)}" in str(metrics)
+    assert metrics.to_dict()["failure_rate"] == 0.0
+
+
+def test_measured_zero_and_missing_recovery_are_distinct():
+    calc = MetricsCalculator()
+    successful = str(calc.compute([{"success": True, "latency_ms": 0}]))
+    assert "failure_rate=0.0%" in successful and "p99=0ms" in successful
+    assert "mttr=N/A" in successful
+    assert "mttr=0ms" in str(
+        calc.compute([{"success": False, "recovered": True, "recovery_latency_ms": 0}])
+    )

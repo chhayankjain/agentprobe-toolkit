@@ -106,11 +106,13 @@ class AgentMetrics:
         return self.to_dict()
 
     def __str__(self) -> str:
+        rate = f"{self.failure_rate:.1%}" if self.n_executed else "N/A"
+        p99 = f"{self.p99_latency_ms:.0f}ms" if self.n_executed else "N/A"
+        mttr = f"{self.mttr_ms:.0f}ms" if self.recovery_rate else "N/A"
         return (
             f"AgentMetrics({self.framework}/{self.task}/{self.failure_type}) "
-            f"failure_rate={self.failure_rate:.1%} "
-            f"mttr={self.mttr_ms:.0f}ms "
-            f"p99={self.p99_latency_ms:.0f}ms"
+            f"executed={self.n_executed}/{self.n_planned} "
+            f"failure_rate={rate} mttr={mttr} p99={p99}"
         )
 
 

@@ -16,10 +16,11 @@ Usage::
         failure_config=ToolFailureConfig(
             failure_type=ToolFailureType.TIMEOUT,
             failure_probability=0.2,
+            seed=42,
         ),
     )
 
-    agent = LangGraphToolAgent(llm=my_llm)
+    agent = LangGraphToolAgent(llm=my_llm, failure_config=config.failure_config)
     runner = BenchmarkRunner(agent=agent, config=config)
     results = runner.run()
 
@@ -164,12 +165,12 @@ class BenchmarkConfig:
         framework: Agent framework identifier (e.g. "langgraph", "langchain").
         task: Task identifier (e.g. "tool_use", "rag", "multi_agent").
         n_runs: Number of independent runs per configuration.
-        failure_config: Tool failure injection configuration.
-            If None, runs without any injection (baseline).
+        failure_config: Expected tool failure configuration. Configure the injector on the agent.
+            When omitted, an attached ToolFailureInjector supplies the condition.
         recovery_attempts: How many times to retry after a failure.
             Set to 0 to measure failure rate without recovery.
         timeout_per_run_seconds: Wall-clock timeout per run.
-        seed: Global RNG seed for reproducibility.
+        seed: Experiment seed. Set ToolFailureConfig.seed to seed the injector.
         save_results_path: If set, writes CSV/JSON results to this path.
         backend_error_retries: How many times to re-dispatch a trial whose
             *LLM provider* failed (429/5xx/connection error) before recording
@@ -225,8 +226,27 @@ class BenchmarkRunner:
 
     def run(self) -> list[RunResult]:
         """Execute the full benchmark. Returns a list of RunResult objects."""
+        from agentprobe.injector.tool_failure import ToolFailureInjector, ToolFailureType
+
         cfg = self.config
-        failure_type = cfg.failure_config.failure_type.value if cfg.failure_config else "none"
+
+        # The agent owns the injector. Never publish rows under a different condition.
+        condition = cfg.failure_config
+        injector = getattr(self.agent, "injector", None)
+        if isinstance(injector, ToolFailureInjector):
+            # Two fault-free configurations are one condition, whatever their other values.
+            faults = [
+                c
+                for c in (condition, injector.config)
+                if c is not None and c.failure_type is not ToolFailureType.NONE
+            ]
+            if condition is not None and faults and condition != injector.config:
+                raise ValueError(
+                    "BenchmarkConfig.failure_config differs from the agent's injector. "
+                    "Pass the same failure_config to the agent and the benchmark."
+                )
+            condition = injector.config
+        failure_type = condition.failure_type.value if condition else "none"
 
         _console.rule(
             f"[bold blue]AgentProbe Benchmark — {cfg.framework}/{cfg.task}/{failure_type}"
@@ -531,7 +551,7 @@ class BenchmarkRunner:
         rate = failures / total if total > 0 else 0.0
         recovered = sum(1 for r in executed if r.recovered)
         latencies = [r.latency_ms for r in executed]
-        p99 = _percentile(latencies, 99)
+        p99 = f"{_percentile(latencies, 99):.0f}ms" if total else "N/A"
         rate_text = f"{rate:.1%}" if total else "N/A"
         assessable = failures - unassessed
         recovery_text = f"{recovered}/{assessable} assessable" if assessable else "N/A"
@@ -539,7 +559,7 @@ class BenchmarkRunner:
             f"[green]Done[/green] — {total} executed | "
             f"failure_rate={rate_text} | "
             f"recovered={recovery_text} | "
-            f"P99={p99:.0f}ms"
+            f"P99={p99}"
         )
         if skipped:
             line += f" | [yellow]{skipped} skipped (condition incomplete)[/yellow]"
@@ -556,7 +576,9 @@ class BenchmarkRunner:
         p.parent.mkdir(parents=True, exist_ok=True)
 
         # CSV
-        csv_path = p.with_suffix(".csv")
+        # Only a results suffix is replaced: "run0.05" is a name, not a file type.
+        base = p.with_suffix("") if p.suffix in (".csv", ".json") else p
+        csv_path = base.with_name(base.name + ".csv")
         with open(csv_path, "w", newline="") as f:
             if results:
                 writer = csv.DictWriter(f, fieldnames=results[0].to_dict().keys())
@@ -564,7 +586,7 @@ class BenchmarkRunner:
                 writer.writerows(r.to_dict() for r in results)
 
         # JSON
-        json_path = p.with_suffix(".json")
+        json_path = base.with_name(base.name + ".json")
         with open(json_path, "w") as f:
             json.dump([r.to_dict() for r in results], f, indent=2)
 

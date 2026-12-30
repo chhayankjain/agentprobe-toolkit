@@ -562,3 +562,37 @@ class TestTimeoutIsolation:
         assert not results[0].success  # initial invocation failed
         assert results[0].recovered  # recovery succeeded
         assert call_count["n"] == 2  # initial + recovery
+
+
+def test_runner_rejects_mislabeled_builtin_fault_before_dispatch():
+    from agentprobe.agents.langgraph_agent import LangGraphToolAgent
+    from agentprobe.fake_llm import ScriptedToolCallingModel
+
+    fault = ToolFailureConfig(failure_type=ToolFailureType.API_ERROR, seed=42)
+    config = BenchmarkConfig(n_runs=1, recovery_attempts=0, failure_config=fault)
+    baseline = LangGraphToolAgent(llm=ScriptedToolCallingModel())
+    with pytest.raises(ValueError, match="failure_config"):
+        BenchmarkRunner(baseline, config).run()
+    assert baseline.injector.counts() == (0, 0)
+    agent = LangGraphToolAgent(llm=ScriptedToolCallingModel(), failure_config=fault)
+    result = BenchmarkRunner(agent, config).run()[0]
+    assert result.failure_type == "api_error"
+    assert (result.trial_tool_calls, result.trial_injections) == (1, 1)
+    assert not result.success
+    assert (
+        BenchmarkRunner(agent, BenchmarkConfig(n_runs=1, recovery_attempts=0)).run()[0].failure_type
+        == "api_error"
+    )
+
+
+def test_two_fault_free_configurations_are_the_same_condition():
+    from agentprobe.agents.langgraph_agent import LangGraphToolAgent
+    from agentprobe.fake_llm import ScriptedToolCallingModel
+
+    agent = LangGraphToolAgent(llm=ScriptedToolCallingModel())
+    config = BenchmarkConfig(
+        n_runs=1,
+        recovery_attempts=0,
+        failure_config=ToolFailureConfig(failure_type=ToolFailureType.NONE, seed=42),
+    )
+    assert BenchmarkRunner(agent, config).run()[0].failure_type == "none"
