@@ -54,20 +54,20 @@ Add it to your dev or test dependencies only; your application never imports it:
 === "Poetry"
 
     ```bash
-    poetry add --group dev "agentprobe-toolkit[langchain]==1.11.0"
+    poetry add --group dev "agentprobe-toolkit[langchain]==1.12.0"
     ```
 
 === "uv"
 
     ```bash
-    uv add --dev "agentprobe-toolkit[langchain]==1.11.0"
+    uv add --dev "agentprobe-toolkit[langchain]==1.12.0"
     ```
 
 === "pip"
 
     ```text
     # requirements-dev.txt
-    agentprobe-toolkit[langchain]==1.11.0
+    agentprobe-toolkit[langchain]==1.12.0
     ```
 
 ## What the tests touch
@@ -160,7 +160,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install -e . "agentprobe-toolkit[langchain]==1.11.0" pytest
+      - run: pip install -e . "agentprobe-toolkit[langchain]==1.12.0" pytest
       - run: pytest tests/agent_failures -v
         env:
           OPENAI_API_KEY: sk-dummy # never used: the model is intercepted
@@ -199,7 +199,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # the base commit, for the comparison
-      - uses: chhayankjain/agentprobe-toolkit@v1.11.0 # pin to a release (or its commit)
+      - uses: chhayankjain/agentprobe-toolkit@v1.12.0 # pin to a release (or its commit)
         with:
           tests: tests/agent_failures # pytest arguments
           install: pip install -e . # installs your project and its test dependencies

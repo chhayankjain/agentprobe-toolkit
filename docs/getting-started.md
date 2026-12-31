@@ -9,7 +9,7 @@ Run the support bot offline, then try a sweep on your own agent. The examples ne
 ## Install
 
 ```bash
-pip install "agentprobe-toolkit>=1.11.0" pytest
+pip install "agentprobe-toolkit>=1.12.0" pytest
 ```
 
 Use Python 3.11 or later, ideally in a virtual environment (`python -m venv .venv`, then `source .venv/bin/activate`); an older Python can't find the package. You install `agentprobe-toolkit` and import `agentprobe`. Since 1.5, this installs nothing else: `agentprobe.testing` has no required dependencies. The core package includes `sweep()` for apps that call the OpenAI SDK directly. *Since 1.12*, that includes the OpenAI Responses API and the Anthropic SDK. Install the `[langchain]` extra for LangChain and LangGraph, including the scripted LangChain model. The `[observability]` and `[research]` extras add tracing and research tools.
@@ -31,7 +31,7 @@ Run the LangGraph example in a fresh environment without provider credentials. T
 ```bash
 git clone https://github.com/chhayankjain/agentprobe-toolkit.git
 cd agentprobe-toolkit
-pip install "agentprobe-toolkit[langchain]>=1.11.0" langchain-openai pytest
+pip install "agentprobe-toolkit[langchain]>=1.12.0" langchain-openai pytest
 python -m pytest examples/sweep -v -s
 ```
 
@@ -94,7 +94,7 @@ def test_the_agent_survives_failures():
 One call runs it through tool errors, timeouts, rate limits, empty results, invalid tool calls, a looping model and an empty reply, with no scenarios to write and no API key:
 
 ```bash
-pip install "agentprobe-toolkit[langchain]>=1.11.0" pytest
+pip install "agentprobe-toolkit[langchain]>=1.12.0" pytest
 ```
 
 ```py
@@ -232,7 +232,7 @@ When an assertion fails first, the same `[not_exercised]` status appears under `
 The demo uses the research toolkit, so install it with the `research` extra first:
 
 ```bash
-pip install "agentprobe-toolkit[research]>=1.11.0"
+pip install "agentprobe-toolkit[research]>=1.12.0"
 python -m agentprobe.demo                       # rate-limit faults, p=0.3, 10 runs
 python -m agentprobe.demo --fault timeout --p 0.5 --runs 20
 ```

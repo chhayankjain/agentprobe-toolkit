@@ -60,6 +60,7 @@ Details are in the [changelog](CHANGELOG.md).
 | 1.10.0 (2026-12-22) | Sweep tools that return their own error messages (`tools_catch_errors=`) and an opt-in slow-tool scenario (`slow_tool=`); failure reports that say what happened (`narrative()`); a delivery check for each tool result; scripted tool-call arguments computed during the run; fewer false sweep results; a dev container and `nox` sessions | #213, #232, #72, #206, #205, #82, #83 |
 | 1.10.1 (2026-12-23) | Bug fixes: inside a sweep or `p.intercept()`, model-reply requests to APIs it doesn't intercept are refused, never sent, and one refused endpoint can be waived on its own; tool calls are scripted only where the binding is tied to a stub; fewer false sweep results, and new `echoed_question` and `raw_error` causes | |
 | 1.11.0 (2026-12-24) | Keep sweeps in CI: a GitHub Action that fails a PR only on new failures, sweep reports as JSON with `compare`, results on the job page, the sweep without LangChain and through LiteLLM, `output_tools=` for forced output schemas | |
+| 1.12.0 (2026-12-31) | `sweep()` is stable; sweep an app from the command line, offline (`agentprobe sweep`), and keep it in CI (`agentprobe init`); apps that call the Anthropic SDK or the OpenAI Responses API directly; streamed answers; three more scenarios (narration, a repeated first answer, a tool call cut off at the token limit) and a check that every tool call keeps its result; MCP tools that fail as a real server does; checks on one model request or tool call | #284, #287, #249, #285, #286, #288, #210 |
 
 ## Now: real agents, real friction
 
@@ -90,14 +91,13 @@ Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). Ag
 | Which tools were tested against which failures | #104 |
 | A packaged GitHub Action that fails a pull request only on new failures | #73 |
 
-**1.12: automated regression engineering**
+**Later: automated regression engineering** (planned for 1.12, which went to the command line and more scenarios instead)
 
 | | Issue |
 |---|---|
 | Generated regression tests, verified to catch the failure | #221 |
 | HTTP-level faults that run the tool's real error handling | #220 |
 | Fail when a retry repeats a charge, refund or notification | #222 |
-| Check a specific request or call (`request=`, `before_call=`, `occurrence=`), moved from 1.11 | #210 |
 | Mutation runs on your existing tests, experimental, once validated, moved from 1.11 | #207, #225 |
 
 **Research alongside:** independent open-source agents (#216), whose results are published with replay scripts, and turning a recorded failing run into an offline test (#223).

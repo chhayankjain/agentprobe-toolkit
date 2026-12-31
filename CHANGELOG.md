@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-> **Upgrading from 1.11:** a full `sweep()` runs four more scenarios, so an app that passed can newly fail on a problem 1.11 didn't check: `narration`, `stale_answer` and `cut_off_reply`, and `tool_disconnect` for tools from an MCP server. Every scenario also checks that each tool call in the conversation has a result (cause `unpaired_tool_call`). To add the new scenarios later, list the kinds you run now in `include=`; the new check still applies to those. `compare` lists what is new separately when the base report was saved by 1.11.
+## [1.12.0] - 2026-12-31
+
+> **Upgrading from 1.11:** a full `sweep()` runs four more scenarios, so an app that passed can newly fail on a problem 1.11 didn't check: `narration`, `stale_answer` and `cut_off_reply`, and `tool_disconnect` for tools from an MCP server. Every scenario also checks that each tool call in the conversation has a result (cause `unpaired_tool_call`). To add the new scenarios later, list the kinds you run now in `include=`; the new check still applies to those. In the GitHub Action, and when `compare` reads two folders, a sweep whose options changed counts as a new sweep, so failures the base branch already has block that one pull request. `compare` lists what is new separately when the base report was saved by 1.11.
 
 ### Added
 - A standalone pytest example in `examples/recovery_scenarios` shows when a repeated refund call is safe and when it pays twice (#222).
@@ -31,6 +33,7 @@
 - `assert_tool_result_delivered` now matches arguments as the agent received them in JSON. Booleans no longer match numbers such as `1` or `0`. If observation was interrupted before a matching call was seen, the assertion is unassessed (#210).
 - The GitHub Action's description is shorter, so the Action can be listed on the GitHub Marketplace.
 - A newer push to a pull request cancels that PR's older CI, CodeQL, Action and compatibility runs; the new commit still gets every job, and runs on `main`, releases and schedules always run to the end. The framework-compatibility jobs no longer start on a PR that only edits `.github/compat/expected_changes.txt`, which they don't read (CI's previous-release job does, and still runs on every PR). A pull request into `main` runs the test job on Python 3.11, 3.14 and 3.15 (3.12 is covered there by the macOS job and the other jobs); pushes to `main`, pull requests into `release/*` and releases still run all five versions. Coverage is measured on 3.14, so its floor still applies to every pull request.
+- Calling the `agentprobe.sweep` module directly (for example after `from agentprobe import sweep`) now raises a `TypeError` pointing to `from agentprobe.sweep import sweep` instead of the generic `'module' object is not callable` (#282).
 
 ### Fixed
 - Sweep: an empty reply or a repeated answer is found when the app changes the text's case or line breaks, and text that shows nothing (a zero-width character, `<br>`, `&nbsp;`) is an empty reply. When the sweep can't find the reply in what the agent returns (an object with no text, a rewritten answer), the empty-reply check is reported as not tested instead of passed.
@@ -64,9 +67,6 @@
 - `agentprobe init` refuses a value with a Unicode line separator (U+2028, U+2029, U+0085) or another character YAML can't hold. It wrote a workflow file that didn't parse before.
 - A tool or model call that starts after `p.run` has read the run's calls, while it's still building the result, now belongs to the next result. It was missing from both before. Reusing one probe for many runs copies only each run's own calls.
 - A streamed answer with several model choices (`n=2`) is unassessed: the choices used to be joined into one answer. Text a server sends after `data: [DONE]` isn't part of the answer.
-
-### Changed
-- Calling the `agentprobe.sweep` module directly (for example after `from agentprobe import sweep`) now raises a `TypeError` pointing to `from agentprobe.sweep import sweep` instead of the generic `'module' object is not callable` (#282).
 
 ## [1.11.0] - 2026-12-24
 
@@ -568,7 +568,8 @@ taken by an unrelated project). The import name is unchanged: `import agentprobe
 - 15 benchmark queries across tool use, RAG, and multi-agent tasks
 - Phase 1 experiment data (1,050 runs)
 
-[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.11.0...main
+[Unreleased]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.12.0...main
+[1.12.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/chhayankjain/agentprobe-toolkit/compare/v1.9.3...v1.10.0

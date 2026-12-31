@@ -13,7 +13,7 @@ If the route uses `asyncio.wait_for()` to wait for the next event, the first tim
 The [example](https://github.com/chhayankjain/agentprobe-toolkit/blob/main/examples/sweep/test_streaming_keepalive.py) uses a 0.2-second keepalive and a 0.6-second tool delay. It runs offline with a dummy key. From the repository root in a fresh Python environment, run
 
 ```bash
-pip install "agentprobe-toolkit[langchain]>=1.11.0" langchain-openai pytest
+pip install "agentprobe-toolkit[langchain]>=1.12.0" langchain-openai pytest
 python -m pytest examples/sweep/test_streaming_keepalive.py -v -s
 ```
 
