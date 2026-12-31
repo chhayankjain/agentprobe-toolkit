@@ -5,6 +5,9 @@
 ### Added
 - [Run fault tests in CI](docs/guides/ci.md) has a ready-to-copy job for GitLab CI and one for CircleCI. Like the GitHub Actions recipe, each installs an exact version, leaves out tests that call a real model, and shows the results in the CI's own test view (#73).
 
+### Fixed
+- The `agentprobe sweep` report lists hosts blocked in `fork` workers. They were blocked before too, but left out of the report (#319).
+
 ## [1.12.0] - 2026-12-31
 
 > **Upgrading from 1.11:** a full `sweep()` runs four more scenarios, so an app that passed can newly fail on a problem 1.11 didn't check: `narration`, `stale_answer` and `cut_off_reply`, and `tool_disconnect` for tools from an MCP server. Every scenario also checks that each tool call in the conversation has a result (cause `unpaired_tool_call`). To add the new scenarios later, list the kinds you run now in `include=`; the new check still applies to those. In the GitHub Action, and when `compare` reads two folders, a sweep whose options changed counts as a new sweep, so failures the base branch already has block that one pull request. `compare` lists what is new separately when the base report was saved by 1.11.

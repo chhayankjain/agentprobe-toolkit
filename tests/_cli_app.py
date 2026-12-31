@@ -195,6 +195,27 @@ def fork_fallback(question: str) -> str:
     return _loop(question, careful=True)
 
 
+def _caught_lookup() -> None:
+    import socket
+
+    try:
+        socket.getaddrinfo("fork-only.example", 443)
+    except OSError:
+        return
+    raise AssertionError("the lookup wasn't blocked")
+
+
+def fork_lookup(question: str) -> str:
+    """Talks to a service from a forked worker, which catches the error."""
+    import multiprocessing
+
+    child = multiprocessing.get_context("fork").Process(target=_caught_lookup)
+    child.start()
+    child.join(10)
+    assert child.exitcode == 0
+    return _loop(question, careful=True)
+
+
 def first_turn_raises(question: str, session_id: str) -> str:
     if question == "Where is order 42?":
         raise RuntimeError("first turn failed")

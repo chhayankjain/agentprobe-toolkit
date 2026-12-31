@@ -432,7 +432,10 @@ def _child(args: argparse.Namespace) -> int:
     from agentprobe import _netguard
 
     if not args.allow_network:
-        _netguard.install()
+        try:
+            _netguard.install()
+        except RuntimeError as exc:
+            return _fail(f"{exc}; the sweep didn't run, since its report would be incomplete")
     from agentprobe.errors import ProbeError
 
     try:

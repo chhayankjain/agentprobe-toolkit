@@ -881,6 +881,57 @@ def test_cli_uses_one_refusal_snapshot_for_reports_and_exit_status(
         assert "late-helper" not in str(report)
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("processes", [True, False])  # False: --allow-subprocesses
+def test_hosts_blocked_in_a_fork_worker_are_reported(processes: bool) -> None:
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent(f"""
+                import os, socket
+                from agentprobe import _netguard
+                _netguard.install()
+                if {processes}:
+                    _netguard.block_processes()
+                def reach():
+                    for call in (
+                        lambda: socket.getaddrinfo("lookup.example", 80),
+                        lambda: socket.create_connection(("192.0.2.1", 80)),
+                    ):
+                        try:
+                            call()
+                        except OSError:
+                            pass
+                reach()
+                pid = os.fork()
+                if pid == 0:
+                    reach()
+                    os._exit(0)
+                assert os.waitpid(pid, 0)[1] == 0
+                print(_netguard.blocked(), _netguard.spawns())
+            """),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    hosts, _, programs = out.stdout.strip().partition("} ")
+    assert "'lookup.example': 2" in hosts and "192.0.2.1" in hosts and ": 1" not in hosts
+    assert programs == "{}"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_the_report_names_a_host_only_a_fork_worker_tried() -> None:
+    out = cli("tests._cli_app:fork_lookup", Q)
+    assert "the network guard blocked" in out.stdout, out.stdout + out.stderr
+    assert "fork-only.example" in _blocked_hosts(out.stdout)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX resource tracker")
 def test_guard_keeps_shared_memory_cleanup_available() -> None:
     out = _guarded(

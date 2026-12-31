@@ -74,8 +74,8 @@ be registered for cleanup. If the tracker cannot start, the sweep stops before r
 Programs started earlier can still access the network. Run only trusted apps and setup code.
 The guard refuses new `multiprocessing` workers requested through "spawn" or "forkserver",
 even if the forkserver started during setup. "fork" workers inherit the guard and share
-refusal records with the parent. Wait for background threads and workers to finish before
-returning from the agent. The CLI and saved reports use the same snapshot of refusals at
+their records of refused programs and blocked hosts with the parent. Wait for background
+threads and workers to finish before returning from the agent. The CLI and saved reports use the same snapshot of refusals at
 the end of the sweep. Later attempts remain blocked but fall outside that report.
 If a worker cannot save a refused program’s name, the report still marks coverage as
 incomplete and indicates that the name is unavailable.

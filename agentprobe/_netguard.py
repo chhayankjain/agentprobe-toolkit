@@ -58,6 +58,10 @@ _fork_log: BinaryIO | None = None
 # Recording the coverage gap must not depend on disk space or a complete write.
 _fork_flags: mmap.mmap | None = None
 _UNKNOWN_PROGRAM = "fork worker (program name unavailable)"
+# The same pair for the hosts blocked in fork workers.
+_host_log: BinaryIO | None = None
+_host_flags: mmap.mmap | None = None
+_UNKNOWN_HOST = "fork worker (host unavailable)"
 _in_worker = False
 _installed = False
 _processes_installed = False
@@ -77,40 +81,68 @@ _SPAWN_EVENTS = frozenset(
 
 
 def blocked() -> dict[str, int]:
-    """Each blocked host (or address) and how many times it was tried, in first-seen order."""
+    """Each blocked host (or address) and how many times it was tried, in first-seen order
+    (those tried in fork workers last)."""
     with _lock:
-        return dict(_blocked)
+        return _with_workers(_blocked, _host_log, _host_flags, _UNKNOWN_HOST)
 
 
 def spawns() -> dict[str, int]:
     """Each program the app tried to start (refused), and how many times."""
     with _lock:
-        counts = _spawns.copy()
-        if _fork_flags is not None and _fork_flags[0]:
-            assert _fork_log is not None
-            try:
-                # Never move the write offset shared with active workers.
-                fd = _fork_log.fileno()
-                size = os.fstat(fd).st_size
-                data = os.pread(fd, size, 0)
-                if _fork_flags[1] or len(data) != size or not data.endswith(b"\n"):
-                    counts[_UNKNOWN_PROGRAM] += 1
-            except (OSError, ValueError):
-                counts[_UNKNOWN_PROGRAM] += 1
-            else:
-                # The count above already covers an unfinished final record.
-                # Only decode complete lines, even if the tail looks like valid JSON.
-                complete = data[: data.rfind(b"\n") + 1]
-                for line in complete.splitlines():
-                    try:
-                        name = json.loads(line)
-                    except ValueError:
-                        name = None
-                    if isinstance(name, str) and name:
-                        counts[name] += 1
-                    else:
-                        counts[_UNKNOWN_PROGRAM] += 1
-        return dict(counts)
+        return _with_workers(_spawns, _fork_log, _fork_flags, _UNKNOWN_PROGRAM)
+
+
+def _with_workers(
+    own: Counter[str], log: BinaryIO | None, flags: mmap.mmap | None, unknown: str
+) -> dict[str, int]:
+    """This process's counts plus the records in its fork workers' *log*. A record that
+    can't be read counts as *unknown*, so a gap always shows."""
+    counts = own.copy()
+    if flags is not None and flags[0]:
+        assert log is not None
+        try:
+            # Never move the write offset shared with active workers.
+            fd = log.fileno()
+            size = os.fstat(fd).st_size
+            data = os.pread(fd, size, 0)
+            if flags[1] or len(data) != size or not data.endswith(b"\n"):
+                counts[unknown] += 1
+        except (OSError, ValueError):
+            counts[unknown] += 1
+        else:
+            # The count above already covers an unfinished final record.
+            # Only decode complete lines, even if the tail looks like valid JSON.
+            complete = data[: data.rfind(b"\n") + 1]
+            for line in complete.splitlines():
+                try:
+                    name = json.loads(line)
+                except ValueError:
+                    name = None
+                if isinstance(name, str) and name:
+                    counts[name] += 1
+                else:
+                    counts[unknown] += 1
+    return dict(counts)
+
+
+def _append(log: BinaryIO, flags: mmap.mmap, name: str) -> None:
+    """Add one record from a fork worker, in one write."""
+    flags[0] = 1
+    record = (json.dumps(name) + "\n").encode("ascii")
+    try:
+        if log.write(record) != len(record):
+            flags[1] = 1
+    except (OSError, ValueError):
+        flags[1] = 1
+
+
+def _shared_log() -> tuple[BinaryIO, mmap.mmap]:
+    """An anonymous file and two flags that fork workers share with this process."""
+    import tempfile
+
+    flags = mmap.mmap(-1, 2)
+    return tempfile.TemporaryFile(mode="w+b", buffering=0), flags
 
 
 def program_names(counts: dict[str, int]) -> str:
@@ -142,13 +174,7 @@ def _refuse(program: Any, event: str) -> NoReturn:
     shown = (shown or event).encode("utf-8", "backslashreplace").decode("utf-8")
     if _in_worker and _fork_log is not None:
         assert _fork_flags is not None
-        _fork_flags[0] = 1
-        record = (json.dumps(shown) + "\n").encode("ascii")
-        try:
-            if _fork_log.write(record) != len(record):
-                _fork_flags[1] = 1
-        except (OSError, ValueError):
-            _fork_flags[1] = 1
+        _append(_fork_log, _fork_flags, shown)
     else:
         with _lock:
             _spawns[shown] += 1
@@ -209,12 +235,10 @@ def block_processes() -> None:
         raise RuntimeError("the subprocess guard couldn't be installed (an audit hook declined it)")
 
     if hasattr(os, "register_at_fork"):
-        import tempfile
         from multiprocessing import forkserver
 
         try:
-            _fork_flags = mmap.mmap(-1, 2)
-            _fork_log = tempfile.TemporaryFile(mode="w+b", buffering=0)
+            _fork_log, _fork_flags = _shared_log()
         except OSError as exc:
             raise RuntimeError("couldn't record subprocess refusals in fork workers") from exc
         os.register_at_fork(after_in_child=_after_fork)
@@ -260,6 +284,10 @@ def block_processes() -> None:
 
 
 def _record(target: str) -> None:
+    if _in_worker and _host_log is not None:
+        assert _host_flags is not None
+        _append(_host_log, _host_flags, target)
+        return
     with _lock:
         _blocked[target] += 1
 
@@ -324,10 +352,18 @@ def _proxy_target(buffers: list[Any]) -> str | None:
 
 
 def install() -> None:
-    """Install the guard in this process (idempotent)."""
-    global _installed
+    """Install the guard in this process (idempotent). Fork workers inherit it, and what it
+    blocks there is recorded for this process's report. Raises RuntimeError if those records
+    can't be shared."""
+    global _installed, _host_log, _host_flags
     if _installed:
         return
+    if hasattr(os, "register_at_fork"):
+        try:
+            _host_log, _host_flags = _shared_log()
+        except OSError as exc:
+            raise RuntimeError("couldn't record blocked connections in fork workers") from exc
+        os.register_at_fork(after_in_child=_after_fork)
     _installed = True
     real_getaddrinfo = socket.getaddrinfo
     real_connect = socket.socket.connect
