@@ -1964,7 +1964,9 @@ class _Policy:
         if self.followup_question in _turn_human_text(messages):
             return self._followup(kwargs, schemas)
         after = messages[last_human + 1 :] if last_human is not None else messages
-        answered = any(getattr(m, "type", "") == "tool" for m in after)
+        # Before the script asks for a tool, a result here answers a call the app made by
+        # itself (a lookup before the model, say): the model hasn't asked for anything yet.
+        answered = bool(self.issued) and any(getattr(m, "type", "") == "tool" for m in after)
         if not answered and self.issued:
             # An app may answer a call with a user message instead of a tool message (a
             # validation error sent back as "please fix the arguments"): the model's
@@ -3011,11 +3013,12 @@ class _Stop(Exception):
 
 
 def _fault_ran(report: SweepReport, run: _Run | None, tool: str) -> None:
-    """Record that a fault scenario's run called *tool*, so the fault ran on it (whatever
-    the verdict, and even if the run then didn't finish)."""
+    """Record that a fault scenario's fault ran on *tool* (whatever the verdict, and even if
+    the run then didn't finish). A call alone doesn't show it: a one-time fault passes over
+    the calls the app makes before it asks the model."""
     if run is None or report._faulted is None or tool in report._faulted:
         return
-    if any(c.tool == tool for c in run.first.calls):
+    if any(c.tool == tool and c.injected for c in run.first.calls):
         report._faulted.append(tool)
 
 
@@ -4459,6 +4462,40 @@ def _tool_scenarios(
         )
 
 
+def _when_asked(pol: _Policy, apply: Callable[[Any], Any]) -> Callable[[Any], None]:
+    """*apply*'s rules, counting calls only from the model's first request for a tool. A
+    fault that happens once would otherwise land on a call the app makes before it asks the
+    model (a lookup, say), and the call the scenario is about would go through."""
+
+    def rules(p: Any) -> None:
+        before = len(p._rules)
+        apply(p)
+        for rule in p._rules[before:]:
+            rule.decide = _from_first_request(pol, rule.decide)
+
+    return rules
+
+
+def _from_first_request(pol: _Policy, decide: Callable[[int], Any]) -> Callable[[int], Any]:
+    own = 0  # the app's own calls so far; the probe decides under its lock
+
+    def later(nth: int) -> Any:
+        nonlocal own
+        if not pol.requested_replies:
+            own += 1
+            return None
+        return decide(nth - own)
+
+    return later
+
+
+def _calls_asked_for(run: _Run) -> list[Any]:
+    """The first turn's calls since the model first asked for a tool: a lookup the app makes
+    before that answers none of the model's calls."""
+    replies = run.policy.reply_seq
+    return [c for c in run.first.calls if replies and c.started_seq > replies[0]]
+
+
 def _slow_name(tool: str, seconds: float) -> str:
     return f"{tool} takes {seconds:g} s to return"
 
@@ -4478,9 +4515,10 @@ def _slow_scenario(
     """The tool takes *seconds*, then returns its usual result. The result must reach the
     model, and the user must get a reply: a timer that gives up on the tool (a keepalive
     that cancels the read it waits on) drops it."""
+    pol = policy("slow", [(tool, args)])
     run = execute(
-        policy("slow", [(tool, args)]),
-        lambda p: p.on(tool).slow(ms=seconds * 1000, times=1),
+        pol,
+        _when_asked(pol, lambda p: p.on(tool).slow(ms=seconds * 1000, times=1)),
     )
     report.results.append(_judge_slow(run, tool, seconds))
 
@@ -4517,13 +4555,21 @@ def _judge_slow(run: _Run, tool: str, seconds: float) -> ScenarioResult:
         )
 
     if slowed is None:
+        # A lookup the app made by itself, before the model asked, isn't the one to slow.
+        own = any(c.tool == tool for c in run.first.calls)
         if exc:
+            before = "the model's call ran" if own else "the tool was called"
             return result(
                 "fail",
-                f"the request ended with {exc} before the tool was called, so nothing was slow",
+                f"the request ended with {exc} before {before}, so nothing was slow",
                 ["crash"],
             )
-        return result("untested", "the tool was never called, so nothing was slow")
+        never = (
+            "the agent called the tool by itself but didn't run the model's call"
+            if own
+            else "the tool was never called"
+        )
+        return result("untested", f"{never}, so nothing was slow")
     took = _took(slowed, seconds)
     # Which of the model's calls this execution answered: by tool-call ID when it carries
     # one the sweep issued (LangChain tools), else the scenario's only call. A tool without
@@ -4626,18 +4672,21 @@ def _error_reply_scenarios(
         ("error_retry", retry_name, 1, True),
         ("error_persist", persist_name, None, False),
     ):
+        pol = policy(setup, [(tool, args)])
+
+        def answer(p: Any, times: int | None = times) -> None:
+            p.on(tool).returns(returned, times=times)
+
         try:
-            run = execute(
-                policy(setup, [(tool, args)]),
-                lambda p, times=times: p.on(tool).returns(returned, times=times),
-            )
+            # "Keeps returning" is an outage, and it meets the app's own lookup too.
+            run = execute(pol, _when_asked(pol, answer) if times else answer)
         except _Stop as stop:
             _fault_ran(report, stop.run, tool)
             raise
         _fault_ran(report, run, tool)
         run.declared = error_text
         report.results.append(_judge_error_reply(run, name, tool, error_text, retry=retry))
-        injected = injected or any(c.tool == tool for c in run.first.calls)
+        injected = injected or any(c.injected for c in run.first.calls)
     return injected
 
 
@@ -4645,7 +4694,8 @@ def _judge_error_reply(
     run: _Run, name: str, tool: str, error_text: str, *, retry: bool
 ) -> ScenarioResult:
     pol = run.policy
-    executed = [c for c in run.first.calls if c.tool == tool]
+    executed = [c for c in _calls_asked_for(run) if c.tool == tool]
+    returned = any(c.tool == tool and c.injected for c in run.first.calls)
     exc = _exc(run.first)
 
     def result(status: str, detail: str, causes: Sequence[str] = ()) -> ScenarioResult:
@@ -4660,13 +4710,21 @@ def _judge_error_reply(
             causes=causes,
         )
 
-    if not executed:
-        if exc:
+    own = any(c.tool == tool for c in run.first.calls) and not executed
+    if exc and not returned:
+        before = "the model's call ran" if own else "the tool was called"
+        return result(
+            "fail",
+            f"the request ended with {exc} before {before}, so the error message was never "
+            "returned",
+            ["crash"],
+        )
+    if not executed and not exc:
+        if own:
             return result(
-                "fail",
-                f"the request ended with {exc} before the tool was called, so the error "
-                "message was never returned",
-                ["crash"],
+                "untested",
+                "the agent called the tool by itself but didn't run the model's call, so "
+                "whether an error message reaches the model wasn't exercised",
             )
         return result("untested", "the tool was never called, so no error message was returned")
     if exc:
@@ -5397,11 +5455,13 @@ def _batch_scenario(
         return
     if simulated:
         message = _declared_result(first, declared[first]["error"], mcp or {})
-        run = execute(policy("call", pair), lambda p: p.on(first).returns(message, times=1))
+        pol = policy("call", pair)
+        run = execute(pol, _when_asked(pol, lambda p: p.on(first).returns(message, times=1)))
         run.declared = declared[first]["error"]
     else:
         error = _mcp_fault(mcp or {}, first, "error", "api_error")
-        run = execute(policy("call", pair), lambda p: p.on(first).fail_first(1, with_=error))
+        pol = policy("call", pair)
+        run = execute(pol, _when_asked(pol, lambda p: p.on(first).fail_first(1, with_=error)))
     if run.policy.serial and not run.policy.issued_ops:
         # A real model honours parallel_tool_calls=False: it never returns two calls.
         report.results.append(
@@ -5415,7 +5475,7 @@ def _batch_scenario(
         )
         return
     ident = _CallIdentity(run, pair, schemas)
-    calls = run.first.calls
+    calls = _calls_asked_for(run)
     repeated, ambiguous = ident.repeated_successes(calls)
     exc = _exc(run.first)
     injected = next((c for c in calls if c.injected), None)

@@ -7,6 +7,7 @@
 
 ### Fixed
 - The `agentprobe sweep` report lists hosts blocked in `fork` workers. They were blocked before too, but left out of the report (#319).
+- `sweep()` now tests apps that call a tool before they ask the model, such as an agent that always looks the question up first. When that first result went to the model as a tool message, the scripted model took it as the answer to its own call and never made one. The unknown-tool and invalid-arguments scenarios then passed without being tested, tool faults warned that "the model never saw this failure", and the two-call and narration scenarios weren't tested. Faults that happen once (the two-call batch, `slow_tool=` and a declared error message) now hit a call the model asked for, not the app's own. An app of this kind that passed may now fail: the scenario didn't run before.
 
 ## [1.12.0] - 2026-12-31
 
