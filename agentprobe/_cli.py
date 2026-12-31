@@ -111,6 +111,15 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
         "(such as thought); repeat for several",
     )
     p.add_argument(
+        "--side-effects",
+        action="append",
+        default=[],
+        metavar="NAME[=KEY]",
+        help="a tool that acts on the outside world (a charge, a refund, an email): check the "
+        "app doesn't repeat it when its reply is lost. KEY is the argument that carries its "
+        "idempotency key; repeat for several",
+    )
+    p.add_argument(
         "--max-tools",
         type=int,
         default=5,
@@ -394,6 +403,18 @@ def _pairs(values: Sequence[str], flag: str) -> list[tuple[str, str]]:
     return out
 
 
+def _side_effect_keys(values: Sequence[str]) -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    for v in values:
+        name, sep, key = (part.strip() for part in v.partition("="))
+        if not name or (sep and not key):
+            raise ValueError("--side-effects takes NAME or NAME=KEY, both non-empty")
+        if name in out:
+            raise ValueError(f"--side-effects takes one value per tool, repeated {name!r}")
+        out[name] = key or None
+    return out
+
+
 def _more_kwargs(args: argparse.Namespace) -> dict[str, Any]:
     """``sweep()``'s options set by the other flags (only those that differ from the
     defaults, so the report reads the same as from Python)."""
@@ -421,6 +442,8 @@ def _more_kwargs(args: argparse.Namespace) -> dict[str, Any]:
                 raise ValueError(f"--overrides {name}=... takes a JSON object of arguments")
             overrides[name] = value
         kwargs["overrides"] = overrides
+    if args.side_effects:
+        kwargs["side_effects"] = _side_effect_keys(args.side_effects)
     if args.max_model_calls != 25:
         kwargs["max_model_calls"] = args.max_model_calls
     if args.no_followup:

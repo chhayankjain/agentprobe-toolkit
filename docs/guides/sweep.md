@@ -150,6 +150,7 @@ Then it runs each scenario in a fresh probe:
 | the model writes a line next to a tool call ("Let me check…"), then its turn after the result is empty (*since 1.12*) | the user gets that line as the answer, or no reply, or the request ends with an exception |
 | the model answers one question, then returns an empty reply to the next one in the same session (*since 1.12*) | the user gets the first answer again, or no reply, or the request ends with an exception |
 | the token limit cuts the model's reply off inside a tool call (*since 1.12*) | the app runs the tool with the half-written argument, never stops reading the stream, gives no reply, or the request ends with an exception |
+| with `side_effects=`, a tool's action goes through, but the app sees a timeout (*since 1.13*) | the app runs the action again by itself |
 | with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
 
 The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
@@ -371,9 +372,10 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply` and `tool_slow` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply`, `tool_slow` and `side_effect_timeout` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
-while](#a-tool-that-takes-a-while)). A targeted sweep is strict about what you asked for: a requested kind that can't be
+while](#a-tool-that-takes-a-while)), and `side_effect_timeout` needs `side_effects=` (see [Don't pay
+twice](#dont-pay-twice)). A targeted sweep is strict about what you asked for: a requested kind that can't be
 exercised, or doesn't apply to your agent, is reported as *not tested* and fails `assert_ok()`.
 Tools need stubs only for the kinds you request: `empty_reply` or `unknown_tool` alone runs no
 tool, so tools without a stub don't block it, while `normal_call`, `tool_fault`, `tool_disconnect`, `tool_empty`,
@@ -393,6 +395,48 @@ def test_a_looping_model_is_stopped_at_the_limit():
     assert stuck.model_calls == 25
     assert "limit" in stuck.answer.lower()
 ```
+
+### Don't pay twice
+
+*Since 1.13.* A refund goes through, and the reply is lost on the way back. The app sees a timeout, tries
+again, and the customer is paid twice. The final answer looks fine. Name the tools that act on the
+outside world, and the sweep plays that lost reply for each of them:
+
+```py
+def test_a_refund_is_never_repeated():
+    sweep(chat, "Refund order 42", side_effects=["refund"]).assert_ok()
+```
+
+It fails when the app runs the action again by itself, in a retry loop, a retry middleware or a restart
+of the whole request. Tools you don't name are never judged: looking up a price twice is harmless.
+
+The sweep compares that run with the same request when nothing fails. If your app normally runs the
+action twice, two are expected, and a third fails. The table below is for an app that runs it once.
+
+If your service ignores a repeated idempotency key, name the argument that carries it. Attempts with the
+same key are then one effect, and the result says how many attempts there were:
+
+```py
+sweep(chat, "Refund order 42", side_effects={"refund": "idempotency_key"})
+```
+
+| After the timeout, the app | Result |
+|---|---|
+| tells the model or the user, and doesn't try again | pass |
+| tries again with the same declared key | pass, "attempted 2 times with the same idempotency_key" |
+| tries again with no key, or with a new one | **fail** (`duplicate_effect`) |
+| calls another tool first (a status check), then tries again | not tested |
+| runs the same tool call (same ID) again with other arguments | not tested |
+
+A call with other arguments and no tool-call ID to match counts as another action: a plain function called
+for another order is another refund.
+
+After a status check, trying again is right if the first attempt never went through. The sweep's stubs return
+placeholder text, so they can't answer that question. Test both answers with `probe()`, giving the
+status tool's reply with [`returns()`](wrong-data.md).
+
+What it doesn't see: your real service (it counts calls to the stub), a key the tool makes up inside its
+own code, and a real model that asks for the refund again after reading the timeout.
 
 ### Every tool call keeps its result
 

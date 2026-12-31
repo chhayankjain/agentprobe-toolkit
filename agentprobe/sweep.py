@@ -16,7 +16,9 @@ runs each scenario in a fresh probe:
   returns nothing; an MCP tool also loses its server connection;
 - the model: calls a tool that doesn't exist, sends invalid arguments, keeps calling
   tools, returns an empty reply, asks for two calls at once while one of them fails;
-- opt-in (``slow_tool=``): a tool takes a set time before it returns.
+- opt-in (``slow_tool=``): a tool takes a set time before it returns;
+- opt-in (``side_effects=``): a tool that acts (a charge, a refund, an email) takes effect,
+  but the app sees a timeout.
 
 Built-in checks: the request doesn't end with an exception; a stuck model is stopped
 by the app; a call that already succeeded isn't run again; and, when the agent takes a
@@ -196,6 +198,12 @@ CAUSES: dict[str, tuple[str, str]] = {
         "A failed call makes calls that already succeeded run again",
         "retry the failed call, not the whole batch (no node-level retry around several "
         "tool calls); a repeated call can repeat a side effect.",
+    ),
+    "duplicate_effect": (
+        "The app repeats an action that may have already gone through",
+        "a timeout doesn't mean the action failed: the charge, refund or message may have "
+        "gone through before the reply was lost. Don't retry such a tool automatically. Check "
+        "its status first, or send the same idempotency key with every attempt.",
     ),
     "unbounded": (
         "A model that keeps calling tools isn't stopped cleanly",
@@ -919,6 +927,7 @@ _PASS_LABELS = {
     "cut_off_reply": "cut-off tool call",
     "tool_error_reply": "error messages (simulated, declared)",
     "tool_slow": "slow tool waited for",
+    "side_effect_timeout": "action not repeated after a lost reply",
 }
 
 
@@ -3153,6 +3162,7 @@ _KIND_ADDED_IN: dict[str, str] = {
     "tool_disconnect": "1.12.0",
     "stale_answer": "1.12.0",
     "cut_off_reply": "1.12.0",
+    "side_effect_timeout": "1.13.0",
 }
 #: The release that added a check every scenario runs, by its cause: a report an earlier
 #: release saved couldn't have failed on it.
@@ -3173,6 +3183,7 @@ SCENARIO_KINDS: tuple[str, ...] = (
     "cut_off_reply",
     "tool_error_reply",
     "tool_slow",
+    "side_effect_timeout",
 )
 
 
@@ -3185,6 +3196,7 @@ _PER_TOOL_KINDS = frozenset(
         "tool_empty",
         "tool_error_reply",
         "tool_slow",
+        "side_effect_timeout",
     }
 )
 
@@ -3232,6 +3244,31 @@ def _slow_targets(
             out[name] = seconds(given, f"[{name!r}]")
         return out
     return seconds(value, "")
+
+
+_LOST_REPLY = "goes through, but the app sees a timeout"
+
+
+def _side_effects(value: Any, wanted: frozenset[str]) -> dict[str, str | None]:
+    """Validate side_effects: tool names, each with the argument that carries its
+    idempotency key (or None)."""
+    example = "e.g. side_effects=['refund'], or {'refund': 'idempotency_key'}"
+    if isinstance(value, str) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        raise ProbeError(f"side_effects takes a list of tool names, {example}")
+    acting = dict(value) if isinstance(value, Mapping) else dict.fromkeys(value)
+    for name, key in acting.items():
+        if not isinstance(name, str) or not name:
+            raise ProbeError(f"side_effects names tools, {example}")
+        if key is not None and (not isinstance(key, str) or not key):
+            raise ProbeError(
+                f"side_effects[{name!r}] is the name of the argument that carries the "
+                f"idempotency key, or None, {example}"
+            )
+    if acting and "side_effect_timeout" not in wanted:
+        raise ProbeError(
+            'side_effects is set, but include= leaves out "side_effect_timeout"; add it'
+        )
+    return acting
 
 
 def _wanted_kinds(include: Sequence[str] | None) -> frozenset[str]:
@@ -3359,6 +3396,7 @@ _IDENTITY_OPTIONS = (
     "output_tools",
     "extra_tool_args",
     "slow_tool",
+    "side_effects",
     "loop_cap",
     "max_model_calls",
     "over_budget",
@@ -3549,6 +3587,7 @@ def sweep(
     slow_tool: float | Mapping[str, float] | None = None,
     output_tools: Sequence[str] = (),
     extra_tool_args: Sequence[str] = (),
+    side_effects: Sequence[str] | Mapping[str, str | None] = (),
 ) -> SweepReport:
     """Run *agent* (``agent(question)``, sync or async) through the standard failures.
 
@@ -3614,10 +3653,20 @@ def sweep(
     deadline. The tool's measured time is in the result. It fails when the result never
     reaches the model and the user gets no reply, or when the request ends with an
     exception; a reply that didn't wait for the result is a warning.
+    ``side_effects``: tools that act on the outside world, such as a charge, a refund or an
+    email, e.g. ``["refund"]``. For each one the sweep plays a lost reply: the first call
+    counts as having gone through, but the app gets a timeout. It fails when the app then
+    runs the action again. A service that ignores a repeated idempotency key makes that
+    safe: name the argument that carries it, ``{"refund": "idempotency_key"}``, and attempts
+    with the same key count as one effect. The sweep counts calls to its stub; it doesn't see
+    the real service, or a key the tool makes up inside its own code. It's about what the
+    *app* repeats: a real model that asks for the action again after reading the timeout isn't
+    covered. Tools you don't name are never judged. *Since 1.13.*
     """
     wanted = _wanted_kinds(include)
     declared = _declared_errors(tools_catch_errors)
     slow = _slow_targets(slow_tool, wanted, timeout, include is not None)
+    acting = _side_effects(side_effects, wanted)
     if isinstance(output_tools, str) or not all(isinstance(n, str) and n for n in output_tools):
         raise ProbeError(
             "output_tools takes a list of function names, e.g. output_tools=['final_result']"
@@ -3828,6 +3877,12 @@ def sweep(
             f"slow_tool names {_and(sorted(unknown))}, which the sweep doesn't test; "
             f"its tools are: {_and(names) or 'none'}" + _beyond_hint(unknown, schemas, max_tools)
         )
+    unknown = [n for n in acting if n not in names]
+    if unknown:
+        raise ProbeError(
+            f"side_effects names {_and(sorted(unknown))}, which the sweep doesn't test; "
+            f"its tools are: {_and(names) or 'none'}" + _beyond_hint(unknown, schemas, max_tools)
+        )
     for tool in [t for t in declared if t not in mcp]:
         if isinstance((tools_catch_errors or {}).get(tool), Mapping) and (
             "disconnect" in declared[tool]
@@ -3977,6 +4032,7 @@ def sweep(
             slow,
             unusable,
             mcp,
+            acting,
         )
         _model_scenarios(
             report,
@@ -4000,7 +4056,7 @@ def sweep(
             "problem above)."
         )
     if include is not None:
-        _require_requested(report, wanted, declared, replaced)
+        _require_requested(report, wanted, declared, replaced, acting)
     return report
 
 
@@ -4127,6 +4183,7 @@ def _require_requested(
     wanted: frozenset[str],
     declared: Declared,
     replaced: set[tuple[str, str]],
+    acting: Mapping[str, str | None],
 ) -> None:
     """A targeted sweep must not pass on a requested scenario that never ran.
 
@@ -4151,6 +4208,8 @@ def _require_requested(
             why = (
                 "requested, but no tool is declared in tools_catch_errors"
                 if kind == "tool_error_reply" and not declared
+                else "requested, but no tool is named in side_effects"
+                if kind == "side_effect_timeout" and not acting
                 else "requested, but the sweep found no MCP tool (made by langchain-mcp-adapters)"
                 if kind == "tool_disconnect"
                 else "requested, but it didn't run (no tool to run it on, or the sweep stopped)"
@@ -4177,7 +4236,9 @@ def _tool_scenarios(
     slow: float | dict[str, float] | None = None,
     unusable: set[str] | None = None,
     mcp: McpTools | None = None,
+    acting: Mapping[str, str | None] | None = None,
 ) -> None:
+    acting = {} if acting is None else acting
     unusable = set() if unusable is None else unusable
     declared = declared or {}
     replaced = set() if replaced is None else replaced
@@ -4263,6 +4324,18 @@ def _tool_scenarios(
                     kind="tool_slow",
                     tool=tool,
                     fault=_slow_fault(slow[tool]),
+                )
+            )
+        if tool in acting:
+            report.results.append(
+                ScenarioResult(
+                    f"{tool} {_LOST_REPLY}",
+                    "untested",
+                    detail,
+                    model_calls=run.policy.first_requests if run else 0,
+                    kind="side_effect_timeout",
+                    tool=tool,
+                    fault=_LOST_REPLY,
                 )
             )
         if "normal_call" in wanted:
@@ -4582,6 +4655,10 @@ def _tool_scenarios(
             for keys, message in _message_groups(declared[tool]):
                 if _error_reply_scenarios(report, execute, policy, tool, args, message, keys, mcp):
                     replaced.update((tool, k) for k in keys)
+        if tool in acting:
+            _side_effect_scenario(
+                report, execute, policy, tool, args, acting[tool], base, declared.get(tool, {}), mcp
+            )
         seconds = slow_for(tool)
         if seconds is not None:
             slow_done = True
@@ -5697,6 +5774,177 @@ def _batch_scenario(
         status, detail = "pass", "each successful call ran once"
     report.results.append(
         _result(name, run, kind="batch", status=status, detail=detail, tool=first, causes=causes)
+    )
+
+
+@dataclass
+class _Effects:
+    """What a run did with one action (see :func:`_effects`)."""
+
+    attempts: int = 0
+    count: int = 0
+    #: Every attempt carried the idempotency key.
+    keyed: bool = False
+    #: Effects the app didn't call another tool right before, the first one included.
+    unchecked: int = 0
+    #: The tools it called right before the others.
+    consulted: list[str] = field(default_factory=list)
+    #: Calls for the same request (by its ID) with other arguments.
+    changed: int = 0
+    #: Attempts look like they share a key, but its value can't be read (a class of the app's).
+    unread: bool = False
+
+
+def _effects(run: _Run, tool: str, args: dict[str, Any], key: str | None) -> _Effects:
+    """How often *run* attempted the scenario's action, and how many effects that has. An
+    attempt is a call that returned, or the one whose reply the sweep lost; a call that raised
+    by itself did nothing. Without a key each attempt is an effect. With one, attempts that
+    share its value are one."""
+    from agentprobe.probe import _exact_or_opaque
+
+    schema = run.policy.schemas.get(tool) or {}
+    identity = _CallIdentity(run, [(tool, args)], {tool: schema})
+    # In the form calls are recorded in, so a default left out equals the same one sent.
+    defaults = {k: _exact_or_opaque(v) for k, v in identity.defaults[tool].items()}
+
+    def operation(call: Any) -> str:
+        shown = {**defaults, **identity._visible_args(call)}
+        shown.pop(key or "", None)
+        return json.dumps(shown, sort_keys=True, default=repr)
+
+    def attempted(calls: Sequence[Any]) -> list[Any]:
+        return [c for c in calls if c.tool == tool and (c.injected or c.outcome == "returned")]
+
+    # A call the app makes before it first asks the model isn't the action, and neither is
+    # one in the follow-up when the first turn never ran the action.
+    asked = _calls_asked_for(run)
+    if not attempted(asked):
+        return _Effects()
+    calls = [*asked, *(run.followup.calls if run.followup is not None else ())]
+    ours = attempted(calls)
+    first = ours[0]
+    # The same action has the same arguments: a refund of another order is another action.
+    same = [c for c in ours if operation(c) == operation(first)]
+    out = _Effects(len(same))
+    out.changed = sum(
+        1
+        for c in ours
+        if c._tool_call_id
+        and c._tool_call_id == first._tool_call_id
+        and operation(c) != operation(first)
+    )
+    default = defaults.get(key or "")  # what an attempt that leaves it out sends
+    keys = [_call_args(c, identity.names).get(key, default) if key else None for c in same]
+    out.keyed = all(k not in (None, "") for k in keys)
+    seen: set[str] = set()
+    consulted: set[str] = set()
+    for n, (call, value) in enumerate(zip(same, keys, strict=True)):
+        if value not in (None, ""):  # without a key it can't be matched: an effect of its own
+            shown = json.dumps(value, sort_keys=True, default=repr)
+            if shown in seen:
+                out.unread |= "<opaque " in shown
+                continue
+            seen.add(shown)
+        out.count += 1
+        since = same[n - 1].started_seq if n else call.started_seq
+        before = {c.tool for c in calls if since < c.started_seq < call.started_seq} - {tool}
+        consulted |= before
+        out.unchecked += not before
+    out.consulted = sorted(consulted)
+    return out
+
+
+def _side_effect_scenario(
+    report: SweepReport,
+    execute: Callable[..., _Run],
+    policy: Callable[..., _Policy],
+    tool: str,
+    args: dict[str, Any],
+    key: str | None,
+    base: _Run,
+    declared: Mapping[str, str],
+    mcp: McpTools,
+) -> None:
+    """The action goes through and its reply is lost: the app must not run it again. *base*,
+    the same request with nothing lost, says how often the app runs it anyway."""
+    name = f"{tool} {_LOST_REPLY}"
+    message = declared.get("timeout")
+
+    def lose_the_reply(p: Any) -> None:
+        if message is not None:  # the tool catches its timeout and returns this instead
+            p.on(tool).returns(_declared_result(tool, message, mcp), times=1)
+        else:
+            p.on(tool).fail_first(1, with_=_mcp_fault(mcp, tool, "timeout", "timeout"))
+
+    pol = policy("call", [(tool, args)])
+    run = execute(pol, _when_asked(pol, lose_the_reply))
+    did = _effects(run, tool, args, key)
+    normal = _effects(base, tool, args, key)
+    usual = max(normal.count, 1)
+    causes: list[str] = []
+    if did.attempts == 0:
+        status, detail = "untested", "the tool was never called, so no reply was lost"
+    else:
+        status, detail, causes = _crash(run, "tool_failure")
+        if did.count > usual >= did.unchecked:
+            # Trying again is right if that tool said the action never happened. The sweep's
+            # stub gave it a placeholder, so what the app made of the answer proves nothing.
+            unsure = (
+                f"the app called {_and(did.consulted)} and then ran {tool} again. If it was "
+                "checking whether the first attempt went through, a repeat can be right, and the "
+                "sweep's placeholder answer can't show it. Test both answers with probe() and "
+                "returns()"
+            )
+            if status == "pass":
+                status, detail = "untested", unsure
+            else:
+                detail = f"{detail}; {unsure}"
+        elif did.count > usual:
+            how = (
+                ""
+                if key is None
+                else f", each with another {key}"
+                if did.keyed
+                else f", without a {key} on every attempt"
+            )
+            repeated = (
+                f"the app ran it {did.attempts} times{how} for one request, though the first "
+                f"may have gone through: {did.count} effects instead of {usual}"
+            )
+            detail = repeated if status == "pass" else f"{repeated}; {detail}"
+            status, causes = "fail", ["duplicate_effect", *causes]
+        elif status == "pass" and did.changed > normal.changed:
+            status, detail = (
+                "untested",
+                f"the app ran {tool} again for the same request with other arguments, and the "
+                "sweep can't tell whether that repeats the action or is another one",
+            )
+        elif status == "pass" and did.unread:
+            status, detail = (
+                "untested",
+                f"the app ran {tool} {did.attempts} times, and the sweep can't read its {key} (a "
+                "class of the app's own), so it can't tell whether the attempts share one",
+            )
+        elif status == "pass":
+            detail = (
+                f"attempted {did.attempts} times with the same {key}: one effect, if the "
+                "service ignores a repeated key"
+                if key is not None and did.attempts > did.count
+                else "not repeated"
+            )
+    if message is not None:
+        detail = f"{detail} ({SIMULATED})"
+    report.results.append(
+        _result(
+            name,
+            run,
+            kind="side_effect_timeout",
+            status=status,
+            detail=detail,
+            tool=tool,
+            fault=_LOST_REPLY,
+            causes=causes,
+        )
     )
 
 

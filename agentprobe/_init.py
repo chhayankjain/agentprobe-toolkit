@@ -67,7 +67,7 @@ def parser() -> argparse.ArgumentParser:
 
 #: The first release with ``agentprobe sweep`` and each of its options: a workflow that
 #: pins an older release can't run the command.
-SINCE = {"sweep": (1, 12, 0), "--extra-tool-args": (1, 12, 0)}
+SINCE = {"sweep": (1, 12, 0), "--extra-tool-args": (1, 12, 0), "--side-effects": (1, 13, 0)}
 
 
 def flag(name: str, value: str) -> list[str]:
@@ -92,6 +92,7 @@ def sweep_args(args: argparse.Namespace) -> list[str]:
         ("--tools", args.tools),
         ("--tools-catch-errors", args.tools_catch_errors),
         ("--overrides", args.overrides),
+        ("--side-effects", args.side_effects),
     ):
         for v in values:
             options += flag(name, v)
@@ -122,6 +123,7 @@ def too_old(version: str, args: argparse.Namespace) -> str | None:
     """What the pinned *version* can't run of this command, or None."""
     have = _release(version)
     need = [SINCE["sweep"]] + ([SINCE["--extra-tool-args"]] if args.extra_tool_args else [])
+    need += [SINCE["--side-effects"]] if args.side_effects else []
     first = max(need)
     if have is None or have >= first:
         return None
