@@ -359,6 +359,26 @@ def test_a_run_that_does_not_finish_stops_the_sweep():
     time.sleep(0.6)  # let the straggler finish (its later calls are refused meanwhile)
 
 
+def test_the_hang_row_counts_tool_calls_made_before_the_timeout():
+    import time
+
+    def slow_after_a_tool_call(question: str) -> str:
+        messages = [HumanMessage(question)]
+        reply = _NAIVE_MODEL.invoke(messages)
+        for call in reply.tool_calls:
+            tool_ = {t.name: t for t in TOOLS}[call["name"]]
+            messages.append(ToolMessage(tool_.invoke(call["args"]), tool_call_id=call["id"]))
+        if reply.tool_calls:
+            time.sleep(2)
+        return "late"
+
+    report = sweep(slow_after_a_tool_call, "Where is order 42?", timeout=1.0)
+    hang = [r for r in report.results if r.kind == "hang"]
+    assert len(hang) == 1
+    assert hang[0].tool_calls == 1
+    time.sleep(1.2)
+
+
 CAPTURED = order_status.func  # a reference taken before any sweep: not covered
 
 

@@ -736,6 +736,7 @@ def sweep(
                 "untested" if past else "fail",
                 f"{_kept_detail(past)}, and {detail}" if past else detail,
                 model_calls=pol.first_requests,
+                tool_calls=len(stopped.first.calls) if stopped is not None else 0,
                 kind="hang",
                 causes=[] if past else ["hang"],
             )
