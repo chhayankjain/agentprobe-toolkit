@@ -35,6 +35,7 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import keyword
 import os
 import pathlib
 import re
@@ -90,6 +91,7 @@ from agentprobe._sweep.report import (
     _REDACTOR,
     SWEEP_SCHEMA_VERSION,
     ScenarioResult,
+    SweepCall,
     SweepReport,
     _descriptor as _descriptor,
 )
@@ -289,6 +291,33 @@ def _is_pytest() -> bool:
     path = pathlib.Path(sys.argv[0] if sys.argv else "")
     return path.name in ("pytest", "py.test") or (
         path.name == "__main__.py" and path.parent.name == "pytest"
+    )
+
+
+def _sweep_call(
+    agent: Any, tools_from: Sequence[str], include: Sequence[str] | None, options: dict[str, bool]
+) -> SweepCall | None:
+    """How a test would call this sweep, or None when it couldn't import *agent* by name."""
+    name = getattr(agent, "__name__", None)
+    module = getattr(agent, "__module__", None)
+    if not isinstance(name, str) or not name.isidentifier() or not isinstance(module, str):
+        return None
+    if getattr(sys.modules.get(module), name, None) is not agent:
+        return None  # a closure, a lambda, a method or a decorated stand-in
+    if module == "__main__":
+        main = sys.modules[module]
+        # ``python -m package.agent`` knows the module's full name, a script only its file's.
+        module = getattr(getattr(main, "__spec__", None), "name", None) or (
+            pathlib.Path(getattr(main, "__file__", None) or "").stem
+        )
+    if not all(part.isidentifier() and not keyword.iskeyword(part) for part in module.split(".")):
+        return None
+    return SweepCall(
+        module,
+        name,
+        tuple(tools_from),
+        tuple(option for option, used in options.items() if used),
+        None if include is None else frozenset(include),
     )
 
 
@@ -615,6 +644,29 @@ def sweep(
     if extra_tool_args:
         runner.check_registry_bindings()
     report = SweepReport(tools=[])
+    if not _is_pytest():
+        report._call = _sweep_call(
+            agent,
+            tools_from,
+            include,
+            {
+                "tools": tools is not None,
+                "max_tools": max_tools != 5,
+                "max_model_calls": max_model_calls != 25,
+                "over_budget": over_budget != "warn",
+                "loop_cap": loop_cap != 60,
+                "session": session is not None,
+                "followup": not followup,
+                "timeout": timeout != _DEFAULT_SWEEP_TIMEOUT,
+                "overrides": bool(overrides),
+                "text_reply": text_reply is not None,
+                "tools_catch_errors": bool(tools_catch_errors),
+                "slow_tool": slow_tool is not None,
+                "output_tools": bool(output_tools),
+                "extra_tool_args": bool(extra_tool_args),
+                "side_effects": bool(side_effects),
+            },
+        )
     report._faults_asked = bool(wanted & {*_RAISING_KINDS, "tool_error_reply"})
     report._faulted = []
     runner.find_other_references()

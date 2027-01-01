@@ -503,6 +503,7 @@ def _child(args: argparse.Namespace) -> int:
     note = _blocked_note(args._proxies, include_spawns=False)
     if note:
         report.notes.append(note)
+    report._call = None  # the `agentprobe init` line below keeps the sweep instead
     text, hint = str(report), "Per-scenario table: print(report.table())"
     if args.table:
         text = text.replace(f"\n\n{hint}", "")

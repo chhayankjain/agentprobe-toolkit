@@ -80,6 +80,50 @@ class ScenarioResult:
             self.followup = _REDACTOR.text(self.followup)
 
 
+@dataclass(frozen=True)
+class SweepCall:
+    """What a test needs to run the same sweep again."""
+
+    module: str
+    agent: str
+    tools_from: tuple[str, ...] = ()
+    #: Names of the other options the caller set. Their values may be private.
+    options: tuple[str, ...] = ()
+    include: frozenset[str] | None = None
+
+
+def _keep_fixed(call: SweepCall, failures: Sequence[ScenarioResult]) -> list[str]:
+    """A pytest test that runs only the scenarios that failed, to paste into the project.
+    The question is left out, since it may be private. Empty when the caller already runs
+    just these scenarios, when none of them can be asked for on its own, and when a name in
+    it looks like a secret: a report doesn't print one, and the test wouldn't work without."""
+    found = {r.kind for r in failures}
+    kinds = [k for k in SCENARIO_KINDS if k in found]
+    if not kinds or call.include == frozenset(kinds):
+        return []
+    test = "test_sweep_findings_stay_fixed"
+    # An agent with a name the test uses itself is imported as something else.
+    agent = "agent" if call.agent in ("sweep", test) else call.agent
+    args = [agent, '"your question"', f"include={json.dumps(kinds)}"]
+    if call.tools_from:
+        args.append(f"tools_from={json.dumps(list(call.tools_from))}")
+    lines = [
+        "Once it's fixed, keep it fixed: this test runs only the scenarios that failed.",
+        "",
+        "    from agentprobe.sweep import sweep",
+        f"    from {call.module} import {call.agent}"
+        + (" as agent" if agent != call.agent else ""),
+        "",
+        f"    def {test}():",
+        "        sweep(",
+        *(f"            {arg}," for arg in args),
+        "        ).assert_ok()",
+    ]
+    if call.options:
+        lines += ["", f"Pass the same {_and([f'{o}=' for o in call.options])} too."]
+    return [] if any(_REDACTOR.text(line) != line for line in lines) else lines
+
+
 @dataclass
 class SweepReport:
     tools: list[str]
@@ -110,6 +154,9 @@ class SweepReport:
     #: whatever the verdict). None for a report saved before schema 1.1.
     _faults_asked: bool | None = field(default=None, repr=False, compare=False)
     _faulted: list[str] | None = field(default=None, repr=False, compare=False)
+    #: How to call this sweep again, for :func:`_keep_fixed`. None in a loaded report, in
+    #: pytest (the test is already there) and for the command line, which prints its own.
+    _call: SweepCall | None = field(default=None, repr=False, compare=False)
 
     def _tools_header(self, empty: str) -> str:
         shown = (
@@ -311,6 +358,9 @@ class SweepReport:
         for note in self.notes:
             lines.append("")
             lines.append(f"Note: {_REDACTOR.text(note)}")
+        if self._call is not None and (test := _keep_fixed(self._call, self.failures)):
+            lines.append("")
+            lines.extend(test)
         lines.append("")
         lines.append("Per-scenario table: print(report.table())")
         return "\n".join(lines)

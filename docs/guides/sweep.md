@@ -394,6 +394,12 @@ def test_a_looping_model_is_stopped():
     sweep(chat, "Where is order 42?", include=["stuck"]).assert_ok()
 ```
 
+You don't have to write it yourself. When a sweep you run from a script finds failures, `print(report)`
+ends with this test, filled in with your agent, your `tools_from=` and the scenarios that failed. Add your
+question and paste it into your tests. *Since 1.13.* It's left out when the test couldn't import your
+agent by name, such as a lambda or a function defined inside another one. `agentprobe sweep` prints an
+[`agentprobe init`](#try-it-from-the-command-line) line instead.
+
 The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
 `stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply`, `tool_slow`, `side_effect_timeout` and `stopped_request` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
