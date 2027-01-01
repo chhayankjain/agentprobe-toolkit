@@ -507,3 +507,44 @@ def test_keys_the_sweep_cannot_read_are_not_called_the_same() -> None:
     row = _row(_app(call, [KEYED]), {"keyed_refund": "key"})
     assert row.status == "untested"
     assert "can't read" in row.detail
+
+
+class _Order:
+    """An app's own argument type: the sweep can't read which order it holds."""
+
+    def __init__(self, order: str) -> None:
+        self.order = order
+
+    def __str__(self) -> str:
+        return self.order
+
+
+@pytest.mark.parametrize("second", ["42", "another"])
+def test_actions_the_sweep_cannot_tell_apart_are_not_called_duplicates(second: str) -> None:
+    def call(args: dict[str, Any]) -> str:
+        try:
+            return _once({"order": _Order("42")})
+        except TimeoutError:
+            return _once({"order": _Order(second)})
+
+    row = _row(_app(call))
+    assert (row.status, row.causes) == ("untested", []), row
+    assert "can't read" in row.detail and "arguments" in row.detail
+
+
+def test_the_same_key_settles_it_when_the_other_arguments_cannot_be_read() -> None:
+    def call(args: dict[str, Any]) -> str:
+        return _again({"order": _Order("42"), "key": "k"})
+
+    row = _row(_app(call, [KEYED]), {"keyed_refund": "key"})
+    assert row.status == "pass" and "one effect" in row.detail, row
+
+
+def test_an_action_that_always_runs_twice_is_not_called_one_effect() -> None:
+    def deposit_and_rest(args: dict[str, Any]) -> str:
+        _again({**args, "key": "deposit"})
+        return _once({**args, "key": "rest"})
+
+    row = _row(_app(deposit_and_rest, [KEYED]), {"keyed_refund": "key"})
+    assert row.status == "pass" and "3 times" in row.detail, row
+    assert "one effect" not in row.detail and "2 effects" in row.detail, row

@@ -427,6 +427,7 @@ sweep(chat, "Refund order 42", side_effects={"refund": "idempotency_key"})
 | tries again with no key, or with a new one | **fail** (`duplicate_effect`) |
 | calls another tool first (a status check), then tries again | not tested |
 | runs the same tool call (same ID) again with other arguments | not tested |
+| tries again with no key, or with a new one, and with an argument of its own class, which the sweep can't read | not tested |
 
 A call with other arguments and no tool-call ID to match counts as another action: a plain function called
 for another order is another refund.

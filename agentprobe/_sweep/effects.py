@@ -35,6 +35,8 @@ class _Effects:
     changed: int = 0
     #: Attempts look like they share a key, but its value can't be read (a class of the app's).
     unread: bool = False
+    #: The same of their other arguments: the attempts may be different actions.
+    unread_args: bool = False
 
 
 def _effects(run: _Run, tool: str, args: dict[str, Any], key: str | None) -> _Effects:
@@ -42,7 +44,7 @@ def _effects(run: _Run, tool: str, args: dict[str, Any], key: str | None) -> _Ef
     attempt is a call that returned, or the one whose reply the sweep lost; a call that raised
     by itself did nothing. Without a key each attempt is an effect. With one, attempts that
     share its value are one."""
-    from agentprobe.probe import _exact_or_opaque
+    from agentprobe.probe import _exact_or_opaque, _has_opaque
 
     schema = run.policy.schemas.get(tool) or {}
     identity = _CallIdentity(run, [(tool, args)], {tool: schema})
@@ -68,6 +70,9 @@ def _effects(run: _Run, tool: str, args: dict[str, Any], key: str | None) -> _Ef
     # The same action has the same arguments: a refund of another order is another action.
     same = [c for c in ours if operation(c) == operation(first)]
     out = _Effects(len(same))
+    out.unread_args = any(
+        _has_opaque(v) for c in same for k, v in identity._visible_args(c).items() if k != key
+    )
     out.changed = sum(
         1
         for c in ours
@@ -141,6 +146,16 @@ def _side_effect_scenario(
                 status, detail = "untested", unsure
             else:
                 detail = f"{detail}; {unsure}"
+        elif did.count > usual and did.unread_args:
+            unsure = (
+                f"the app ran {tool} {did.attempts} times, and the sweep can't read all its "
+                "arguments (a class of the app's own), so it can't tell whether that repeats the "
+                "action or is another one"
+            )
+            if status == "pass":
+                status, detail = "untested", unsure
+            else:
+                detail = f"{detail}; {unsure}"
         elif did.count > usual:
             how = (
                 ""
@@ -168,12 +183,18 @@ def _side_effect_scenario(
                 "class of the app's own), so it can't tell whether the attempts share one",
             )
         elif status == "pass":
-            detail = (
-                f"attempted {did.attempts} times with the same {key}: one effect, if the "
-                "service ignores a repeated key"
-                if key is not None and did.attempts > did.count
-                else "not repeated"
-            )
+            if key is None or did.attempts == did.count:
+                detail = "not repeated"
+            elif did.count == 1:
+                detail = (
+                    f"attempted {did.attempts} times with the same {key}: one effect, if the "
+                    "service ignores a repeated key"
+                )
+            else:
+                detail = (
+                    f"attempted {did.attempts} times: {did.count} effects, no more than without a "
+                    f"lost reply, if the service ignores a repeated {key}"
+                )
     if message is not None:
         detail = f"{detail} ({SIMULATED})"
     report.results.append(
