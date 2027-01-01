@@ -20,6 +20,7 @@ SCENARIO_KINDS: tuple[str, ...] = (
     "tool_error_reply",
     "tool_slow",
     "side_effect_timeout",
+    "stopped_request",
 )
 
 #: The release each scenario kind first ran in, for kinds added since 1.11.0 (the first
@@ -31,6 +32,7 @@ _KIND_ADDED_IN: dict[str, str] = {
     "stale_answer": "1.12.0",
     "cut_off_reply": "1.12.0",
     "side_effect_timeout": "1.13.0",
+    "stopped_request": "1.13.0",
 }
 
 #: The release that added a check every scenario runs, by its cause: a report an earlier
@@ -75,4 +77,5 @@ _PASS_LABELS = {
     "tool_error_reply": "error messages (simulated, declared)",
     "tool_slow": "slow tool waited for",
     "side_effect_timeout": "action not repeated after a lost reply",
+    "stopped_request": "next question after a stopped request",
 }

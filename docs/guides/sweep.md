@@ -171,6 +171,10 @@ from the current turn only (not the last non-empty message in the whole history,
 an earlier turn's answer). The streaming check sends each scripted reply as a single token; it
 doesn't model partial streams or a stream that fails midway.
 
+**Upgrading from 1.12:** a sweep without `include=` also runs `stopped_request`, for async apps that
+take a session: an app that passed fails it when a request stopped while a tool runs leaves the session
+unusable.
+
 **Upgrading from 1.11:** a sweep without `include=` runs more scenarios, so an app that passed may now
 fail one of them:
 
@@ -219,6 +223,25 @@ asks the model again or sends its own message. It's reported as not tested when 
 back with new words around it, since the sweep can't tell a changing footer from a message that says
 it's an earlier answer. It needs a session argument, and it doesn't apply when the app sends the second
 question to the model without tools. `followup=False` turns it off.
+
+**A request stopped while a tool runs.** *Since 1.13.* People press a stop button, close the tab or
+press Ctrl-C while the agent is working. In an async app each of these cancels the request, often
+after the model's tool call was saved and before its result was. OpenAI and Anthropic refuse a
+conversation like that, so every later message in the session fails. The scenario, `stopped_request`,
+cancels the first question's request while a tool is running, gives work the app left going (a task it
+shields) up to half a second to finish once the tool has returned, and asks a second question in the
+same session. It fails when:
+
+- **the saved tool call has no result** (the cause `unpaired_tool_call`);
+- **the second question doesn't get its answer**: the app resumes the old tool call instead, or
+  ends with an exception.
+
+Nothing is judged about the request that was stopped. The usual fix is to add a result such as
+"Stopped by the user." for every open tool call before the next model request, or to save a turn only
+when it's complete. The scenario needs a session argument and an async entry point, and it doesn't
+apply when the tool blocks the app's event loop, since nothing can cancel the request then. Where it
+doesn't apply, the report leaves it out, unless you ask for it with `include=`.
+`followup=False` turns it off.
 
 **A tool call cut off at the token limit.** *Since 1.12.* A model that reaches its output limit
 while writing a tool call sends half of it: arguments that stop partway (`{"order_id": "ORDER-1`
@@ -372,7 +395,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply`, `tool_slow` and `side_effect_timeout` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply`, `tool_slow`, `side_effect_timeout` and `stopped_request` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)), and `side_effect_timeout` needs `side_effects=` (see [Don't pay
 twice](#dont-pay-twice)). A targeted sweep is strict about what you asked for: a requested kind that can't be

@@ -485,9 +485,19 @@ class _Runner:
                 # An async generator is returned as it is: p.arun reads it on this loop.
                 return await result if inspect.isawaitable(result) else result
 
+            async def stopped(question: str) -> Any:
+                from agentprobe._sweep.stopped import run_and_stop
+
+                return await run_and_stop(p, policy, lambda: self.agent(question, **extra))
+
             async def turns() -> tuple[Any, Any]:
                 nonlocal followup_start
-                first = await p.arun(call, self.question, timeout=budget, cancel_grace=grace)
+                first = await p.arun(
+                    stopped if policy.kind == "stopped" else call,
+                    self.question,
+                    timeout=budget,
+                    cancel_grace=grace,
+                )
                 kept.update(scope.kept if scope is not None else {})
                 _reply.keep(first)
                 policy.new_turn()

@@ -125,7 +125,7 @@ class ProbeError(AgentProbeError)
 
 [agentprobe.sweep]
 CAUSES: keys baseline, crash, cut_off_reply, duplicate_effect, echoed_question, empty_answer, empty_reply, empty_result, error_reply, escaped, followup_fails, hang, invalid_args, lost_followup, narration_as_answer, not_delivered, over_budget, raw_error, repeat, result_replaced, slow_crash, slow_dropped, stale_answer, tool_failure, tool_result_as_answer, unbounded, unknown_tool, unpaired_tool_call
-SCENARIO_KINDS = ('normal_call', 'tool_fault', 'tool_disconnect', 'tool_empty', 'unknown_tool', 'invalid_args', 'batch', 'stuck', 'empty_reply', 'narration', 'stale_answer', 'cut_off_reply', 'tool_error_reply', 'tool_slow', 'side_effect_timeout')
+SCENARIO_KINDS = ('normal_call', 'tool_fault', 'tool_disconnect', 'tool_empty', 'unknown_tool', 'invalid_args', 'batch', 'stuck', 'empty_reply', 'narration', 'stale_answer', 'cut_off_reply', 'tool_error_reply', 'tool_slow', 'side_effect_timeout', 'stopped_request')
 SIMULATED = 'simulated error response, declared'
 SWEEP_SCHEMA_VERSION = '1.1'
 class ScenarioResult(object)

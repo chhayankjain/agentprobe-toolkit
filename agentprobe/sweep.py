@@ -118,6 +118,7 @@ from agentprobe._sweep.script import (
     SIMULATED,
     STUB_RESULT as STUB_RESULT,
 )
+from agentprobe._sweep.stopped import _stopped_scenario
 from agentprobe._sweep.tool_scenarios import _tool_scenarios
 from agentprobe._sweep.words import _UNVERIFIED as _UNVERIFIED, _and, _some
 from agentprobe._text import exc_text
@@ -991,6 +992,19 @@ def sweep(
             unusable,
             mcp,
         )
+        if "stopped_request" in wanted:
+            usable = sorted(t for t in covered if t not in unusable) or sorted(covered)
+            _stopped_scenario(
+                report,
+                execute,
+                policy,
+                agent,
+                usable,
+                args_for,
+                runner.followup,
+                include is not None,
+                timeout,
+            )
     except _Stop:
         report.notes.append(
             "the sweep stopped early; scenarios after the stop didn't run (see the first "
