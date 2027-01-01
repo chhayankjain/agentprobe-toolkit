@@ -474,7 +474,7 @@ class _Runner:
             rules(p)
         kept: dict[str, str] = {}
         if _runs_async(self.agent):
-            from agentprobe.probe import _finite_number
+            from agentprobe._probe.checks import _finite_number
 
             budget = _finite_number("timeout", self.timeout, low=0.0)
             grace = 1.0

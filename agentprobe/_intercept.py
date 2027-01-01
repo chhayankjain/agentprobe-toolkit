@@ -1371,7 +1371,7 @@ def _resolve_tool(name: str, tool: Any) -> tuple[str, Any, Any]:
 
 
 def _instrument(tool: Any) -> None:
-    from agentprobe.probe import _WRAPPED_MARK
+    from agentprobe._probe.tools import _WRAPPED_MARK
 
     # The scope of the code creating or calling the tool (so a tool made by work that
     # outlived its block is refused too), else the active block.

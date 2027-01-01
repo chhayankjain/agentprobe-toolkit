@@ -181,7 +181,7 @@ def visible(text: str) -> str:
 def unreadable(result: Any) -> str | None:
     """The type of what the agent returned, when it is an object that shows no text at all:
     its answer is only Python's ``<Thing object at 0x...>``."""
-    from agentprobe.probe import _answer_parts
+    from agentprobe._probe.answer import _answer_parts
 
     source = _answer_parts(getattr(result, "raw_output", None))[1]
     kind = type(source)
@@ -292,7 +292,7 @@ def _packed(text: str) -> str:
 
 def _value(result: Any) -> Any:
     """What the agent returned: its text, or the value its text was made from with str()."""
-    from agentprobe.probe import _answer_parts
+    from agentprobe._probe.answer import _answer_parts
 
     kept = getattr(result, "__dict__", {}).get(_KEPT)
     if kept is not None:

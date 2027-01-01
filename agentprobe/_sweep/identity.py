@@ -70,7 +70,7 @@ class _CallIdentity:
         return exact if shown is None else {k: v for k, v in exact.items() if k in shown}
 
     def _matches(self, call: Any, tool: str, args: dict[str, Any]) -> bool:
-        from agentprobe.probe import _exact_or_opaque
+        from agentprobe._probe.values import _exact_or_opaque
 
         if call.tool != tool:
             return False

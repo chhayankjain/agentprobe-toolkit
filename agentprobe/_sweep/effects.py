@@ -44,7 +44,7 @@ def _effects(run: _Run, tool: str, args: dict[str, Any], key: str | None) -> _Ef
     attempt is a call that returned, or the one whose reply the sweep lost; a call that raised
     by itself did nothing. Without a key each attempt is an effect. With one, attempts that
     share its value are one."""
-    from agentprobe.probe import _exact_or_opaque, _has_opaque
+    from agentprobe._probe.values import _exact_or_opaque, _has_opaque
 
     schema = run.policy.schemas.get(tool) or {}
     identity = _CallIdentity(run, [(tool, args)], {tool: schema})
