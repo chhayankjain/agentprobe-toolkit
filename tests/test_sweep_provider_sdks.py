@@ -521,6 +521,42 @@ def test_streaming_responses_are_served():
             assert response.parse().content[0].text == "ok"
 
 
+@pytest.mark.parametrize("with_tool", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+def test_openai_chat_stream_helper(with_tool, is_async):
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"order_id": {"type": "string"}},
+                    "required": ["order_id"],
+                },
+            },
+        }
+    ]
+    step = script.tool_call("lookup", {"order_id": "42"}) if with_tool else script.reply("ok")
+    ask = {"model": "gpt-4o", "messages": USER, **({"tools": tools} if with_tool else {})}
+
+    def sync():
+        with openai.OpenAI(**DEAD).chat.completions.stream(**ask) as stream:
+            return stream.get_final_completion().choices[0].message
+
+    async def async_call():
+        async with openai.AsyncOpenAI(**DEAD).chat.completions.stream(**ask) as stream:
+            return (await stream.get_final_completion()).choices[0].message
+
+    with probe(enforce=False) as p, _intercepted(p, step):
+        message = asyncio.run(async_call()) if is_async else sync()
+    if with_tool:
+        assert message.tool_calls[0].function.name == "lookup"
+        assert json.loads(message.tool_calls[0].function.arguments) == {"order_id": "42"}
+    else:
+        assert message.content == "ok"
+
+
 @pytest.mark.parametrize("sdk", ["anthropic", "openai"])
 def test_an_sdk_whose_transport_moved_is_an_error_not_a_leak(sdk, monkeypatch):
     base = importlib.import_module(f"{sdk}._base_client")

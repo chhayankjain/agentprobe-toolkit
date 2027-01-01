@@ -1037,6 +1037,16 @@ def _endless(scope: Any) -> EndlessStreamError:
     )
 
 
+class _StreamResponse:
+    """The in-memory stream has no transport to release on SDK context exit."""
+
+    def close(self) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+
 class _Stream:
     """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers. As with a
     real one, each chunk is read once: iterating a finished stream again gives nothing.
@@ -1047,6 +1057,7 @@ class _Stream:
 
     def __init__(self, chunks: list[Any]) -> None:
         self._chunks = chunks
+        self.response = _StreamResponse()
         self._next = 0
         self._empty_reads = 0
         self._scope = current_scope()
