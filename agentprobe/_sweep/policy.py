@@ -306,6 +306,11 @@ class _Policy:
         self.first_turn_emptied = False
         #: The stale-answer scenario: the follow-up question's empty reply was served.
         self.followup_emptied = False
+        #: The stopped-request scenario: the sweep cancelled the first question's request.
+        self.stopped = False
+        #: How long its tool runs if nothing stops it, in seconds: a tool in a worker thread
+        #: can't be stopped. Half as long, at most, is then left to work the app shields.
+        self.stop_wait = 1.0
         #: A request without tools got ``text_reply`` during the follow-up question: finding
         #: that text in the reply doesn't show it's an old one.
         self.text_reply_in_followup = False

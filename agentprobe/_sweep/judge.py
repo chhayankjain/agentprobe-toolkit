@@ -75,6 +75,13 @@ def _followup_note(run: _Run) -> str | None:
         return None  # a forced finishing call's output: the app shapes it
     if not _says(str(getattr(run.followup, "answer", "")), FOLLOWUP_REPLY):
         return "the next question reached the model, but its reply wasn't returned"
+    if run.shape is not None:
+        # The reply's own field counts, not a copy in a history returned beside it.
+        reply = _reply.read(
+            run.followup, run.shape, (run.question, run.policy.followup_question, FOLLOWUP_REPLY)
+        )
+        if _blank(run, reply) and not reply.elsewhere:
+            return "the next question reached the model, but the user got an empty reply"
     return None
 
 
@@ -159,7 +166,9 @@ def _result(
             answer=getattr(run.first, "answer", None),
         )
     found = list(causes)
-    if status in ("pass", "warn") and _raw_error_reply(run):
+    if run.policy.stopped:
+        pass  # the user stopped this request: there's no reply to judge
+    elif status in ("pass", "warn") and _raw_error_reply(run):
         status = "fail"
         # Not "recovery unverified": what the user got is known, and it's the raw error.
         detail = (
@@ -531,6 +540,7 @@ def _scenario_label(pol: _Policy) -> str:
         "stale": "model answers one question, then returns an empty reply to the next",
         "cut": "model reply cut off at the token limit inside a tool call",
         "slow": "a slow tool",
+        "stopped": "a request stopped while a tool runs",
     }.get(pol.kind, "a tool scenario")
     tools = _and(list(dict.fromkeys(name for name, _ in pol.calls)))
     return f"{what}, calling {tools}" if tools else what
