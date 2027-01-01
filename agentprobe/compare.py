@@ -234,7 +234,7 @@ def _added_since(kind: str, base: SweepReport) -> bool:
     """*kind* is a scenario AgentProbe added after the version that saved *base*, so that
     version couldn't have run it. Prefer the producer's supported kinds, since a development
     build can share a version with a release. For older reports use the saved version."""
-    from agentprobe.sweep import _KIND_ADDED_IN
+    from agentprobe._sweep.kinds import _KIND_ADDED_IN
 
     if base._supported_kinds is not None:
         return kind in _KIND_ADDED_IN and kind not in base._supported_kinds
@@ -245,7 +245,7 @@ def _added_since(kind: str, base: SweepReport) -> bool:
 
 def _only_new_checks(head: ScenarioResult, base: SweepReport) -> bool:
     """*head* fails, and only on checks added after the release that saved *base*."""
-    from agentprobe.sweep import _CAUSE_ADDED_IN
+    from agentprobe._sweep.kinds import _CAUSE_ADDED_IN
 
     saved = _version(getattr(base, "_agentprobe_version", None))
     if head.status != "fail" or not head.causes or saved is None:

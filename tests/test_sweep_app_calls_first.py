@@ -6,7 +6,6 @@ calls: the sweep must still make them, and a fault that happens once must hit th
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +15,7 @@ pytest.importorskip("langchain_core")
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 
+from agentprobe._sweep import tool_scenarios  # noqa: E402
 from agentprobe.sweep import sweep  # noqa: E402
 from tests.test_intercept import ProviderModel  # noqa: E402
 
@@ -221,15 +221,14 @@ def test_a_one_time_fault_that_never_ran_is_not_counted_as_coverage() -> None:
         reply = ProviderModel().bind_tools([SCHEMA]).invoke([HumanMessage(question)])
         return str(reply.content) or "Sorry, no answer."
 
-    sweep_module = sys.modules["agentprobe.sweep"]
     seen: list[bool] = []
-    real = sweep_module._fault_ran  # type: ignore[attr-defined]
+    real = tool_scenarios._fault_ran
 
     def spy(report: Any, run: Any, tool: str) -> None:
         real(report, run, tool)
         seen.append(tool in report._faulted)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sweep_module, "_fault_ran", spy)
+        patch.setattr(tool_scenarios, "_fault_ran", spy)
         _sweep(agent, include=["tool_error_reply"], **BUSY)
     assert seen == [False, True]  # the one-time message, then the outage on its own lookup

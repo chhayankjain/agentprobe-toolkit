@@ -87,7 +87,9 @@ def heading(title: str, limit: int = 120) -> str:
 def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
     """The sweep report as Markdown: the verdict, the problems found and the usual fix
     for each, then the scenarios that need a look, and every scenario in a collapsed table."""
-    from agentprobe import sweep as s
+    from agentprobe._sweep import report as s
+    from agentprobe._sweep.causes import CAUSES
+    from agentprobe._sweep.words import _UNVERIFIED
 
     results = report.results
     counts = {st: sum(r.status == st for r in results) for st, _ in s._STATUS_WORDS}
@@ -129,7 +131,7 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
         )
     for i, (cause, group) in enumerate(groups.items(), 1):
         # A cause this version doesn't know (a report a later 1.x saved) gets a generic title.
-        name, fix = s.CAUSES.get(
+        name, fix = CAUSES.get(
             cause,
             (
                 f"Problem {cause!r}",
@@ -158,7 +160,7 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
             "Not tested scenarios fail `assert_ok()` until they run, or until you waive them: "
             + code(f"assert_ok(waive={names!r})", 500),
         ]
-    unverified = [r for r in results if r.status == "warn" and r.detail.endswith(s._UNVERIFIED)]
+    unverified = [r for r in results if r.status == "warn" and r.detail.endswith(_UNVERIFIED)]
     if unverified:
         lines += [
             "",

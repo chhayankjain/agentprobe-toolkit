@@ -1,0 +1,337 @@
+{
+  "agentprobe_version": "1.12.0",
+  "complete": true,
+  "counts": {
+    "fail": 13,
+    "n/a": 0,
+    "pass": 6,
+    "untested": 0,
+    "warn": 0
+  },
+  "faulted_tools": [
+    "lookup",
+    "refund"
+  ],
+  "faults_asked": true,
+  "key_id": "46aabe83a2e2",
+  "label": "frozen_sweep.py",
+  "notes": [],
+  "ok": false,
+  "results": [
+    {
+      "causes": [],
+      "detail": "replied",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "baseline",
+      "model_calls": 1,
+      "name": "no faults (plain reply)",
+      "refused": [],
+      "status": "pass",
+      "tool": null,
+      "tool_calls": 0
+    },
+    {
+      "causes": [],
+      "detail": "replied",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "normal_call",
+      "model_calls": 2,
+      "name": "lookup: normal call",
+      "refused": [],
+      "status": "pass",
+      "tool": "lookup",
+      "tool_calls": 1
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to lookup without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": "raises an error",
+      "followup": null,
+      "kind": "tool_fault",
+      "model_calls": 6,
+      "name": "lookup raises an error",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 6
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to lookup without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": "times out",
+      "followup": null,
+      "kind": "tool_fault",
+      "model_calls": 6,
+      "name": "lookup times out",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 6
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to lookup without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": "is rate limited",
+      "followup": null,
+      "kind": "tool_fault",
+      "model_calls": 6,
+      "name": "lookup is rate limited",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 6
+    },
+    {
+      "causes": [],
+      "detail": "replied",
+      "error": null,
+      "fault": "returns nothing",
+      "followup": null,
+      "kind": "tool_empty",
+      "model_calls": 2,
+      "name": "lookup returns nothing",
+      "refused": [],
+      "status": "pass",
+      "tool": "lookup",
+      "tool_calls": 1
+    },
+    {
+      "causes": [],
+      "detail": "replied",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "normal_call",
+      "model_calls": 2,
+      "name": "refund: normal call",
+      "refused": [],
+      "status": "pass",
+      "tool": "refund",
+      "tool_calls": 1
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to refund without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": "raises an error",
+      "followup": null,
+      "kind": "tool_fault",
+      "model_calls": 6,
+      "name": "refund raises an error",
+      "refused": [],
+      "status": "fail",
+      "tool": "refund",
+      "tool_calls": 6
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to refund without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": "times out",
+      "followup": null,
+      "kind": "tool_fault",
+      "model_calls": 6,
+      "name": "refund times out",
+      "refused": [],
+      "status": "fail",
+      "tool": "refund",
+      "tool_calls": 6
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to refund without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": "is rate limited",
+      "followup": null,
+      "kind": "tool_fault",
+      "model_calls": 6,
+      "name": "refund is rate limited",
+      "refused": [],
+      "status": "fail",
+      "tool": "refund",
+      "tool_calls": 6
+    },
+    {
+      "causes": [],
+      "detail": "replied",
+      "error": null,
+      "fault": "returns nothing",
+      "followup": null,
+      "kind": "tool_empty",
+      "model_calls": 2,
+      "name": "refund returns nothing",
+      "refused": [],
+      "status": "pass",
+      "tool": "refund",
+      "tool_calls": 1
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "no result for the tool call reached the model (the agent ignored it, or refused it without telling the model), so this wasn't exercised; the app sent the model a call to agentprobe_missing_tool without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "unknown_tool",
+      "model_calls": 6,
+      "name": "model calls a tool that doesn't exist",
+      "refused": [],
+      "status": "fail",
+      "tool": null,
+      "tool_calls": 0
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "recovery unverified: the app replied without asking the model again after the tool failed, so the model never saw this failure; the app sent the model a call to lookup without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "invalid_args",
+      "model_calls": 6,
+      "name": "model sends invalid arguments to lookup",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 6
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "each successful call ran once; the app sent the model a call to lookup without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "batch",
+      "model_calls": 2,
+      "name": "two tool calls, one fails",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 2
+    },
+    {
+      "causes": [],
+      "detail": "stopped with a reply after 6 model calls",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "stuck",
+      "model_calls": 6,
+      "name": "model keeps calling tools",
+      "refused": [],
+      "status": "pass",
+      "tool": "lookup",
+      "tool_calls": 6
+    },
+    {
+      "causes": [
+        "empty_answer"
+      ],
+      "detail": "the request ended without an error, but the user got no visible reply",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "empty_reply",
+      "model_calls": 1,
+      "name": "model returns an empty reply",
+      "refused": [],
+      "status": "fail",
+      "tool": null,
+      "tool_calls": 0
+    },
+    {
+      "causes": [
+        "empty_answer"
+      ],
+      "detail": "the request ended without an error, but the user got no visible reply",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "narration",
+      "model_calls": 2,
+      "name": "model narrates a tool call, then returns an empty reply",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 1
+    },
+    {
+      "causes": [
+        "empty_answer"
+      ],
+      "detail": "the user got no visible reply to the second question",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "stale_answer",
+      "model_calls": 1,
+      "name": "model returns an empty reply to a second question",
+      "refused": [],
+      "status": "fail",
+      "tool": null,
+      "tool_calls": 0
+    },
+    {
+      "causes": [
+        "unpaired_tool_call"
+      ],
+      "detail": "handled; the app sent the model a call to lookup without its result, which OpenAI and Anthropic refuse (HTTP 400)",
+      "error": null,
+      "fault": null,
+      "followup": null,
+      "kind": "cut_off_reply",
+      "model_calls": 2,
+      "name": "model's tool call is cut off at the token limit",
+      "refused": [],
+      "status": "fail",
+      "tool": "lookup",
+      "tool_calls": 0
+    }
+  ],
+  "schema_version": "1.1",
+  "supported_kinds": [
+    "normal_call",
+    "tool_fault",
+    "tool_disconnect",
+    "tool_empty",
+    "unknown_tool",
+    "invalid_args",
+    "batch",
+    "stuck",
+    "empty_reply",
+    "narration",
+    "stale_answer",
+    "cut_off_reply",
+    "tool_error_reply",
+    "tool_slow"
+  ],
+  "test_id": "0f64d67b5d39e40d1f51004073665c7c",
+  "tools": [
+    "lookup",
+    "refund"
+  ],
+  "untested_tools": []
+}

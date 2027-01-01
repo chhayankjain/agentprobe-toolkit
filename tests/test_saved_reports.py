@@ -117,15 +117,17 @@ def _release(text: str) -> tuple[int, ...]:
 @pytest.mark.parametrize("version", SWEEPS, ids=lambda p: p.name)
 def test_each_new_kind_records_the_release_that_shipped_it(version):
     """``sweep._KIND_ADDED_IN`` must name the release a kind first shipped in: a release
-    before it never saved that kind, and one from it on did (the saved app has tools, so
-    every kind gets a row). A wrong release would hide real failures in ``compare``."""
+    before it never saved that kind, and one from it on lists it among the kinds it
+    supports (a row isn't enough: a kind can be opt-in, or only for MCP tools). A wrong
+    release would hide real failures in ``compare``."""
     from agentprobe.sweep import _KIND_ADDED_IN
 
-    kinds = {
-        r["kind"]
-        for path in (version / "sweep").glob("*.json")
-        for r in json.loads(path.read_text(encoding="utf-8"))["results"]
-    }
+    saved = [
+        json.loads(path.read_text(encoding="utf-8")) for path in (version / "sweep").glob("*.json")
+    ]
+    kinds = {r["kind"] for report in saved for r in report["results"]}
+    for report in saved:  # the list is saved from 1.12 on
+        kinds |= set(report.get("supported_kinds", ()))
     for kind, added in _KIND_ADDED_IN.items():
         if _release(version.name) < _release(added):
             assert kind not in kinds, f"{version.name} saved {kind!r}, added in {added}?"

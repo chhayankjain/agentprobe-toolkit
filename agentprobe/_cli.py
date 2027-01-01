@@ -193,7 +193,7 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
 
 def _is_stdout(path: str) -> bool:
     """*path* names this process's standard output (``/dev/stdout``, ``/dev/fd/1``)."""
-    from agentprobe.sweep import _descriptor
+    from agentprobe._sweep.report import _descriptor
 
     names = ("/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", f"/proc/{os.getpid()}/fd/1")
     return _descriptor(path) in names
@@ -383,7 +383,7 @@ def _blocked_note(proxies: Sequence[str], *, include_spawns: bool = True) -> str
     if not parts:
         return None
     # Program names and hosts come from the app: redacted, as the report's own text is.
-    from agentprobe.sweep import _REDACTOR
+    from agentprobe._sweep.report import _REDACTOR
 
     return _REDACTOR.text(" ".join(parts))
 
