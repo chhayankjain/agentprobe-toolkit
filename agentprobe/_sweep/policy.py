@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from agentprobe._messages import Message, kind as message_kind
-from agentprobe._sweep.schemas import _schemas, _with_extras, example_args
+from agentprobe._sweep.schemas import _custom_tool_names, _schemas, _with_extras, example_args
 from agentprobe._sweep.script import (
     FIRST_REPLY,
     FOLLOWUP_QUESTION,
@@ -297,6 +297,7 @@ class _Policy:
         # output_tools= names the agent bound, and ones it declared that have code.
         self.output_seen: set[str] = set()
         self.output_conflicts: set[str] = set()
+        self.custom_tools: set[str] = set()
         self.text_reply = text_reply
         self.calls = list(calls)
         #: The narration scenario: text sent with the scripted call, and whether the empty
@@ -707,6 +708,7 @@ class _Policy:
         self.turn_requests += 1
         self.models.add(type(owner).__name__)
         schemas = _schemas(kwargs)
+        self.custom_tools.update(_custom_tool_names(kwargs))
         for name, is_mcp in mcp_bindings(kwargs.get("tools")).items():
             self.mcp[name] = self.mcp.get(name, True) and is_mcp
         self.output_seen.update(n for n in schemas if n in self.output_tools)

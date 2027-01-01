@@ -155,10 +155,11 @@ def sweep_markdown(report: SweepReport, title: str = "AgentProbe sweep") -> str:
     if gaps:
         names = sorted({r.tool or r.name for r in gaps if not r.refused})
         names += sorted({k for r in gaps for k in r.refused} - set(names))
+        hint = f"waive={names!r}" if report.tools else f"waive={names!r}, allow_no_tools=True"
         lines += [
             "",
             "Not tested scenarios fail `assert_ok()` until they run, or until you waive them: "
-            + code(f"assert_ok(waive={names!r})", 500),
+            + code(f"assert_ok({hint})", 500),
         ]
     unverified = [r for r in results if r.status == "warn" and r.detail.endswith(_UNVERIFIED)]
     if unverified:

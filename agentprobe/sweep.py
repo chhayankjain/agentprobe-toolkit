@@ -59,6 +59,7 @@ from agentprobe._sweep.faults import (
 )
 from agentprobe._sweep.judge import (
     _KEPT_NOTES,
+    _custom_tools_sentence,
     _empty_answer,
     _exc,
     _forced_hint,
@@ -854,13 +855,16 @@ def sweep(
             "agent binds is named in the request; it bound "
             f"{_and(_some(bound)) or 'none'})."
         )
-    missing = [n for n in (tools or []) if n not in schemas]
-    if missing and offered:
+    custom_tools = discovery.policy.custom_tools
+    selected_custom = [n for n in (tools or []) if n in custom_tools]
+    missing = [n for n in (tools or []) if n not in schemas and n not in custom_tools]
+    if missing and (offered or selected_custom):
         # Some named tools were found and some weren't: a misspelled name would otherwise
         # quietly shrink the sweep. (None found at all is reported below.)
+        all_offered = [*schemas, *sorted(custom_tools - set(schemas))]
         raise ProbeError(
             f"tools= names {_and([repr(n) for n in missing])}, which the agent didn't offer "
-            f"the model; it offers: {_and(list(schemas)) or 'none'}"
+            f"the model; it offers: {_and(all_offered) or 'none'}"
         )
     names = offered[:max_tools]
     report.tools = names
@@ -916,10 +920,12 @@ def sweep(
         )
     if not schemas:
         report.notes.append(_no_tools_note(discovery.policy))
-    elif not names:
+    elif not names and not any(n in custom_tools for n in (tools or [])):
         report.notes.append(
             f"none of the requested tools were found; the model was offered: {_and(list(schemas))}"
         )
+    if schemas and discovery.policy.custom_tools:
+        report.notes.append(_custom_tools_sentence(discovery.policy.custom_tools))
     base_exc = _exc(discovery.first)
     if discovery.kept and (base_exc or _empty_answer(discovery.first)):
         return refused_baseline()
@@ -1018,6 +1024,19 @@ def sweep(
                 tool=tool,
             )
         )
+    if wanted & _PER_TOOL_KINDS:
+        for tool in sorted(discovery.policy.custom_tools):
+            if tools is not None and tool not in tools:
+                continue
+            report.results.append(
+                ScenarioResult(
+                    f"{tool}: all tool scenarios",
+                    "untested",
+                    _custom_tools_sentence({tool}),
+                    kind="normal_call",
+                    tool=tool,
+                )
+            )
     if uncovered and not tools_from and (discovery.policy.models <= _SDK_MODELS):
         report.notes.append(
             "the agent calls its model's SDK directly, so its tools are plain functions. Tools "
