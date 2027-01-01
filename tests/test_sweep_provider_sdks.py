@@ -108,7 +108,12 @@ def claude_app(style, careful=True):
         messages = histories.setdefault(session_id, [])
         messages.append({"role": "user", "content": question})
         for _ in range(8 if careful else 10_000):
-            reply = _claude_ask(client, style, messages=messages, system="Be brief.")
+            try:
+                reply = _claude_ask(client, style, messages=messages, system="Be brief.")
+            except anthropic.RateLimitError:
+                if not careful:
+                    raise
+                return "I can't answer right now, please try again."
             if style == "events":
                 blocks, stop = reply
                 content = []
@@ -194,14 +199,22 @@ def responses_app(style, careful=True):
         items = histories.setdefault(session_id, [])
         new = [*unsent.pop(session_id, []), {"role": "user", "content": question}]
         for _ in range(8 if careful else 10_000):
+            sent = [*items, *new]
+            try:
+                if style == "stored":  # the provider keeps the earlier turns
+                    reply = _responses_ask(
+                        client, style, input=new, previous_response_id=last.get(session_id)
+                    )
+                    last[session_id] = reply.id
+                else:
+                    reply = _responses_ask(client, style, input=sent, instructions="Be brief.")
+            except openai.RateLimitError:
+                if not careful:
+                    raise
+                unsent[session_id] = new
+                return "I can't answer right now, please try again."
             items += new
-            if style == "stored":  # the provider keeps the earlier turns
-                reply = _responses_ask(
-                    client, style, input=new, previous_response_id=last.get(session_id)
-                )
-                last[session_id] = reply.id
-            else:
-                reply = _responses_ask(client, style, input=items, instructions="Be brief.")
+            if style != "stored":
                 items += [o.model_dump(exclude_none=True) for o in reply.output]
             calls = [o for o in reply.output if o.type == "function_call"]
             if careful and reply.status == "incomplete":

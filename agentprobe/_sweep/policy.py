@@ -308,6 +308,11 @@ class _Policy:
         self.followup_emptied = False
         #: The stopped-request scenario: the sweep cancelled the first question's request.
         self.stopped = False
+        #: The model-failure scenario: which model is refusing requests, the last error it
+        #: raised, and models whose provider's error the sweep can't build.
+        self.model_down: tuple[str, str] | None = None
+        self.model_error: BaseException | None = None
+        self.model_unknown: set[str] = set()
         #: How long its tool runs if nothing stops it, in seconds: a tool in a worker thread
         #: can't be stopped. Half as long, at most, is then left to work the app shields.
         self.stop_wait = 1.0
@@ -638,6 +643,24 @@ class _Policy:
         self.scripted += 1
         return message
 
+    def _fail_model(self, owner: Any, messages: list[Any]) -> None:
+        """Raise the provider's rate-limit error from the first request that carries the
+        scenario's tool result (or the first one, without a tool) to the end of the turn."""
+        from agentprobe._sweep.model_failure import model_key, rate_limited
+
+        key = model_key(owner)
+        if self.model_down is None:
+            if self.calls and not _answers_issued_call(messages, self.issued):
+                return
+        elif key != self.model_down:
+            return  # the app fell back to another model, which works
+        error = rate_limited(owner)
+        if error is None:
+            self.model_unknown.add(key[0])
+            return
+        self.model_down, self.model_error = key, error
+        raise error
+
     def new_turn(self) -> None:
         """The cap counts per turn: a follow-up question starts a fresh count."""
         if self.first_turn is None:
@@ -720,6 +743,8 @@ class _Policy:
                 f"the agent made more than {self.cap} model calls in one sweep scenario"
             )
         self._record_deliveries(messages)
+        if self.kind == "model_down" and self.first_turn is None:
+            self._fail_model(owner, messages)
         forced = _forced(kwargs, schemas)
         if forced is not None and not self._safe(forced, kwargs):
             # A forced function nothing stubs and the request doesn't mark as its output

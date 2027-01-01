@@ -78,6 +78,7 @@ from agentprobe._sweep.kinds import (
     _RAISING_KINDS,
     SCENARIO_KINDS,
 )
+from agentprobe._sweep.model_failure import _model_failure_scenario
 from agentprobe._sweep.model_scenarios import _model_scenarios, _ran_cut_off as _ran_cut_off
 from agentprobe._sweep.policy import (
     SweepCapReached,
@@ -1005,6 +1006,10 @@ def sweep(
                 include is not None,
                 timeout,
             )
+        if "model_failure" in wanted:
+            # Last: an app that waits long between its own retries may not finish in time.
+            usable = sorted(t for t in covered if t not in unusable) or sorted(covered)
+            _model_failure_scenario(report, execute, policy, usable, args_for, include is not None)
     except _Stop:
         report.notes.append(
             "the sweep stopped early; scenarios after the stop didn't run (see the first "

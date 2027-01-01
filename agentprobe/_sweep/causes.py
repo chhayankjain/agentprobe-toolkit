@@ -104,6 +104,16 @@ CAUSES: dict[str, tuple[str, str]] = {
         "catch the error and send the user your own message: what failed, and what they can "
         "do. The raw text of an exception (or of the tool's error message) is for logs.",
     ),
+    "raw_model_error": (
+        "The user gets the model provider's raw error as the reply",
+        "catch the provider's exception and send the user your own message, such as \"I can't "
+        'answer right now, please try again". The raw text is for logs.',
+    ),
+    "model_retry_loop": (
+        "The app keeps asking a model that is down",
+        "limit the retries of a failed model call (the OpenAI and Anthropic SDKs already retry "
+        "twice), wait longer before each one, and then reply with your own message.",
+    ),
     "echoed_question": (
         "The user gets their own question back as the reply",
         "take the reply from the model's last answer, including one made of content blocks "

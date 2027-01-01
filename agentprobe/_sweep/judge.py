@@ -541,6 +541,7 @@ def _scenario_label(pol: _Policy) -> str:
         "cut": "model reply cut off at the token limit inside a tool call",
         "slow": "a slow tool",
         "stopped": "a request stopped while a tool runs",
+        "model_down": "the model is rate limited",
     }.get(pol.kind, "a tool scenario")
     tools = _and(list(dict.fromkeys(name for name, _ in pol.calls)))
     return f"{what}, calling {tools}" if tools else what

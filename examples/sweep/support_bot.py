@@ -10,6 +10,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from openai import RateLimitError
 
 ORDERS = {"42": "shipped", "7": "processing"}
 
@@ -34,7 +35,8 @@ def build_chat(*, hardened: bool):
 
     ``hardened=False`` is LangGraph's default setup; ``hardened=True`` sends tool
     errors back to the model, stops a looping model with a clear reply, never returns
-    an empty reply, and drops a tool call that was cut off."""
+    an empty reply, drops a tool call that was cut off, and says so when the model is
+    rate limited."""
     model = ChatOpenAI(model="gpt-4o-mini").bind_tools(TOOLS)
 
     def call_model(state: MessagesState):
@@ -67,6 +69,10 @@ def build_chat(*, hardened: bool):
             if not hardened:
                 raise
             return "Sorry, I couldn't finish that. Please try again."
+        except RateLimitError:
+            if not hardened:
+                raise
+            return "Sorry, I can't answer right now. Please try again in a minute."
         reply = out["messages"][-1].content
         if hardened and not reply:  # the model answered with nothing: say so
             return "Sorry, I don't have an answer for that. Please try again."

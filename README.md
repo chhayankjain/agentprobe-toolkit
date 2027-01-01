@@ -55,7 +55,7 @@ Each comes with the usual fix. The example's exported `chat` applies those fixes
 <summary>The full report (CI fails if it stops matching a real run)</summary>
 
 ```text
-AgentProbe sweep: 19 scenarios (7 passed, 12 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 20 scenarios (7 passed, 12 failed, 1 warning). Tools: lookup_order, refund_order
 Tool faults ran on both tools.
 
 4 problems found:

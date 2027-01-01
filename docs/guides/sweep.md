@@ -150,6 +150,7 @@ Then it runs each scenario in a fresh probe:
 | the model writes a line next to a tool call ("Let me check…"), then its turn after the result is empty (*since 1.12*) | the user gets that line as the answer, or no reply, or the request ends with an exception |
 | the model answers one question, then returns an empty reply to the next one in the same session (*since 1.12*) | the user gets the first answer again, or no reply, or the request ends with an exception |
 | the token limit cuts the model's reply off inside a tool call (*since 1.12*) | the app runs the tool with the half-written argument, never stops reading the stream, gives no reply, or the request ends with an exception |
+| the model's provider refuses requests after a tool ran, as it does when you're rate limited (*since 1.13*) | the user gets no reply, or the provider's raw error as the reply, the app never stops asking, or the next question in the same session fails |
 | with `side_effects=`, a tool's action goes through, but the app sees a timeout (*since 1.13*) | the app runs the action again by itself |
 | with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
 
@@ -173,7 +174,8 @@ doesn't model partial streams or a stream that fails midway.
 
 **Upgrading from 1.12:** a sweep without `include=` also runs `stopped_request`, for async apps that
 take a session: an app that passed fails it when a request stopped while a tool runs leaves the session
-unusable.
+unusable. It also runs `model_failure`, which fails when the user gets an empty reply or the provider's raw
+error while the model is rate limited.
 
 **Upgrading from 1.11:** a sweep without `include=` runs more scenarios, so an app that passed may now
 fail one of them:
@@ -242,6 +244,25 @@ when it's complete. The scenario needs a session argument and an async entry poi
 apply when the tool blocks the app's event loop, since nothing can cancel the request then. Where it
 doesn't apply, the report leaves it out, unless you ask for it with `include=`.
 `followup=False` turns it off.
+
+**The model is rate limited.** *Since 1.13.* Providers refuse requests when you reach a limit, often in
+the middle of an answer. The scenario, `model_failure`, lets the model ask for a tool, and then raises the
+provider's own exception (`openai.RateLimitError`, `anthropic.RateLimitError` or LiteLLM's) from every
+request to that model until the turn ends, as the SDK does once its own retries are used up. Then the
+model works again, and the sweep asks the second question. An app with no tool the sweep can call gets the
+error on its first request. It fails when:
+
+- **the user gets nothing, or the provider's raw error**, as the reply;
+- **the app never stops asking** the model that is down;
+- **the next question doesn't get its answer**, for apps that take a session.
+
+A request that ends with the exception is a *warning*: the code that calls your app may turn it into a
+message, and the sweep can't see that. So is a turn started again that runs the tool a second time. A
+fallback to another model passes, since only the first one is down. An app that waits between
+its own retries for longer than the sweep's `timeout=` is reported as not finishing in time. The sweep can build this error for the
+OpenAI and Anthropic SDKs, their LangChain models, and LiteLLM. For other models the report leaves the
+scenario out, unless you ask for it with `include=`. It doesn't play timeouts, server errors or a stream
+that breaks halfway.
 
 **A tool call cut off at the token limit.** *Since 1.12.* A model that reaches its output limit
 while writing a tool call sends half of it: arguments that stop partway (`{"order_id": "ORDER-1`
@@ -395,7 +416,7 @@ def test_a_looping_model_is_stopped():
 ```
 
 The kinds are `normal_call`, `tool_fault`, `tool_disconnect` (MCP tools), `tool_empty`, `unknown_tool`, `invalid_args`, `batch`,
-`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply`, `tool_slow`, `side_effect_timeout` and `stopped_request` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
+`stuck`, `empty_reply`, `narration`, `stale_answer`, `cut_off_reply`, `tool_error_reply`, `tool_slow`, `side_effect_timeout`, `stopped_request` and `model_failure` (`agentprobe.sweep.SCENARIO_KINDS`); the plain-reply
 baseline always runs. `tool_slow` also needs `slow_tool=` (see [A tool that takes a
 while](#a-tool-that-takes-a-while)), and `side_effect_timeout` needs `side_effects=` (see [Don't pay
 twice](#dont-pay-twice)). A targeted sweep is strict about what you asked for: a requested kind that can't be
@@ -978,8 +999,8 @@ hard isolation, run the sweep in its own process.
   fails at once instead of reaching a provider.
 - Infrastructure your app needs at runtime (a database checkpointer, a memory service) still
   needs a test stand-in; see [Use AgentProbe Toolkit with an existing app](existing-app.md).
-- Model-provider errors (a 429 from the model) aren't swept: interception skips the provider
-  SDK's own retries, so the results would be misleading.
+- Of the model provider's errors, only a rate limit is swept (`model_failure`, *since 1.13*), as your
+  app sees it once the SDK's own retries are used up. Interception skips those retries.
 - Streaming is served as one chunk per response.
 - Only native tool calls are scripted (the `tool_calls` field of a chat completion, or a LangChain
   `AIMessage.tool_calls`). Agents that prompt the model to write tool calls as text—for example,

@@ -107,7 +107,7 @@ one-line checks for files from PyPI and from GitHub releases.
 A failing sweep tells you what broke and how it's usually fixed, grouped by cause:
 
 ```text
-AgentProbe sweep: 19 scenarios (7 passed, 12 failed). Tools: lookup_order, refund_order
+AgentProbe sweep: 20 scenarios (7 passed, 12 failed, 1 warning). Tools: lookup_order, refund_order
 Tool faults ran on both tools.
 
 4 problems found:
