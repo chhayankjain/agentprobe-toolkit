@@ -194,7 +194,8 @@ How wrapping, concurrency, deadlines and cleanup work is documented in [How prob
 
 ## Before you test real tools
 
-- **Real tools run.** Exception and substituted-return faults bypass the original tool. Other calls, including calls delayed by `slow()`, execute it. Use sandboxes or test doubles for payments, email and other side effects.
+- **`sweep()` runs stand-ins, not your tools.** It replaces your LangChain tools and the functions you name in `tools_from=`, and never asks for a tool it has no stand-in for. It can't see every way an app can reach a tool, and a call it misses runs the real code: check [What isn't covered](https://agentprobe-toolkit.pages.dev/guides/sweep/#what-isnt-covered) before you sweep an app that can charge, send or delete.
+- **`probe()` can run real tools.** `p.wrap(TOOLS)` calls the original tool unless a fault replaces that call, and `slow()` calls it after the delay. Use test doubles for payments, email and other side effects, or `p.intercept(model, tools="stub")`, which answers for the LangChain tools it finds. A tool you already wrapped with `p.wrap()` still runs there.
 - **Reports redact recognized secrets** and email addresses by default (since 1.7), with custom rules and a `redact=False` opt-out. Filtering is pattern-based and raw evidence isn't redacted, so review a report before sharing it; 1.6.x reports are not redacted at all. See [Reports](https://agentprobe-toolkit.pages.dev/instrumentation/#reports) for what is covered.
 
 ## Contributing
