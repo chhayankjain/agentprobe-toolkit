@@ -4,8 +4,10 @@ Writes two files from the same settings ``agentprobe sweep`` took:
 
 - a pytest file that runs exactly that command, so a local ``pytest`` and CI see the same
   result as the command line;
-- a GitHub Actions workflow of its own, apart from the project's main CI: read-only
-  permissions, actions pinned by commit SHA, and AgentProbe installed as one hash-pinned
+- a GitHub Actions workflow of its own, apart from the project's main CI, with read-only
+  permissions and actions pinned by commit SHA. It runs that test with AgentProbe's Action,
+  which fails a pull request only on failures its base branch doesn't have. With
+  ``--no-action`` it runs the command itself, with AgentProbe installed as one hash-pinned
   wheel with no dependencies.
 """
 
@@ -30,6 +32,9 @@ PROG = "agentprobe init"
 #: The actions the workflow uses, pinned by commit SHA (the same pins as AgentProbe's own CI).
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1"
 SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0"
+
+#: AgentProbe's own Action (action.yml in this repository).
+ACTION = "chhayankjain/agentprobe-toolkit"
 
 TEST_PATH = "tests/test_agentprobe_sweep.py"
 WORKFLOW_PATH = ".github/workflows/agentprobe.yml"
@@ -58,6 +63,13 @@ def parser() -> argparse.ArgumentParser:
         "--branch",
         help="the branch whose pushes run the workflow (default: the repository's default "
         "branch, from git; main if git doesn't say)",
+    )
+    p.add_argument(
+        "--no-action",
+        action="store_true",
+        help="write a workflow without AgentProbe's GitHub Action (where only approved actions "
+        "may run, say): it installs AgentProbe's wheel by its hash and fails on any failure, "
+        "also one the base branch already has",
     )
     p.add_argument("--test-path", default=TEST_PATH, help=f"default: {TEST_PATH}")
     p.add_argument("--workflow-path", default=WORKFLOW_PATH, help=f"default: {WORKFLOW_PATH}")
@@ -206,6 +218,20 @@ def wheel_hash(version: str) -> str | None:
     return None
 
 
+def action_commit(version: str) -> str | None:
+    """The commit of *version*'s release tag, from GitHub; None if unavailable."""
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{ACTION}/commits/v{version}",
+        headers={"Accept": "application/vnd.github.sha"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:  # noqa: S310 - fixed https URL
+            sha = resp.read(100).decode("ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
 def _literal(text: str) -> str:
     """*text* as Python source. JSON's escapes are Python's for ASCII only: JSON writes an
     emoji as two surrogates, which Python reads as two broken characters."""
@@ -225,6 +251,7 @@ reports. The command, to see the full report, is in the comment below.
 
 # {shlex.join(["agentprobe", "sweep", *sweep_args(args)])}
 
+import os
 import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -249,13 +276,90 @@ def test_agentprobe_sweep():
         check=False,
     )
     # The report is the end of stdout; app logs can run to thousands of lines.
-    assert out.returncode == 0, out.stdout[-8000:] + out.stderr[-2000:]
+    output = out.stdout[-8000:] + out.stderr[-2000:]
+    ran = out.returncode in (0, 1) and "AgentProbe sweep: " in out.stdout
+    if not ran and os.environ.get("AGENTPROBE_REPORT_DIR"):
+        # In AgentProbe's Action, a test that also fails on the base branch doesn't fail a pull
+        # request. A sweep that couldn't run checked nothing, so it always does.
+        pytest.exit("the sweep could not run:\\n" + output, returncode=3)
+    assert ran and out.returncode == 0, output
 '''
+
+
+def _workflow_head(branch: str) -> str:
+    return f"""name: Agent fault sweep
+
+# Written by `agentprobe init`. Offline: AgentProbe stands in for every model and tool, with
+# dummy provider keys and no network but loopback, so no key or service is used. Kept apart
+# from the project's main CI so the test tool never runs with that workflow's tokens.
+on:
+  push:
+    branches: [{json.dumps(branch)}]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only: this job can't push, comment or publish anything.
+permissions:
+  contents: read
+"""
+
+
+def _yaml_string(text: str) -> str:
+    """*text* as a double-quoted YAML string. JSON's ``\\u`` escapes write an emoji as two
+    surrogates, which YAML doesn't join, so characters stay as they are."""
+    return json.dumps(text, ensure_ascii=False)
+
+
+def action_workflow(
+    args: argparse.Namespace,
+    version: str,
+    commit: str | None,
+    install: str,
+    test: str,
+    branch: str = "main",
+) -> str:
+    """The workflow that runs the test file *test* with AgentProbe's Action."""
+    if commit:
+        pin = f"      - uses: {ACTION}@{commit}  # v{version}"
+    else:
+        pin = (
+            "      # The release's commit couldn't be looked up: replace the tag with it before\n"
+            "      # relying on this.\n"
+            f"      - uses: {ACTION}@v{version}"
+        )
+    # The test starts the sweep in its own process and needs nothing else from the project's
+    # test setup, whose plugins the install command may not install.
+    tests = f"-c /dev/null --rootdir . --noconftest {shlex.quote(test)}"
+    return f"""{_workflow_head(branch)}
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Actions pinned by commit SHA, so a moved tag can't change what runs.
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+          # The base commit, for the comparison: in a private repository the Action can't fetch
+          # it later, since the credentials aren't kept.
+          fetch-depth: 0
+      # On a pull request this runs the base branch's copy of the test too, and fails only on
+      # scenarios that newly fail. Any failure fails on a push, in the pull request that adds
+      # the test (the base branch has none yet), and in one that changes the sweep's settings
+      # (it counts as a new sweep).
+{pin}
+        with:
+          # pytest arguments: this one test, without the project's own pytest settings.
+          tests: {_yaml_string(tests)}
+          install: {_yaml_string(install)}
+          python-version: {json.dumps(args.python)}
+"""
 
 
 def workflow(
     args: argparse.Namespace, version: str, digest: str | None, install: str, branch: str = "main"
 ) -> str:
+    """The workflow without the Action (``--no-action``)."""
     command = shlex.join(sweep_args(args))
     if digest:
         pin = (
@@ -271,21 +375,7 @@ def workflow(
             "          # its hash (see the release's files on pypi.org) before relying on this.\n"
             f"          pip install --no-deps agentprobe-toolkit=={version}"
         )
-    return f"""name: Agent fault sweep
-
-# Written by `agentprobe init`. Offline: AgentProbe stands in for every model and tool, with
-# dummy provider keys and no network but loopback, so no key or service is used. Kept apart
-# from the project's main CI so the test tool never runs with that workflow's tokens.
-on:
-  push:
-    branches: [{json.dumps(branch)}]
-  pull_request:
-  workflow_dispatch:
-
-# Read-only: this job can't push, comment or publish anything.
-permissions:
-  contents: read
-
+    return f"""{_workflow_head(branch)}
 jobs:
   sweep:
     runs-on: ubuntu-latest
@@ -401,7 +491,12 @@ def main(argv: Sequence[str]) -> int:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 2
     problem = _unsafe(
-        [*sweep_args(args), args.python, *(v for v in (args.install, args.branch) if v)]
+        [
+            *sweep_args(args),
+            args.python,
+            args.test_path,
+            *(v for v in (args.install, args.branch) if v),
+        ]
     )
     if problem:
         print(f"{PROG}: error: {problem}; change it and run init again", file=sys.stderr)
@@ -438,15 +533,22 @@ def main(argv: Sequence[str]) -> int:
         names = ", ".join(_shown(p, root) for p in existing)
         print(f"{PROG}: error: {names} already exists; pass --force to overwrite", file=sys.stderr)
         return 2
-    digest = wheel_hash(__version__)
     install = args.install or _default_install(root)
     branch = args.branch or default_branch(root)
+    digest = commit = None
+    if args.no_action:
+        digest = wheel_hash(__version__)
+        yaml = workflow(args, __version__, digest, install, branch)
+    else:
+        commit = action_commit(__version__)
+        in_repo = Path(_shown(test_path, root)).as_posix()
+        yaml = action_workflow(args, __version__, commit, install, in_repo, branch)
     try:
         _write_pair(
             target,
             test_file(args),
             destination,
-            workflow(args, __version__, digest, install, branch),
+            yaml,
             {p.resolve() for p in existing},
         )
     except OSError as exc:
@@ -456,7 +558,14 @@ def main(argv: Sequence[str]) -> int:
     old = too_old(__version__, args)
     if old:
         print(f"Warning: {old}.", file=sys.stderr)
-    if not digest:
+    if not args.no_action and not commit:
+        print(
+            f"Warning: the commit of agentprobe-toolkit {__version__} could not be looked up on "
+            "GitHub (no network here, or no release with that version); the workflow names the "
+            "Action by its tag. Replace the tag with the release's commit before relying on it.",
+            file=sys.stderr,
+        )
+    if args.no_action and not digest:
         print(
             f"Warning: no wheel hash for agentprobe-toolkit {__version__} could be looked up on "
             "PyPI (no network here, or no wheel published for it); the workflow "

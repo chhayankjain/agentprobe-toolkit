@@ -492,3 +492,23 @@ def test_the_rest_of_a_group_is_compared_without_the_new_check(before, now, new_
         if getattr(result, name)
     ]
     assert changed == ([listed] if listed else [])
+
+
+@pytest.mark.parametrize(
+    ("label", "junit"),
+    [
+        ("tests/test_a.py::test_x", "tests.test_a::test_x"),
+        ("test_a.py::TestA::TestB::test_x[customer#0]", "test_a.TestA.TestB::test_x[a::b[c]]"),
+        ("tests/a/test_a.py::test_x[#1]", "tests.a.test_a::test_x[1]"),
+    ],
+)
+def test_a_report_label_and_its_junit_id_give_the_same_key(label, junit):
+    from agentprobe.compare import _case_key, _label_key
+
+    assert _label_key(label) == _case_key(junit)
+
+
+def test_a_script_label_matches_no_test():
+    from agentprobe.compare import _label_key
+
+    assert _label_key("_cli.py") == ""
