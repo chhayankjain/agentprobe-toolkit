@@ -628,6 +628,17 @@ def sweep(
     declared = _declared_errors(tools_catch_errors)
     slow = _slow_targets(slow_tool, wanted, timeout, include is not None)
     acting = _side_effects(side_effects, wanted)
+
+    if (
+        isinstance(tools_from, str)
+        or not isinstance(tools_from, Sequence)
+        or not all(isinstance(spec, str) for spec in tools_from)
+    ):
+        raise ProbeError(
+            "tools_from takes a list of strings, e.g. tools_from=['my_app.tools:TOOLS'], "
+            f"got {tools_from!r}"
+        )
+
     if isinstance(output_tools, str) or not all(isinstance(n, str) and n for n in output_tools):
         raise ProbeError(
             "output_tools takes a list of function names, e.g. output_tools=['final_result']"
