@@ -124,6 +124,13 @@ from agentprobe._sweep.words import _UNVERIFIED as _UNVERIFIED, _and, _some
 from agentprobe._text import exc_text
 from agentprobe.errors import ProbeError
 
+
+def _needs_main_thread(exc: BaseException | None) -> bool:
+    return isinstance(exc, (ValueError, RuntimeError)) and "only works in main thread" in exc_text(
+        exc
+    )
+
+
 #: Model clients an app calls directly, so its tools are plain functions: the OpenAI SDK's
 #: chat completions, its Responses API and the Anthropic SDK (agentprobe._sdk_http).
 _SDK_MODELS = {"Completions", "AsyncCompletions", "OpenAIResponses", "AnthropicMessages"}
@@ -717,7 +724,15 @@ def sweep(
                 f"refused, not sent to the real provider. The sweep intercepts {SERVED}. "
                 f"(result: {result})"
             )
-        if getattr(discovery.first, "exception", None) is not None:
+        exc = getattr(discovery.first, "exception", None)
+        if exc is not None:
+            if _needs_main_thread(exc):
+                raise ProbeError(
+                    f"the agent raised {result} before any model request the sweep intercepts "
+                    f"({SERVED}). The sweep runs the agent in a worker thread so it can stop "
+                    "waiting on a run that hangs, and this app needs Python's main thread "
+                    "(for example, it calls signal.signal() or loop.add_signal_handler())."
+                )
             raise ProbeError(
                 f"the agent raised {result} before any model request the sweep intercepts "
                 f"({SERVED}), "
