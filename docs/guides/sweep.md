@@ -283,7 +283,9 @@ Tool faults ran on both tools.
 `report.table()` lists every scenario, and `report.causes()` returns the failed scenarios grouped
 by cause. `report.to_markdown()` gives the same report as Markdown, and in GitHub Actions
 `report.write_github_summary()` adds it to the job page (see
-[Run it in CI](adopt.md#run-it-in-ci)).
+[Run it in CI](adopt.md#run-it-in-ci)). For plain-language definitions of every report status
+(*pass*, *fail*, *warning*, *not tested*, *not applicable*, and *waived*), see the
+[sweep report glossary](../glossary.md).
 
 **A sweep that didn't test something doesn't pass.** A scenario that applies to your agent but
 couldn't be exercised is reported as *not tested*: a tool no stub covers, the fault scenarios of

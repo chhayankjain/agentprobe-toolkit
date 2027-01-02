@@ -76,6 +76,7 @@ nav:
       - Reference:
           - Scenarios: reference/scenarios.md
           - Assertions and results: reference/assertions.md
+          - Sweep report glossary: glossary.md
           - Compatibility: reference/compatibility.md
           - How probing works: instrumentation.md
           - API stability: stability.md
