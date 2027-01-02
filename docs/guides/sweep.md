@@ -146,12 +146,14 @@ Then it runs each scenario in a fresh probe:
 | the model sends arguments that fail the tool's schema | the request ends with an exception |
 | the model asks for two calls at once and one fails | a call that already succeeded runs again, or the request ends with the exception |
 | the model keeps calling tools | the app doesn't stop it with a reply (the sweep stops answering after `loop_cap=60` calls) |
-| the model returns an empty reply | the request ends with an exception |
+| the model returns an empty reply | the user gets nothing, or the request ends with an exception |
 | the model writes a line next to a tool call ("Let me check…"), then its turn after the result is empty (*since 1.12*) | the user gets that line as the answer, or no reply, or the request ends with an exception |
 | the model answers one question, then returns an empty reply to the next one in the same session (*since 1.12*) | the user gets the first answer again, or no reply, or the request ends with an exception |
 | the token limit cuts the model's reply off inside a tool call (*since 1.12*) | the app runs the tool with the half-written argument, never stops reading the stream, gives no reply, or the request ends with an exception |
 | with `side_effects=`, a tool's action goes through, but the app sees a timeout (*since 1.13*) | the app runs the action again by itself |
 | with `slow_tool=`, one tool takes that many seconds | its result never reaches the model and the user gets no reply, or the request ends with an exception |
+
+The empty-reply scenario also applies to an agent with no tools at all: the empty reply is served to its request and judged like any other reply (*since 1.14*).
 
 The tool faults are **raised in place of the tool**: its stub raises the error, and the tool's own
 code never runs. So a failure there means the agent can't survive a tool that raises. If a tool

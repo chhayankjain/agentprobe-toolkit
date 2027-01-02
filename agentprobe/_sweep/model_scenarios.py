@@ -214,18 +214,10 @@ def _model_scenarios(
             )
 
     if "empty_reply" in wanted:
-        run = execute(policy("empty"))
+        run = execute(policy("empty", empty_without_tools=not names))
         status, detail, causes = _crash(run, "empty_reply", ok="handled")
         if status == "pass" and run.policy.first_scripted == 0:
-            if names:
-                status, detail, causes = "untested", _not_asked(run), []
-            else:
-                status, detail, causes = (
-                    "n/a",
-                    "no request had tools bound; the empty reply is served to tool-calling "
-                    "requests",
-                    [],
-                )
+            status, detail, causes = "untested", _not_asked(run), []
         report.results.append(
             _result(
                 "model returns an empty reply",
