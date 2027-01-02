@@ -281,8 +281,12 @@ class _Policy:
         text_reply: str | None = None,
         output_tools: Sequence[str] = (),
         extra_tool_args: Sequence[str] = (),
+        empty_without_tools: bool = False,
     ) -> None:
         self.kind = kind
+        #: For the empty_reply scenario on an agent with no tools at all: serve the empty
+        #: reply even to a request that binds no tools (#359).
+        self.empty_without_tools = empty_without_tools
         #: Argument names the user declared the app adds to every tool schema and removes
         #: before calling the tool (``extra_tool_args=``).
         self.extra_tool_args = frozenset(extra_tool_args)
@@ -760,6 +764,9 @@ class _Policy:
                 return _ai(FOLLOWUP_REPLY)
             if self.followup_question in asked:
                 self.followup_seen = True
+            if self.kind == "empty" and self.empty_without_tools:
+                self.scripted += 1
+                return _ai("")
             if self.text_reply is None:
                 return _ai(self._reply())
             self.text_reply_in_followup = self.first_turn is not None
