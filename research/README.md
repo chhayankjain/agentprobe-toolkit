@@ -8,6 +8,7 @@ This folder holds the research side of AgentProbe: the benchmark harness, the ex
 | [`paper/`](paper/) | LaTeX source of the manuscript and its figures |
 | [`samples/`](samples/) | A multi-framework sample agent built as an AgentProbe test target |
 | [`observability/`](observability/) | Docker Compose stack (Prometheus, Grafana, Jaeger) for watching benchmark runs |
+| [`mutation/`](mutation/) | Prototype (#207): which agent failures an existing pytest suite misses |
 
 All commands below are run from the repository root.
 
