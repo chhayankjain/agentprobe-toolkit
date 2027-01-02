@@ -338,8 +338,7 @@ def _refusal(exc: Exception) -> str:
 
 
 class _ReadOnce:
-    """An iterator the SDK reads a stream through (``messages.stream()``), stopped like a
-    :class:`_Stream` when an app keeps reading it after its end."""
+    """Stop an app that keeps polling an exhausted SDK stream or HTTP body reader."""
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
@@ -962,8 +961,7 @@ def _payload(message: Any, model: Any) -> dict[str, Any]:
     }
 
 
-def _chunks(payload: dict[str, Any]) -> list[Any]:
-    types = importlib.import_module("openai.types.chat")
+def _chunks(payload: dict[str, Any]) -> list[dict[str, Any]]:
     choice = payload["choices"][0]
     message = choice["message"]
     head = {k: payload[k] for k in ("id", "created", "model")}
@@ -980,7 +978,7 @@ def _chunks(payload: dict[str, Any]) -> list[Any]:
         "object": "chat.completion.chunk",
         "choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}],
     }
-    return [types.ChatCompletionChunk.model_validate(c) for c in (first, last)]
+    return [first, last]
 
 
 class _RawResponse:
@@ -1037,72 +1035,62 @@ def _endless(scope: Any) -> EndlessStreamError:
     )
 
 
-class _StreamResponse:
-    """The in-memory stream has no transport to release on SDK context exit."""
+@functools.cache
+def _bounded_response(cls: type[Any]) -> type[Any]:
+    """Guard the raw iterators too: polling a finished async reader can block its own timeout."""
 
-    def close(self) -> None:
-        return None
+    def bounded(reader: Callable[..., Any]) -> Callable[..., _ReadOnce]:
+        @functools.wraps(reader)
+        def read(*args: Any, **kwargs: Any) -> _ReadOnce:
+            return _ReadOnce(reader(*args, **kwargs))
 
-    async def aclose(self) -> None:
-        return None
+        return read
+
+    readers = (
+        "iter_lines",
+        "aiter_lines",
+        "iter_bytes",
+        "aiter_bytes",
+        "iter_text",
+        "aiter_text",
+        "iter_raw",
+        "aiter_raw",
+    )
+    return type(cls.__name__, (cls,), {name: bounded(getattr(cls, name)) for name in readers})
 
 
-class _Stream:
-    """Enough of ``openai.Stream`` / ``AsyncStream`` for the usual consumers. As with a
-    real one, each chunk is read once: iterating a finished stream again gives nothing.
+class _Stream(_ReadOnce):
+    """The SDK reads the very same HTTP body as the app, so it owns consumption and cleanup.
+    As with raw readers, stop an app that keeps reading past the end (see ``_ReadOnce``)."""
 
-    An app that loops until it sees a finish reason it knows reads the finished stream
-    forever, without another request. That would use a whole core until the run's timeout,
-    and block the event loop, so the timeout couldn't even fire: it's stopped here."""
+    def __init__(self, client: Any, chunks: list[dict[str, Any]], *, is_async: bool) -> None:
+        from agentprobe._sdk_http import chat_stream_response
 
-    def __init__(self, chunks: list[Any]) -> None:
-        self._chunks = chunks
-        self.response = _StreamResponse()
-        self._next = 0
-        self._empty_reads = 0
-        self._scope = current_scope()
-
-    def _read(self) -> Any:
-        """The next chunk, or None at the end. Every read of the end counts, whether a loop
-        iterates the stream again or calls next() on it."""
-        if self._next < len(self._chunks):
-            self._next += 1
-            return self._chunks[self._next - 1]
-        self._empty_reads += 1
-        if self._empty_reads > _EMPTY_READS:
-            raise _endless(self._scope)
-        return None
-
-    def __iter__(self) -> _Stream:
-        return self
-
-    def __next__(self) -> Any:
-        if (chunk := self._read()) is None:
-            raise StopIteration
-        return chunk
-
-    def __aiter__(self) -> _Stream:
-        return self
-
-    async def __anext__(self) -> Any:
-        if (chunk := self._read()) is None:
-            raise StopAsyncIteration
-        return chunk
+        sdk = importlib.import_module("openai")
+        chunk = importlib.import_module("openai.types.chat").ChatCompletionChunk
+        response = chat_stream_response(chunks, is_async=is_async)
+        response.__class__ = _bounded_response(response.__class__)
+        stream = sdk.AsyncStream if is_async else sdk.Stream
+        super().__init__(stream(cast_to=chunk, response=response, client=client))
+        self._is_async = is_async
 
     def __enter__(self) -> _Stream:
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        return None
+        self.close()
 
     async def __aenter__(self) -> _Stream:
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
-        return None
+        await self.close()
 
-    def close(self) -> None:
-        return None
+    def close(self) -> Any:
+        if hasattr(self._inner, "close"):
+            return self._inner.close()
+        # The earliest OpenAI 1.x streams only exposed the response's close methods.
+        return self.response.aclose() if self._is_async else self.response.close()
 
 
 def _openai_request(kwargs: dict[str, Any]) -> tuple[list[Message], dict[str, Any]]:
@@ -1115,12 +1103,25 @@ def _openai_request(kwargs: dict[str, Any]) -> tuple[list[Message], dict[str, An
     return from_openai(kwargs.get("messages")), request
 
 
+def _openai_builder(
+    resource: Any, kwargs: dict[str, Any], *, parse: bool, is_async: bool
+) -> Callable[[Any], Any]:
+    """Only a stream needs the SDK client and the choice of sync or async reader."""
+    stream = kwargs.get("stream")
+    if not _given(stream) or not stream:
+        return lambda message: _openai_response(message, kwargs, parse=parse)
+
+    def build(message: Any) -> _Stream:
+        payload = _payload(message, kwargs.get("model"))
+        return _Stream(resource._client, _chunks(payload), is_async=is_async)
+
+    return build
+
+
 def _openai_response(message: Any, kwargs: dict[str, Any], *, parse: bool) -> Any:
-    """The SDK's response object for the reply *message*."""
+    """The SDK's non-streaming response object for the reply *message*."""
     types = importlib.import_module("openai.types.chat")
     payload = _payload(message, kwargs.get("model"))
-    if _given(kwargs.get("stream")) and kwargs.get("stream"):
-        return _Stream(_chunks(payload))
     if not parse:
         return types.ChatCompletion.model_validate(payload)
     completion = types.ParsedChatCompletion.model_validate(payload)
@@ -1724,18 +1725,16 @@ def _install() -> None:
             if route is None:
                 return False, None
             messages, request = _openai_request(kwargs)
-            return True, route.result(
-                self, messages, request, lambda m: _openai_response(m, kwargs, parse=parse)
-            )
+            build = _openai_builder(self, kwargs, parse=parse, is_async=False)
+            return True, route.result(self, messages, request, build)
 
         async def sdk_acall(self: Any, kwargs: dict[str, Any], parse: bool) -> tuple[bool, Any]:
             route = sdk_target(kwargs)
             if route is None:
                 return False, None
             messages, request = _openai_request(kwargs)
-            return True, await route.aresult(
-                self, messages, request, lambda m: _openai_response(m, kwargs, parse=parse)
-            )
+            build = _openai_builder(self, kwargs, parse=parse, is_async=True)
+            return True, await route.aresult(self, messages, request, build)
 
         def oa_create(self: Any, *args: Any, **kwargs: Any) -> Any:
             handled, result = sdk_call(self, kwargs, False)
