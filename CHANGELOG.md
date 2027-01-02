@@ -16,6 +16,7 @@
 
 ### Fixed
 - Apps reading raw events from `stream.response` on an OpenAI Chat Completions stream now get the scripted text and tool calls in `sweep()` and `p.intercept()` (#355).
+- `sweep()` now names bound OpenAI custom tools (`type: "custom"` without an Anthropic `input_schema`) in its report notes and says it can't test them yet, instead of reporting that no tools were bound (#352).
 - OpenAI chat completion streaming helpers now finish and close in sync and async sweeps (#357).
 - The sweep hang row now shows how many tool calls were made in the first turn before the timeout, instead of always showing 0 (#346). An agent that blocks its event loop can still show 0, and calls made in a follow up turn are not counted.
 - The `agentprobe sweep` report lists hosts blocked in `fork` workers. They were blocked before too, but left out of the report (#319).

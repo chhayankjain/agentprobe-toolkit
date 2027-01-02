@@ -18,12 +18,18 @@ _FORMATS = {
 }
 
 
+def _is_openai_custom_tool(tool: dict[str, Any]) -> bool:
+    return tool.get("type") == "custom" and not isinstance(tool.get("input_schema"), dict)
+
+
 def _schemas(kwargs: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for t in kwargs.get("tools") or []:
         name: Any = None
         params: Any = None
         if isinstance(t, dict):
+            if _is_openai_custom_tool(t):
+                continue
             fn = t.get("function")
             if isinstance(fn, dict):
                 name, params = fn.get("name"), fn.get("parameters")
@@ -40,6 +46,18 @@ def _schemas(kwargs: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 continue
         if isinstance(name, str) and name:
             out[name] = params if isinstance(params, dict) else {}
+    return out
+
+
+def _custom_tool_names(kwargs: dict[str, Any]) -> list[str]:
+    """Names of OpenAI custom tools bound to a request (plain-text input, not functions)."""
+    out: list[str] = []
+    for t in kwargs.get("tools") or []:
+        if isinstance(t, dict) and _is_openai_custom_tool(t):
+            spec = t.get("custom")
+            name = spec.get("name") if isinstance(spec, dict) else t.get("name")
+            if isinstance(name, str) and name:
+                out.append(name)
     return out
 
 

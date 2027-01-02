@@ -573,7 +573,14 @@ def _forced_hint(names: set[str], code: set[str] = frozenset()) -> str:  # type:
     return " ".join(parts)
 
 
+def _custom_tools_sentence(names: set[str]) -> str:
+    custom = sorted(names)
+    verb = "are OpenAI custom tools" if len(custom) != 1 else "is an OpenAI custom tool"
+    return f"{_and(custom)} {verb}, which the sweep can't test yet."
+
+
 def _no_tools_note(policy: _Policy) -> str:
+    custom_note = f" {_custom_tools_sentence(policy.custom_tools)}" if policy.custom_tools else ""
     if policy.forced_names and not policy.structured:
         return (
             "no tools were bound to any model request the sweep answered, so no tool scenarios "
@@ -582,6 +589,7 @@ def _no_tools_note(policy: _Policy) -> str:
             "answered in text (it never calls a function whose real "
             "code could run), and the agent likely stopped there. "
             + _forced_hint(policy.forced_names, policy.forced_code)
+            + custom_note
         )
     if policy.structured:
         # A router decided the turn: the sweep answered it with placeholder values, and
@@ -593,7 +601,15 @@ def _no_tools_note(policy: _Policy) -> str:
             "placeholder values (the first option of each choice), which may pick a route "
             "without tools or one the app rejects. Steer it to the route that uses tools "
             f"with overrides={{{sorted(policy.structured)[0]!r}: {{...}}}} (see Steering "
-            "routers in the sweep guide)."
+            "routers in the sweep guide)." + custom_note
+        )
+    if policy.custom_tools:
+        names = sorted(policy.custom_tools)
+        plural = len(names) != 1
+        kind = "OpenAI custom tools were" if plural else "an OpenAI custom tool was"
+        return (
+            f"only {kind} bound ({_and(names)}), which the sweep can't test yet, "
+            "so no tool scenarios ran."
         )
     fakes = sorted(n for n in policy.models if "fake" in n.lower())
     if fakes:

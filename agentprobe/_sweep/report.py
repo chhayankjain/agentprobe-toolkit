@@ -324,9 +324,10 @@ class SweepReport:
                 lines.append(f"  - {r.name}: {r.detail}")
             names = sorted({r.tool or r.name for r in self.gaps if not r.refused})
             names += sorted({k for r in self.gaps for k in r.refused} - set(names))
+            hint = f"waive={names!r}" if self.tools else f"waive={names!r}, allow_no_tools=True"
             lines.append(
                 "  assert_ok() fails until these run, or until you waive them: "
-                f"report.assert_ok(waive={names!r})"
+                f"report.assert_ok({hint})"
             )
         unverified = [
             r for r in self.results if r.status == "warn" and r.detail.endswith(_UNVERIFIED)
