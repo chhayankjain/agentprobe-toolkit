@@ -19,7 +19,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from agentprobe._messages import Message, _text as _joined
@@ -498,11 +498,37 @@ def request_body(options: Any) -> dict[str, Any]:
     return {**(body if isinstance(body, dict) else {}), **(extra if extra else {})}
 
 
+def _http_library(package: str) -> Any:
+    base = importlib.import_module(f"{package}._base_client")
+    return getattr(base, "httpx2", None) or base.httpx
+
+
+def chat_stream_response(chunks: Iterable[dict[str, Any]], *, is_async: bool) -> Any:
+    """The raw Chat Completions response. Looking at its headers must not read the reply."""
+    http = _http_library("openai")
+
+    def events() -> Iterator[bytes]:
+        for chunk in chunks:
+            data = json.dumps(chunk)
+            yield f"data: {data}\n\n".encode()
+        yield b"data: [DONE]\n\n"
+
+    async def aevents() -> AsyncIterator[bytes]:
+        for event in events():
+            yield event
+
+    return http.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        request=http.Request("POST", "http://agentprobe.invalid/chat/completions"),
+        content=aevents() if is_async else events(),
+    )
+
+
 def offline_client(package: str, is_async: bool, content: bytes, stream: bool) -> Any:
     """An SDK client whose next request gets *content*, from memory."""
     sdk = importlib.import_module(package)
-    base = importlib.import_module(f"{package}._base_client")
-    http = getattr(base, "httpx2", None) or base.httpx  # the HTTP library this SDK uses
+    http = _http_library(package)
     kind = "text/event-stream" if stream else "application/json"
     request_id = f"req_agentprobe_{uuid.uuid4().hex[:12]}"
     headers = {"content-type": kind, "request-id": request_id, "x-request-id": request_id}

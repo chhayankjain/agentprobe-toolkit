@@ -13,7 +13,7 @@ pytest.importorskip("langchain_core")
 
 import openai  # noqa: E402
 
-from agentprobe import _intercept  # noqa: E402
+from agentprobe import _intercept, _sdk_http  # noqa: E402
 from agentprobe.sweep import sweep  # noqa: E402
 from agentprobe.testing import probe, script  # noqa: E402
 
@@ -378,6 +378,139 @@ CHECK_TOOL = {
         "parameters": {"type": "object", "properties": {"v": {"type": "string"}}},
     },
 }
+
+
+CHAT_READERS = (
+    "iter_lines",
+    "aiter_lines",
+    "iter_bytes",
+    "aiter_bytes",
+    "iter_text",
+    "aiter_text",
+    "iter_raw",
+    "aiter_raw",
+)
+
+
+@pytest.mark.parametrize("reader", CHAT_READERS)
+async def test_chat_stream_response_serves_the_scripted_chunks_once(reader):
+    text = "Checking Zürich\nnow.\u2028Done."
+    request = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "Where?"}],
+        "tools": [CHECK_TOOL],
+        "stream": True,
+    }
+    with probe() as p:
+        model = p.model(script.tool_call("check", {"v": "Zürich"}, id="c1", text=text))
+        with p.intercept(model):
+            if reader.startswith("a"):
+                stream = await aclient.chat.completions.create(**request)
+                parts = [part async for part in getattr(stream.response, reader)()]
+            else:
+                stream = client.chat.completions.create(**request)
+                parts = list(getattr(stream.response, reader)())
+
+            assert stream.response.status_code == 200
+            assert stream.response.headers["content-type"] == "text/event-stream"
+            assert len(model.calls) == 1
+            # As on a real SDK stream, the HTTP body cannot be consumed twice.
+            with pytest.raises(_sdk_http._http_library("openai").StreamConsumed):
+                if reader.startswith("a"):
+                    await anext(stream)
+                else:
+                    next(stream)
+
+    if reader.endswith("lines"):
+        lines = parts
+    elif reader.endswith("text"):
+        lines = "".join(parts).splitlines()
+    else:
+        lines = b"".join(parts).decode().splitlines()
+    assert lines[1::2] == ["", "", ""]
+    assert lines[-2] == "data: [DONE]"
+    assert all(line.startswith("data: ") for line in lines[::2])
+    events = [json.loads(line[6:]) for line in lines[:-2:2]]
+    assert all(event["object"] == "chat.completion.chunk" for event in events)
+    first, last = (event["choices"][0] for event in events)
+    assert first["delta"]["content"] == text
+    (call,) = first["delta"]["tool_calls"]
+    assert (call["index"], call["id"], call["function"]["name"]) == (0, "c1", "check")
+    assert json.loads(call["function"]["arguments"]) == {"v": "Zürich"}
+    assert last["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_closing_a_chat_stream_also_closes_its_unread_response(asynchronous, explicit):
+    request = {"model": "m", "messages": [{"role": "user", "content": "Hi"}], "stream": True}
+    with probe() as p, p.intercept(p.model(script.reply("hello"))):
+        if asynchronous:
+            stream = await aclient.chat.completions.create(**request)
+            if explicit:
+                await stream.close()
+            else:
+                async with stream:
+                    assert not stream.response.is_closed
+        else:
+            stream = client.chat.completions.create(**request)
+            if explicit:
+                stream.close()
+            else:
+                with stream:
+                    assert not stream.response.is_closed
+        assert stream.response.is_closed
+
+
+@pytest.mark.parametrize("reader", CHAT_READERS)
+async def test_polling_the_end_of_a_raw_chat_stream_is_stopped(reader):
+    request = {"model": "m", "messages": [{"role": "user", "content": "Hi"}], "stream": True}
+    with probe(enforce=False) as p, p.intercept(p.model(script.reply("hello"))):
+        if reader.startswith("a"):
+            stream = await aclient.chat.completions.create(**request)
+        else:
+            stream = client.chat.completions.create(**request)
+        parts = getattr(stream.response, reader)()
+        with pytest.raises(_intercept.EndlessStreamError, match="never ends"):
+            for _ in range(2_000):
+                if reader.startswith("a"):
+                    await anext(parts, None)
+                else:
+                    next(parts, None)
+
+
+def test_chat_stream_headers_do_not_consume_the_body_and_readers_cannot_replay_it():
+    with probe() as p:
+        model = p.model(script.reply("hello"))
+        with p.intercept(model):
+            stream = client.chat.completions.create(
+                model="m", messages=[{"role": "user", "content": "Hi"}], stream=True
+            )
+            assert stream.response is stream.response
+            assert stream.response.status_code == 200
+            assert next(stream).choices[0].delta.content == "hello"
+            with pytest.raises(_sdk_http._http_library("openai").StreamConsumed):
+                list(stream.response.iter_lines())
+            assert [chunk.choices[0].finish_reason for chunk in stream] == ["stop"]
+            assert len(model.calls) == 1
+
+
+def test_sweep_accepts_an_agent_that_reads_the_raw_stream():
+    def agent(question):
+        stream = client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": question}], stream=True
+        )
+        text = []
+        for line in stream.response.iter_lines():
+            if line == "data: [DONE]":
+                break
+            if line.startswith("data: "):
+                delta = json.loads(line[6:])["choices"][0]["delta"]
+                text.append(delta.get("content") or "")
+        return "".join(text)
+
+    report = sweep(agent, "Where is order 42?", followup=False)
+    assert report.results[0].status in ("pass", "warn"), report.table()
 
 
 @pytest.mark.parametrize("asynchronous,computed", [(False, False), (True, False), (True, True)])
