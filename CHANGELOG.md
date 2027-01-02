@@ -15,6 +15,7 @@
 - `sweep()` now explains that it runs the agent in a worker thread (to stop waiting on a run that hangs) when an agent raises a main-thread-only error such as `signal.signal(...)` before its first model request (#356).
 
 ### Fixed
+- `agentprobe sweep` now blocks and reports outbound `grpc` and `grpc.aio` channels (`insecure_channel` and `secure_channel`) whether `grpc` is imported before or after the network guard is installed, allowing loopback and `unix:` targets and failing closed on remote or unreadable targets (#358).
 - Apps reading raw events from `stream.response` on an OpenAI Chat Completions stream now get the scripted text and tool calls in `sweep()` and `p.intercept()` (#355).
 - OpenAI chat completion streaming helpers now finish and close in sync and async sweeps (#357).
 - The sweep hang row now shows how many tool calls were made in the first turn before the timeout, instead of always showing 0 (#346). An agent that blocks its event loop can still show 0, and calls made in a follow up turn are not counted.
