@@ -325,7 +325,7 @@ def _is_local_address(address: Any) -> bool:
 def _valid_port(port: str | None) -> bool:
     if port is None:
         return True
-    return port.isdigit() and 0 <= int(port) <= 65535
+    return port.isascii() and port.isdigit() and len(port) <= 5 and int(port) <= 65535
 
 
 def _parse_grpc_host_port(value: str) -> str | None:
@@ -419,6 +419,8 @@ def _grpc_blocked_target(target: Any) -> str | None:
 
     if lower.startswith("ipv6:"):
         rest = target[len("ipv6:") :]
+        if "%" in rest:
+            return _UNREADABLE_GRPC_TARGET
         if rest.startswith("///"):
             rest = rest[3:]
         elif rest.startswith("//"):
