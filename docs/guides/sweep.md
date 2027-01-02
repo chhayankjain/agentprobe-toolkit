@@ -51,8 +51,12 @@ uv run --with-requirements requirements.txt --with "agentprobe-toolkit>=1.12" ag
 (`module:object.method`); an object with `invoke()` or `run()` is called through it. The CLI
 supports these options from `sweep()`: `--tools-from`, `--include`, `--tools`, `--output-tools` and `--extra-tool-args`
 (repeat them), `--max-tools N` (5 by default: raise it to sweep every tool; the report's tool-fault
-line says when some weren't), `--tools-catch-errors NAME=MESSAGE` and `--overrides NAME=JSON`
-(one value per tool), `--max-model-calls N` (a warning threshold for the stuck-model scenario), `--no-followup` and
+line says when some weren't), `--tools-catch-errors NAME=MESSAGE`, `--overrides NAME=JSON` and
+`--slow-tool NAME=SECONDS` (one value per tool), `--session NAME` (when your entry point's session
+parameter has a custom name; pass `""` to disable automatic detection), `--text-reply TEXT` (what
+the scripted model replies when no tools are bound), `--max-model-calls N` and
+`--over-budget warn|fail` (the threshold and verdict for the stuck-model scenario), `--loop-cap N`
+(hard call limit for a looping model, 60 by default), `--no-followup` and
 `--timeout`. Use positive limits and synthetic data. The suggested command and files written
 by `init` include your arguments. `--setup module:function`
 runs first, to install the app's own test doubles; `--json PATH` also saves the report; `--table`

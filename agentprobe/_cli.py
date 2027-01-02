@@ -157,6 +157,40 @@ def parser(*, add_help: bool = True, for_init: bool = False) -> argparse.Argumen
         help="model calls before the stuck-model scenario counts as over budget (default 25)",
     )
     p.add_argument(
+        "--over-budget",
+        choices=("warn", "fail"),
+        default="warn",
+        help="whether exceeding --max-model-calls in the stuck-model scenario warns or fails "
+        "(default warn)",
+    )
+    p.add_argument(
+        "--loop-cap",
+        type=int,
+        default=60,
+        metavar="N",
+        help="stop answering a looping model after N calls and fail the scenario (default 60)",
+    )
+    p.add_argument(
+        "--session",
+        default=None,
+        metavar="NAME",
+        help="name of the agent's session parameter (pass '' to disable automatic detection)",
+    )
+    p.add_argument(
+        "--slow-tool",
+        action="append",
+        default=[],
+        metavar="NAME=SECONDS",
+        help="opt in to the slow-tool scenario with this delay in seconds for NAME; repeat for "
+        "several",
+    )
+    p.add_argument(
+        "--text-reply",
+        default=None,
+        metavar="TEXT",
+        help="what the scripted model replies to requests that have no tools bound",
+    )
+    p.add_argument(
         "--no-followup",
         action="store_true",
         help="don't ask a follow-up question after each scenario",
@@ -423,6 +457,10 @@ def _more_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("--max-tools must be a positive integer")
     if args.max_model_calls < 1:
         raise ValueError("--max-model-calls must be a positive integer")
+    if args.loop_cap < 1:
+        raise ValueError("--loop-cap must be a positive integer")
+    if args.over_budget not in ("warn", "fail"):
+        raise ValueError('--over-budget must be "warn" or "fail"')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--timeout must be a finite positive number")
     if args.max_tools != 5:
@@ -442,10 +480,35 @@ def _more_kwargs(args: argparse.Namespace) -> dict[str, Any]:
                 raise ValueError(f"--overrides {name}=... takes a JSON object of arguments")
             overrides[name] = value
         kwargs["overrides"] = overrides
+    if args.slow_tool:
+        slow_tool: dict[str, float] = {}
+        for name, sec_text in _pairs(args.slow_tool, "--slow-tool"):
+            try:
+                sec = float(sec_text)
+            except ValueError:
+                sec = math.nan
+            if not math.isfinite(sec) or sec <= 0:
+                raise ValueError(f"--slow-tool {name}=... takes a positive number of seconds")
+            if sec >= args.timeout:
+                raise ValueError(
+                    f"--slow-tool {name}={sec:g} must be below --timeout ({args.timeout:g})"
+                )
+            slow_tool[name] = sec
+        if args.include and "tool_slow" not in args.include:
+            raise ValueError('--slow-tool requires "tool_slow" when --include is set')
+        kwargs["slow_tool"] = slow_tool
     if args.side_effects:
         kwargs["side_effects"] = _side_effect_keys(args.side_effects)
     if args.max_model_calls != 25:
         kwargs["max_model_calls"] = args.max_model_calls
+    if args.over_budget != "warn":
+        kwargs["over_budget"] = args.over_budget
+    if args.loop_cap != 60:
+        kwargs["loop_cap"] = args.loop_cap
+    if args.session is not None:
+        kwargs["session"] = args.session
+    if args.text_reply is not None:
+        kwargs["text_reply"] = args.text_reply
     if args.no_followup:
         kwargs["followup"] = False
     return kwargs

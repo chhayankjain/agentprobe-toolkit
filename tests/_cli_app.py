@@ -230,3 +230,33 @@ def bytes_fallback(question: str) -> str:
     except PermissionError:
         pass
     return _loop(question, careful=True)
+
+
+_CONV_SESSIONS: dict[str, list] = {}
+
+
+def custom_session(question: str, conv: str = "default") -> str:
+    """Uses a non-standard session parameter name (`conv`) and keeps per-session history."""
+    history = _CONV_SESSIONS.setdefault(conv, [])
+    history.append(HumanMessage(question))
+    for _ in range(8):
+        reply = _MODEL.invoke(list(history))
+        history.append(reply)
+        if not reply.tool_calls:
+            text = str(reply.content) or "Sorry, no answer."
+            return text
+        for c in reply.tool_calls:
+            try:
+                out = order_status.invoke(c["args"])
+            except Exception as exc:
+                out = f"error: {type(exc).__name__}"
+            history.append(ToolMessage(str(out), tool_call_id=c["id"]))
+    return "Sorry, that took too many steps."
+
+
+def router_then_careful(question: str) -> str:
+    """First calls a tool-free router model expecting 'orders', then runs the tool loop."""
+    route = str(ProviderModel().invoke("classify request").content)
+    if route != "orders":
+        raise RuntimeError(f"unexpected route label: {route!r}")
+    return careful(question)
