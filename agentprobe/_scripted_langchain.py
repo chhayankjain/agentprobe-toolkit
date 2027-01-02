@@ -1,12 +1,13 @@
 """LangChain front end for :class:`agentprobe.scripted_model.ScriptedModel`.
 
 Get it with ``model.langchain()``. Needs ``langchain-core`` (the ``[langchain]``
-extra). Not streaming.
+extra). Streams each scripted reply as a single chunk.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import functools
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
@@ -43,6 +44,39 @@ def _ai_message(served: Served) -> AIMessage:
 
 def _chat_result(message: AIMessage) -> ChatResult:
     return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def _generation_chunk(message: AIMessage) -> ChatGenerationChunk:
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.messages.tool import tool_call_chunk
+
+    from agentprobe._intercept import _chunk
+
+    raw_calls = message.additional_kwargs.get("tool_calls")
+    if isinstance(raw_calls, list) and raw_calls:
+        chunks = [
+            tool_call_chunk(
+                name=tc["function"].get("name"),
+                args=tc["function"].get("arguments"),
+                id=tc.get("id"),
+                index=i,
+            )
+            for i, tc in enumerate(raw_calls)
+            if isinstance(tc, dict) and isinstance(tc.get("function"), dict)
+        ]
+        metadata = dict(message.response_metadata)
+        metadata.setdefault("finish_reason", "tool_calls")
+        chunk = AIMessageChunk(
+            content=message.content,
+            tool_call_chunks=chunks,
+            additional_kwargs=copy.deepcopy(message.additional_kwargs),
+            response_metadata=metadata,
+        )
+    else:
+        chunk = _chunk(message)
+        if message.additional_kwargs:
+            chunk.additional_kwargs = copy.deepcopy(message.additional_kwargs)
+    return ChatGenerationChunk(message=chunk)
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -195,12 +229,26 @@ class ScriptedChatModel(BaseChatModel):
             detail,
         )
 
-    # Streaming is not supported. LangChain would otherwise fall back to a normal
-    # call and serve the step silently, so a streaming agent could look tested.
-    _NO_STREAM = (
-        "streaming is not supported: the scripted model serves whole responses. "
-        "Use invoke/ainvoke (for a LangGraph graph, a stream_mode other than 'messages')"
-    )
+    async def _aserve_parts(
+        self,
+        messages: list[BaseMessage],
+        kwargs: dict[str, Any],
+        build: Callable[[AIMessage], Any],
+    ) -> tuple[Any, Callable[[], None]]:
+        if not self.script._next_step_computes():
+            return self._serve_parts(messages, kwargs, None, build)
+        # A step whose arguments are computed runs the user's function, which may block:
+        # run it off the event loop so the run's deadline can still fire. If the caller
+        # stops waiting first, the request is recorded as late, not served.
+        abandoned = threading.Event()
+        try:
+            parts: tuple[Any, Callable[[], None]] = await asyncio.to_thread(
+                self._serve_parts, messages, kwargs, abandoned, build
+            )
+        except asyncio.CancelledError:
+            abandoned.set()
+            raise
+        return parts
 
     def _stream(
         self,
@@ -209,7 +257,11 @@ class ScriptedChatModel(BaseChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
-        raise self._unsupported(messages, kwargs, self._NO_STREAM)
+        chunk, returned = self._serve_parts(messages, kwargs, None, _generation_chunk)
+        # Returned just before yielding: callbacks can act on the chunk immediately.
+        returned()
+        generation_chunk: ChatGenerationChunk = chunk
+        yield generation_chunk
 
     async def _astream(
         self,
@@ -218,8 +270,11 @@ class ScriptedChatModel(BaseChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
-        raise self._unsupported(messages, kwargs, self._NO_STREAM)
-        yield  # pragma: no cover - makes this an async generator
+        chunk, returned = await self._aserve_parts(messages, kwargs, _generation_chunk)
+        # Returned once the event loop has it: a cancelled wait never hands it back.
+        returned()
+        generation_chunk: ChatGenerationChunk = chunk
+        yield generation_chunk
 
     def _generate(
         self,
@@ -237,19 +292,7 @@ class ScriptedChatModel(BaseChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        if not self.script._next_step_computes():
-            return self._serve(messages, kwargs)
-        # A step whose arguments are computed runs the user's function, which may block:
-        # run it off the event loop so the run's deadline can still fire. If the caller
-        # stops waiting first, the request is recorded as late, not served.
-        abandoned = threading.Event()
-        try:
-            result, returned = await asyncio.to_thread(
-                self._serve_parts, messages, kwargs, abandoned, _chat_result
-            )
-        except asyncio.CancelledError:
-            abandoned.set()
-            raise
+        result, returned = await self._aserve_parts(messages, kwargs, _chat_result)
         # Returned once the event loop has it: a cancelled wait never hands it back.
         returned()
         chat_result: ChatResult = result

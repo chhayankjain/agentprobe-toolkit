@@ -266,9 +266,11 @@ This mode is offline: the scripted model never calls a live provider. After the
 script runs out, another attempt raises `ScriptExhausted` and fails the gate.
 Timeout steps raise immediately; they do not simulate stalled requests, cancel
 in-flight work or enforce deadlines. Provider-fault steps are not supported by
-`model.serve()`, streaming, `with_structured_output()` or batch calls; those
-paths raise and fail the gate instead of passing through.
-With the LangChain front end (`model.langchain()`), a `raw_args` string that isn't a JSON object appears in `AIMessage.invalid_tool_calls`, the same way LangChain's provider integrations report unparsable arguments. The raw string is also kept in `additional_kwargs["tool_calls"]`. With the server it is the `arguments` string, byte for byte.
+`model.serve()`, `with_structured_output()` or batch calls; those
+paths raise and fail the gate instead of passing through. Through LangChain,
+`stream()` and `astream()` serve each scripted reply as a single chunk and raise
+scripted provider faults directly.
+With the LangChain front end (`model.langchain()`), non-streamed replies put a `raw_args` string that isn't a JSON object in `AIMessage.invalid_tool_calls`, the same way LangChain's provider integrations report unparsable arguments. Streamed replies (including `invoke()` when LangChain streams internally, such as under LangGraph `stream_mode="messages"` or with a streaming callback) parse partial JSON in chunks, so malformed `raw_args` such as `'{"order_id": '` may instead yield a valid tool call with `args={}` and an empty `invalid_tool_calls`. In both cases, the raw string is kept in `additional_kwargs["tool_calls"]` (and on streamed replies, in `tool_call_chunks[].args`). With the server it is the `arguments` string, byte for byte.
 
 ## What fails the gate
 
@@ -281,7 +283,7 @@ The test fails, at the end of the `with` block, if:
 | The agent asked for more than `max_calls` responses | `ModelBudgetExceeded` |
 | A step's computed arguments couldn't be built: the function raised or didn't return a dict that is valid JSON. Nothing is sent. *Since 1.10.* | `ComputedArgumentsFailed` |
 | A request arrived while another response was still being built. This catches a request that overlaps a slow response; it does **not** detect every concurrent call (see Limits). | `ScriptOverlap` |
-| A request the front end doesn't support: streaming (`stream`/`astream` through LangChain, `stream: true` over HTTP), a request with no messages, an invalid Chat Completions body, another endpoint or HTTP method | `UnsupportedModelRequest` (HTTP 400, or 501 for methods the server can't dispatch) |
+| A request the front end doesn't support: `stream: true` over HTTP, a request with no messages, an invalid Chat Completions body, another endpoint or HTTP method | `UnsupportedModelRequest` (HTTP 400, or 501 for methods the server can't dispatch) |
 
 An invalid request is rejected before a step is chosen, so a broken client integration can't use up the script and look like it works. Every request the server receives is recorded, including malformed HTTP, a bad `Content-Length`, a body over 10 MB, a client that stalls for 10 seconds anywhere in a request (request line, headers or body), and any unexpected error while handling it. An idle connection that sends nothing is not a request and is not recorded. The server checks for a `model`, a non-empty `messages` list with known roles, a `tool_call_id` on tool messages, complete assistant tool calls, and function tools with names.
 
@@ -337,7 +339,7 @@ For repeated calls, both checks accept `occurrence=`. Count matching calls from 
 - Concurrent model calls (for example, parallel LangGraph branches) are served in the order they arrive, each getting the next step, so which caller gets which step isn't defined. `ScriptOverlap` only catches a request that arrives while another response is being built. Give each concurrent caller its own scripted model, or keep model calls sequential, when the order matters.
 - `tool_choice` (from `bind_tools(..., tool_choice=...)` or in a request body) is accepted and ignored: the script decides whether the model calls a tool.
 - The LangChain model never uses LangChain's cache (`cache=False`), so a global `set_llm_cache` can't answer requests instead of the script.
-- No streaming. Through LangChain this includes a LangGraph graph run with `stream_mode="messages"`, which streams the model; `invoke`, and the other stream modes, work.
+- No streaming over HTTP (`model.serve()` rejects `stream: true`). Through LangChain, `stream()` and `astream()` (and LangGraph `stream_mode="messages"`) serve each scripted reply as one chunk.
 - Only one API surface for the server.
 - One scripted model serves whoever calls it. If your agent uses the same model object for several roles, such as an agent, a checker and a summarizer, all of their calls consume steps in arrival order.
 - Provider faults (rate limits and timeouts) work only through `model.langchain()`, and are raised above the provider SDK: they test your agent's or LangChain's retry policy, not the SDK's own transport retries. Timeouts raise immediately; they don't simulate a stalled request. See [Inject provider failures offline](#inject-provider-failures-offline).

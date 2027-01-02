@@ -1954,25 +1954,145 @@ class TestToolCallIdsAreUnique:
         assert all(i.startswith("agentprobe_call_") for i in ids)
 
 
+class TestLangChainStreaming:
+    def test_langchain_stream_serves_reply_and_counts_step_used(self):
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hello streamed"))
+            chunks = list(m.langchain().stream("hi"))
+        assert "".join(str(c.content) for c in chunks) == "hello streamed"
+        assert chunks[0].response_metadata.get("finish_reason") == "stop"
+        assert [c.outcome for c in m.calls] == ["served"]
+        assert m.calls[0].returned_content == "hello streamed"
+        assert p.gate().passed
+
+    def test_langchain_astream_serves_reply_and_counts_step_used(self):
+        async def collect(llm: Any) -> list[Any]:
+            return [chunk async for chunk in llm.astream("hi")]
+
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hello async"))
+            chunks = asyncio.run(collect(m.langchain()))
+        assert "".join(str(c.content) for c in chunks) == "hello async"
+        assert chunks[0].response_metadata.get("finish_reason") == "stop"
+        assert [c.outcome for c in m.calls] == ["served"]
+        assert m.calls[0].returned_content == "hello async"
+        assert p.gate().passed
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    def test_langchain_stream_delivers_tool_calls(self, asynchronous):
+        async def collect(llm: Any) -> list[Any]:
+            return [chunk async for chunk in llm.astream("check order")]
+
+        with probe(enforce=False) as p:
+            m = p.model(script.tool_call("lookup", {"order_id": "42"}))
+            llm = m.langchain()
+            chunks = asyncio.run(collect(llm)) if asynchronous else list(llm.stream("check order"))
+        merged = chunks[0]
+        for chunk in chunks[1:]:
+            merged = merged + chunk
+        assert len(merged.tool_calls) == 1
+        assert merged.tool_calls[0]["name"] == "lookup"
+        assert merged.tool_calls[0]["args"] == {"order_id": "42"}
+        assert chunks[0].response_metadata.get("finish_reason") == "tool_calls"
+        assert [c.outcome for c in m.calls] == ["served"]
+        assert p.gate().passed
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    @pytest.mark.parametrize(
+        ("kind", "expected_fault"),
+        [("rate_limited", "rate_limit"), ("timed_out", "timeout")],
+    )
+    def test_langchain_stream_raises_scripted_faults(self, asynchronous, kind, expected_fault):
+        openai = pytest.importorskip("openai", minversion="1.0.0")
+        step = (
+            script.rate_limited(provider="openai", retry_after=1.0)
+            if kind == "rate_limited"
+            else script.timed_out(provider="openai")
+        )
+        expected_exc = openai.RateLimitError if kind == "rate_limited" else openai.APITimeoutError
+
+        async def collect(llm: Any) -> list[Any]:
+            return [chunk async for chunk in llm.astream("hi")]
+
+        with probe(enforce=False) as p:
+            m = p.model(step)
+            llm = m.langchain()
+            with pytest.raises(expected_exc):
+                if asynchronous:
+                    asyncio.run(collect(llm))
+                else:
+                    list(llm.stream("hi"))
+        assert [c.outcome for c in m.calls] == ["injected"]
+        assert m.calls[0].fault == expected_fault
+        assert p.gate().passed
+
+    def test_langchain_astream_handles_computed_args(self):
+        async def collect(llm: Any) -> list[Any]:
+            return [chunk async for chunk in llm.astream("order 7")]
+
+        with probe(enforce=False) as p:
+            m = p.model(
+                script.tool_call(
+                    "lookup",
+                    args=lambda seen: {"order_id": seen.messages[-1]["content"][-1]},
+                )
+            )
+            chunks = asyncio.run(collect(m.langchain()))
+        merged = chunks[0]
+        for chunk in chunks[1:]:
+            merged = merged + chunk
+        assert merged.tool_calls[0]["args"] == {"order_id": "7"}
+        assert [c.outcome for c in m.calls] == ["served"]
+        assert p.gate().passed
+
+    def test_langgraph_stream_mode_messages(self):
+        langgraph = pytest.importorskip("langgraph.graph")
+        from langchain_core.messages import AIMessageChunk
+
+        with probe(enforce=False) as p:
+            m = p.model(script.reply("hello from graph"))
+            llm = m.langchain()
+
+            def node(state: Any) -> dict[str, Any]:
+                return {"messages": [llm.invoke(state["messages"])]}
+
+            graph = langgraph.StateGraph(langgraph.MessagesState)
+            graph.add_node("chat", node)
+            graph.add_edge(langgraph.START, "chat")
+            compiled = graph.compile()
+            chunks = [
+                chunk
+                for chunk, _ in compiled.stream(
+                    {"messages": [("user", "hi")]}, stream_mode="messages"
+                )
+                if isinstance(chunk, AIMessageChunk)
+            ]
+        assert "".join(str(c.content) for c in chunks) == "hello from graph"
+        assert [c.outcome for c in m.calls] == ["served"]
+        assert p.gate().passed
+
+    @pytest.mark.parametrize("raw_args", ['{"v":1,"v":2}', '{"order_id": '])
+    def test_langchain_stream_preserves_raw_args(self, raw_args):
+        with probe(enforce=False) as p:
+            m = p.model(script.tool_call("lookup", raw_args=raw_args))
+            chunks = list(m.langchain().stream("check order"))
+        merged = chunks[0]
+        for chunk in chunks[1:]:
+            merged = merged + chunk
+        assert chunks[0].tool_call_chunks[0]["args"] == raw_args
+        assert chunks[0].additional_kwargs["tool_calls"][0]["function"]["arguments"] == raw_args
+        assert merged.tool_call_chunks[0]["args"] == raw_args
+        assert merged.additional_kwargs["tool_calls"][0]["function"]["arguments"] == raw_args
+        assert [c.outcome for c in m.calls] == ["served"]
+        assert p.gate().passed
+
+
 class TestUnsupportedOperationsAreRecorded:
-    def test_langchain_stream_is_rejected(self):
-        """Before: stream() fell back to a normal call and served the step silently."""
+    def test_langchain_stream_empty_messages_is_rejected(self):
         with probe(enforce=False) as p:
             m = p.model(script.reply("hi"), allow_unused=True)
-            with pytest.raises(UnsupportedModelRequest, match="streaming is not supported"):
-                list(m.langchain().stream("hi"))
-        assert [c.outcome for c in m.calls] == ["unsupported"]
-        assert any("streaming is not supported" in f for f in gate_failures(p))
-
-    def test_langchain_astream_is_rejected(self):
-        async def consume(llm: Any) -> None:
-            async for _ in llm.astream("hi"):
-                pass
-
-        with probe(enforce=False) as p:
-            m = p.model(script.reply("hi"), allow_unused=True)
-            with pytest.raises(UnsupportedModelRequest):
-                asyncio.run(consume(m.langchain()))
+            with pytest.raises(UnsupportedModelRequest, match="no messages"):
+                list(m.langchain().stream([]))
         assert [c.outcome for c in m.calls] == ["unsupported"]
         assert not p.gate().passed
 

@@ -424,7 +424,8 @@ class ScriptedModel:
     def langchain(self) -> Any:
         """A LangChain chat model that follows this script (needs ``[langchain]``).
 
-        Supports ``invoke``/``ainvoke`` and ``bind_tools``; not streaming."""
+        Supports ``invoke``/``ainvoke``, ``stream``/``astream`` (one chunk per reply) and
+        ``bind_tools``."""
         try:
             from agentprobe._scripted_langchain import ScriptedChatModel
         except ModuleNotFoundError as exc:
