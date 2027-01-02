@@ -2,10 +2,10 @@
 
 Loopback stays open (local services the app talks to, AgentProbe's own scripted server);
 everything else fails closed: a name lookup for another host raises ``socket.gaierror``, and
-a connection or a datagram (``sendto``/``sendmsg``) to a non-loopback address raises
-:class:`NetworkBlocked`, and so does an HTTP request that asks a proxy on loopback for
-another host. Every blocked
-attempt is recorded, so the report can list it even when the app caught the exception.
+a connection, a datagram (``sendto``/``sendmsg``), or a ``grpc`` / ``grpc.aio`` channel to a
+non-loopback (or unreadable) target raises :class:`NetworkBlocked`, and so does an HTTP request
+that asks a proxy on loopback for another host. Every blocked attempt is recorded, so the report
+can list it even when the app caught the exception.
 """
 
 from __future__ import annotations
@@ -17,8 +17,10 @@ import mmap
 import os
 import re
 import socket
+import sys
 import threading
 from collections import Counter
+from types import ModuleType
 from typing import Any, BinaryIO, NoReturn
 
 from agentprobe._redaction import Redactor
@@ -41,6 +43,10 @@ _REQUEST_HEAD = 8192
 #: without a percent sign, since a proxy may decode it to another host than the one read here.
 _AUTHORITY = re.compile(r"(?:\[([^\]%]*)(?:%[^\]]*)?\]|([^:%\[\]]*))(?::[0-9]*)?")
 _MAYBE_PASSWORD = "a host that may hold a password"
+_UNREADABLE_GRPC_TARGET = "an unreadable gRPC target"
+_GRPC_MODULES = frozenset({"grpc", "grpc.aio"})
+_GRPC_CHANNEL_FUNCS = ("insecure_channel", "secure_channel")
+_GRPC_BRACKETED_HOST = re.compile(r"^\[([^\]]+)\](?::([0-9]+))?$")
 
 
 class NetworkBlocked(ConnectionRefusedError):
@@ -316,6 +322,221 @@ def _is_local_address(address: Any) -> bool:
     return False
 
 
+def _valid_port(port: str | None) -> bool:
+    if port is None:
+        return True
+    return port.isascii() and port.isdigit() and len(port) <= 5 and int(port) <= 65535
+
+
+def _parse_grpc_host_port(value: str) -> str | None:
+    """Parse ``host``, ``host:port``, ``[ipv6]``, ``[ipv6]:port``, or bare ``ipv6``.
+
+    Returns the host/IP string, or ``None`` if *value* cannot be parsed safely.
+    """
+    if not value:
+        return None
+    if value.startswith("["):
+        match = _GRPC_BRACKETED_HOST.fullmatch(value)
+        if match is None or not _valid_port(match[2]):
+            return None
+        addr_part = match[1].split("%", 1)[0]
+        try:
+            return str(ipaddress.IPv6Address(addr_part))
+        except ValueError:
+            return None
+    if value.count(":") > 1:
+        addr_part = value.split("%", 1)[0]
+        try:
+            return str(ipaddress.IPv6Address(addr_part))
+        except ValueError:
+            return None
+    host, sep, port = value.partition(":")
+    if sep and not _valid_port(port):
+        return None
+    if not host or any(ch.isspace() or ch in "/@%?#[]" for ch in host):
+        return None
+    return host
+
+
+def _grpc_blocked_target(target: Any) -> str | None:
+    """Return ``None`` if gRPC *target* is local/loopback, or the blocked label to record."""
+    if isinstance(target, bytes):
+        target = target.decode("utf-8", "replace")
+    if not isinstance(target, str) or not target:
+        return _UNREADABLE_GRPC_TARGET
+
+    lower = target.lower()
+    if lower.startswith("unix-abstract:"):
+        rest = target[len("unix-abstract:") :]
+        return None if rest else _UNREADABLE_GRPC_TARGET
+    if lower.startswith("unix:"):
+        rest = target[len("unix:") :]
+        if rest.startswith("///"):
+            return None if len(rest) > 3 else _UNREADABLE_GRPC_TARGET
+        if rest.startswith("//"):
+            return _UNREADABLE_GRPC_TARGET
+        return None if rest else _UNREADABLE_GRPC_TARGET
+
+    if lower.startswith("dns:"):
+        rest = target[len("dns:") :]
+        if rest.startswith("//"):
+            authority, sep, endpoint = rest[2:].partition("/")
+            if not sep or not endpoint:
+                return _UNREADABLE_GRPC_TARGET
+            if authority:
+                auth_host = _parse_grpc_host_port(authority)
+                if auth_host is None:
+                    return _UNREADABLE_GRPC_TARGET
+                if not _is_local_host(auth_host):
+                    return auth_host
+            target_part = endpoint
+        else:
+            target_part = rest
+        host = _parse_grpc_host_port(target_part)
+        if host is None:
+            return _UNREADABLE_GRPC_TARGET
+        return None if _is_local_host(host) else host
+
+    if lower.startswith("ipv4:"):
+        rest = target[len("ipv4:") :]
+        if rest.startswith("///"):
+            rest = rest[3:]
+        elif rest.startswith("//"):
+            return _UNREADABLE_GRPC_TARGET
+        if not rest:
+            return _UNREADABLE_GRPC_TARGET
+        for entry in rest.split(","):
+            host = _parse_grpc_host_port(entry)
+            if host is None:
+                return _UNREADABLE_GRPC_TARGET
+            try:
+                addr4 = ipaddress.IPv4Address(host)
+            except ValueError:
+                return _UNREADABLE_GRPC_TARGET
+            if not addr4.is_loopback:
+                return str(addr4)
+        return None
+
+    if lower.startswith("ipv6:"):
+        rest = target[len("ipv6:") :]
+        if "%" in rest:
+            return _UNREADABLE_GRPC_TARGET
+        if rest.startswith("///"):
+            rest = rest[3:]
+        elif rest.startswith("//"):
+            return _UNREADABLE_GRPC_TARGET
+        if not rest:
+            return _UNREADABLE_GRPC_TARGET
+        for entry in rest.split(","):
+            host = _parse_grpc_host_port(entry)
+            if host is None:
+                return _UNREADABLE_GRPC_TARGET
+            try:
+                addr6 = ipaddress.IPv6Address(host)
+            except ValueError:
+                return _UNREADABLE_GRPC_TARGET
+            if not addr6.is_loopback:
+                return str(addr6)
+        return None
+
+    if "://" in target:
+        return _UNREADABLE_GRPC_TARGET
+
+    host = _parse_grpc_host_port(target)
+    if host is None:
+        return _UNREADABLE_GRPC_TARGET
+    return None if _is_local_host(host) else host
+
+
+_GRPC_DISABLE_PROXY_OPTION = ("grpc.enable_http_proxy", 0)
+
+
+def _merge_grpc_options(existing: Any) -> list[Any]:
+    if existing is None:
+        return [_GRPC_DISABLE_PROXY_OPTION]
+    filtered = [
+        opt
+        for opt in existing
+        if not (
+            isinstance(opt, (tuple, list)) and len(opt) >= 1 and opt[0] == "grpc.enable_http_proxy"
+        )
+    ]
+    filtered.append(_GRPC_DISABLE_PROXY_OPTION)
+    return filtered
+
+
+def _patch_grpc_module(module: ModuleType) -> None:
+    for name in _GRPC_CHANNEL_FUNCS:
+        fn = getattr(module, name, None)
+        if not callable(fn) or getattr(fn, "_agentprobe_netguard", False):
+            continue
+        options_index = 2 if name == "secure_channel" else 1
+
+        def wrapped(
+            *args: Any,
+            _real: Any = fn,
+            _options_index: int = options_index,
+            **kwargs: Any,
+        ) -> Any:
+            if args or "target" in kwargs:
+                target = args[0] if args else kwargs["target"]
+                blocked_target = _grpc_blocked_target(target)
+                if blocked_target is not None:
+                    _record(blocked_target)
+                    raise NetworkBlocked(
+                        f"agentprobe sweep runs offline: gRPC channel to {blocked_target} blocked"
+                    )
+            if len(args) > _options_index:
+                args_list = list(args)
+                args_list[_options_index] = _merge_grpc_options(args_list[_options_index])
+                args = tuple(args_list)
+            else:
+                kwargs = dict(kwargs)
+                kwargs["options"] = _merge_grpc_options(kwargs.get("options"))
+            return _real(*args, **kwargs)
+
+        wrapped._agentprobe_netguard = True  # type: ignore[attr-defined]
+        setattr(module, name, wrapped)
+
+
+class _GrpcLoaderProxy:
+    def __init__(self, loader: Any) -> None:
+        self._loader = loader
+
+    def create_module(self, spec: Any) -> Any:
+        create = getattr(self._loader, "create_module", None)
+        return create(spec) if create is not None else None
+
+    def exec_module(self, module: ModuleType) -> None:
+        self._loader.exec_module(module)
+        _patch_grpc_module(module)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._loader, name)
+
+
+class _GrpcMetaPathFinder:
+    def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
+        if fullname not in _GRPC_MODULES:
+            return None
+        found_self = False
+        for finder in list(sys.meta_path):
+            if finder is self:
+                found_self = True
+                continue
+            if not found_self:
+                continue
+            find_spec = getattr(finder, "find_spec", None)
+            if find_spec is None:
+                continue
+            spec = find_spec(fullname, path, target)
+            if spec is not None:
+                if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+                    spec.loader = _GrpcLoaderProxy(spec.loader)
+                return spec
+        return None
+
+
 def _proxy_target(buffers: list[Any]) -> str | None:
     """The host that *buffers* ask a proxy for, if they start such a request for another host."""
     head = b""
@@ -449,3 +670,8 @@ def install() -> None:
     socket.socket.sendto = sendto  # type: ignore[assignment,method-assign]
     if real_sendmsg is not None:
         socket.socket.sendmsg = sendmsg  # type: ignore[assignment,method-assign]
+    for mod_name in ("grpc", "grpc.aio"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            _patch_grpc_module(mod)
+    sys.meta_path.insert(0, _GrpcMetaPathFinder())

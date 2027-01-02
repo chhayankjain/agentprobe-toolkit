@@ -64,9 +64,11 @@ prints every scenario. `python -m agentprobe sweep` works too.
 
 The app runs in its own Python process, **offline**. Before anything of the app is imported, the
 command replaces provider API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and others) with dummy
-values and blocks all outbound traffic except loopback: a lookup, a connection or a datagram
-(UDP) to another host fails at once. So does an HTTP request that asks a proxy on this machine for
-another host, also when the app's own code names the proxy. The report lists each blocked host, even when the app caught the error,
+values and blocks outbound traffic except loopback: a Python `socket` lookup, connection or datagram
+(UDP) to another host fails at once, and so does opening a `grpc` or `grpc.aio` channel to a
+non-loopback or unreadable target (while loopback and `unix:` targets stay open). So does an HTTP request that asks a proxy on this machine for
+another host, also when the app's own code names the proxy. Other libraries with their own native
+networking code (outside Python's `socket` module and `grpc`) aren't covered by this guard. The report lists each blocked host, even when the app caught the error,
 and the error when the sweep can't run lists them too. Proxy settings (`HTTPS_PROXY` and the like, and the
 system proxy that `urllib` and `requests` read) are cleared, so the app connects as it would without them.
 The guard can't recognize requests to a SOCKS proxy, or to a proxy reached over TLS (`https://127.0.0.1:…`):
