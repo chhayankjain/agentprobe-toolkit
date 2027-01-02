@@ -110,12 +110,23 @@ agentprobe init my_app.chat:answer "Where is order 42?" --tools-from my_app.tool
 - `tests/test_agentprobe_sweep.py`, a pytest test that runs exactly that `agentprobe sweep`
   command, so a local `pytest` reports what the command does;
 - `.github/workflows/agentprobe.yml`, a workflow of its own, apart from the project's main CI. It
-  has `permissions: contents: read`, its actions are pinned by commit SHA, and it installs
-  AgentProbe as one wheel pinned by its hash, with `--no-deps` (the core package has no
-  dependencies). It runs the sweep and adds the report to the job page.
+  has `permissions: contents: read`, and its actions are pinned by commit SHA. It runs that test
+  with [AgentProbe's GitHub Action](adopt.md#or-use-the-github-action), which adds the report to
+  the job page. On a pull request it fails only on scenarios that **newly** fail, so failures the
+  base branch already has don't block anyone. *Since 1.13; before, any failure failed the job.*
+
+There is nothing to compare with in the pull request that adds the test, or in one that changes
+the sweep's settings (it counts as a new sweep): any failure fails those, and a push.
+
+`--no-action` writes a workflow without the Action, for a project that only allows approved ones.
+It runs the command itself and fails on any failure. It installs AgentProbe as one wheel pinned by
+its hash, with `--no-deps` (the core package has no dependencies), where the Action builds the
+pinned commit and installs pytest. *Since 1.13.*
 
 `--install` sets the project's install command (by default `pip install -r requirements.txt`,
-or `pip install .`), `--python` the Python version. Existing files are kept unless you pass
+or `pip install .`), `--python` the Python version. The Action runs only the generated test, without
+the project's own `conftest.py` and pytest settings, so the install command needs the app's
+packages but not its test tools. Existing files are kept unless you pass
 `--force`. The test skips where `agentprobe-toolkit` isn't installed, so the project's own CI
 stays green; the workflow runs on pull requests and on pushes to the repository's default branch
 (from git; `--branch` sets another). A question or option that contains `${{` or a line break is refused: the workflow's

@@ -284,6 +284,78 @@ def test_the_same_test_failing_on_both_is_a_baseline(repo: Path, tmp_path: Path)
     assert ctx["last.exit"] == "0", ctx["last.stderr"]
 
 
+SWEEP_IN_A_FIXTURE = """
+import pytest
+
+from agentprobe.sweep import sweep
+
+
+@pytest.fixture
+def chat():
+    import agent
+
+    return agent.chat
+
+
+class TestChat:
+    def test_survives(self, chat):
+        sweep(chat, "Where is order 42?").assert_ok()
+"""
+
+
+def test_a_sweep_that_no_longer_runs_is_not_an_old_failure(repo: Path, tmp_path: Path):
+    """The same test fails on both sides, but on the change it stops before the sweep."""
+    (repo / "tests" / "test_agent.py").write_text(SWEEP_IN_A_FIXTURE)
+    base = _commit(repo, RAISES, "base: already fails")
+    (repo / "agent.py").write_text("import a_package_nobody_installed\n")
+    ctx = run_action(repo, tmp_path, event="pull_request", base_sha=base)
+    assert ctx["last.exit"] == "1", ctx["log"]
+    assert ctx["steps.verdict.outputs.regressed"] == "true"
+    assert "a sweep no longer runs" in ctx["last.stderr"]
+    assert "TestChat::test_survives: this sweep ran on the base branch but not" in ctx["summary"]
+
+
+def test_a_removed_sweep_passes_while_another_test_still_fails(repo: Path, tmp_path: Path):
+    (repo / "tests" / "test_other.py").write_text(OTHER_TESTS["failing_a"])
+    base = _commit(repo, CATCHES, "base: test_a fails")
+    (repo / "tests" / "test_agent.py").unlink()
+    _commit(repo, CATCHES, "head: the sweep test is removed")
+    ctx = run_action(repo, tmp_path, event="pull_request", base_sha=base)
+    assert ctx["last.exit"] == "0", ctx["last.stderr"]
+    assert "in the base branch only" in ctx["log"]
+
+
+@pytest.mark.parametrize("base_starts", [True, False])
+def test_the_test_init_writes_fails_when_its_sweep_cannot_run(
+    repo: Path, tmp_path: Path, base_starts: bool
+):
+    import importlib.metadata
+
+    from agentprobe import _init
+
+    try:
+        importlib.metadata.version("agentprobe-toolkit")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("the written test skips without agentprobe-toolkit installed")
+    args = _init.parser().parse_args(
+        ["agent:chat", "Where is order 42?", "--include", "tool_fault"]
+    )
+    (repo / "tests" / "test_agent.py").write_text(_init.test_file(args))
+    broken = "import a_package_nobody_installed\n"
+    base = _commit(repo, RAISES, "base: already fails")
+    if not base_starts:
+        (repo / "agent.py").write_text(broken)
+        _git(repo, "add", "-A")
+        _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "broken")
+        base = _git(repo, "rev-parse", "HEAD")
+    (repo / "agent.py").write_text(broken)
+    ctx = run_action(repo, tmp_path, event="pull_request", base_sha=base)
+    assert ctx["last.exit"] == "1", ctx["log"]
+    assert ctx["steps.verdict.outputs.regressed"] == "true"
+    assert "the sweep could not run" in ctx["log"]
+    assert "a_package_nobody_installed" in ctx["log"]
+
+
 PARAM_TEST = """
 import pytest
 

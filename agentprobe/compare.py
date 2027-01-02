@@ -383,7 +383,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     BASE and HEAD are two report files, or two folders of reports (``AGENTPROBE_REPORT_DIR``),
     compared file by file: a report only in HEAD is compared with an empty one, so its
-    failures count as new, and a report only in BASE is listed as gone."""
+    failures count as new, and a report only in BASE is listed as gone. With
+    ``--head-tests`` (HEAD's JUnit file), a report only in BASE whose test fails in HEAD
+    counts as a new failure: the test stopped before its sweep, so nothing was checked."""
     import argparse
     from pathlib import Path
 
@@ -407,9 +409,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="also add the Markdown to the GitHub Actions job summary (no-op elsewhere)",
     )
+    parser.add_argument(
+        "--head-tests",
+        metavar="XML",
+        help="HEAD's pytest --junitxml file: a sweep only in BASE then counts as a new "
+        "failure when its test fails in HEAD",
+    )
     args = parser.parse_args(argv)
     base, head = Path(args.base), Path(args.head)
     try:
+        failing = {_case_key(t) for t in failed_tests(args.head_tests)} if args.head_tests else ()
         if base.is_dir() and head.is_dir():
             names = sorted(
                 {p.name for p in head.glob("*.json")} | {p.name for p in base.glob("*.json")}
@@ -504,7 +513,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name, old, new in pairs:
         if new is None:
             name = (old.label if old else "") or name
-            text = f"{name}: in the base branch only (the test is gone or no longer sweeps)"
+            # A changed sweep ran: it's compared as a new one, under its new identity.
+            if name not in changed and _label_key(name) in failing:
+                regressed = True
+                text = (
+                    f"{name}: this sweep ran on the base branch but not on this change, where "
+                    "its test fails before the sweep finishes. Nothing was checked, so it "
+                    "counts as a new failure"
+                )
+            else:
+                text = f"{name}: in the base branch only (the test is gone or no longer sweeps)"
             print(text)
             if args.summary:
                 write_step_summary(f"*{text}*\n")
@@ -573,6 +591,23 @@ def failed_tests(junit_xml: str | os.PathLike[str]) -> set[str]:
                 "the report doesn't match the run"
             )
     return failed
+
+
+def _case_key(test: str) -> str:
+    """A JUnit test ID (``classname::name``) without its parameters."""
+    classname, _, name = test.partition("::")
+    return f"{classname}::{name.partition('[')[0]}"
+
+
+def _label_key(label: str) -> str:
+    """A report's label (a pytest node ID) written as :func:`_case_key` writes the test's
+    JUnit ID. Parameters are left out: the label has their positions, JUnit their values."""
+    path, *names = label.partition("[")[0].split("::")
+    if not names:
+        return ""  # a sweep run from a script
+    return "::".join(
+        (".".join((path.removesuffix(".py").replace("/", "."), *names[:-1])), names[-1])
+    )
 
 
 def newly_failing_tests(

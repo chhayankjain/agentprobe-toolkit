@@ -173,7 +173,7 @@ runs:
       run: |
         set +e
         mkdir -p "$DIR/base" "$DIR/head"
-        python -m agentprobe compare "$DIR/base" "$DIR/head" --summary
+        python -m agentprobe compare "$DIR/base" "$DIR/head" --head-tests "$DIR/head.xml" --summary
         echo "sweeps=$?" >> "$GITHUB_OUTPUT"
         python -m agentprobe compare-tests "$DIR/base.xml" "$DIR/head.xml" --summary
         echo "tests=$?" >> "$GITHUB_OUTPUT"
@@ -205,7 +205,7 @@ runs:
         if [ "$COMPARED" = "true" ]; then
           case "$SWEEPS:$TESTS_CHANGED" in
             0:0) ;;
-            1:*) fail "a failure scenario newly fails: see the job summary" ;;
+            1:*) fail "a failure scenario newly fails, or a sweep no longer runs: see the job summary" ;;
             *:1) fail "a test newly fails compared with the base branch: see the job summary" ;;
             *) fail "the comparison with the base branch could not run" ;;
           esac

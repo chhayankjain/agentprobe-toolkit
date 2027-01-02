@@ -18,12 +18,15 @@ from agentprobe import _init  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 HASH = "a" * 64
+COMMIT = "c" * 40
 
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(_init, "wheel_hash", lambda version: HASH)  # no network in tests
+    # no network in tests
+    monkeypatch.setattr(_init, "wheel_hash", lambda version: HASH)
+    monkeypatch.setattr(_init, "action_commit", lambda version: COMMIT)
     (tmp_path / "requirements.txt").write_text("langchain-core\n")
     return tmp_path
 
@@ -36,9 +39,9 @@ def _workflow(project: Path) -> dict[str, Any]:
     return yaml.safe_load((project / ".github/workflows/agentprobe.yml").read_text())
 
 
-def test_writes_a_read_only_pinned_workflow(project: Path) -> None:
+def test_no_action_writes_a_read_only_pinned_workflow(project: Path) -> None:
     q = "Order #42: where is it?"  # YAML-hostile on purpose
-    assert _init_main("my_app:chat", q, "--tools-from", "my_app.tools:TOOLS") == 0
+    assert _init_main("my_app:chat", q, "--tools-from", "my_app.tools:TOOLS", "--no-action") == 0
     wf = _workflow(project)
     assert wf["permissions"] == {"contents": "read"}
     steps = wf["jobs"]["sweep"]["steps"]
@@ -79,7 +82,7 @@ def test_init_rejects_colliding_paths_before_writing(
     capsys: pytest.CaptureFixture[str],
     workflow: str,
 ) -> None:
-    monkeypatch.setattr(_init, "wheel_hash", lambda _: pytest.fail("unexpected wheel lookup"))
+    monkeypatch.setattr(_init, "action_commit", lambda _: pytest.fail("unexpected lookup"))
     assert _init_main("app:chat", "q", "--test-path", "same.py", "--workflow-path", workflow) == 2
     assert "different files" in capsys.readouterr().err
     assert not (project / "same.py").exists()
@@ -135,7 +138,7 @@ def test_without_a_hash_it_says_so(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(_init, "wheel_hash", lambda version: None)
-    assert _init_main("my_app:chat", "q") == 0
+    assert _init_main("my_app:chat", "q", "--no-action") == 0
     assert "no wheel hash" in capsys.readouterr().err
     install = next(
         s["run"] for s in _workflow(project)["jobs"]["sweep"]["steps"] if s.get("name") == "Install"
@@ -260,7 +263,7 @@ def test_values_the_workflow_cant_hold_safely_are_refused(
 
 def test_a_tab_and_shell_characters_are_fine(project: Path) -> None:
     q = "Order #42:\t'why' $HOME `x` \"y\"?"
-    assert _init_main("my_app:chat", q) == 0
+    assert _init_main("my_app:chat", q, "--no-action") == 0
     run = _workflow(project)["jobs"]["sweep"]["steps"][3]["run"]
     assert "${{" not in run
 
@@ -413,7 +416,7 @@ def test_an_offline_hash_lookup_isnt_called_missing(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(_init, "wheel_hash", lambda version: None)
-    assert _init_main("my_app:chat", "q") == 0
+    assert _init_main("my_app:chat", "q", "--no-action") == 0
     assert "could be looked up" in capsys.readouterr().err
 
 
@@ -440,7 +443,7 @@ def test_bad_settings_stop_before_import_or_generation(
 ) -> None:
     from agentprobe import _cli
 
-    monkeypatch.setattr(_init, "wheel_hash", lambda _: pytest.fail("unexpected lookup"))
+    monkeypatch.setattr(_init, "action_commit", lambda _: pytest.fail("unexpected lookup"))
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected child"))
     for command in (_init.main, _cli.main):
         assert command(["my_app:chat", "q", *flags]) == 2
@@ -454,20 +457,21 @@ def test_workflow_report_option_precedes_end_of_options(project: Path) -> None:
 
     from agentprobe import _cli
 
-    assert _init_main("--overrides", 'a={"id": 7}', "--", "my_app:chat", "-5 apples") == 0
+    args = ["--no-action", "--overrides", 'a={"id": 7}', "--", "my_app:chat", "-5 apples"]
+    assert _init_main(*args) == 0
     steps = _workflow(project)["jobs"]["sweep"]["steps"]
     command = next(s["run"] for s in steps if s.get("name") == "Sweep")
-    args = _cli.parser().parse_args(shlex.split(command)[4:])
-    assert args.question == "-5 apples"
-    assert args.json == "$RUNNER_TEMP/agentprobe-sweep.json"
-    assert _cli._more_kwargs(args) == {"overrides": {"a": {"id": 7}}}
+    parsed = _cli.parser().parse_args(shlex.split(command)[4:])
+    assert parsed.question == "-5 apples"
+    assert parsed.json == "$RUNNER_TEMP/agentprobe-sweep.json"
+    assert _cli._more_kwargs(parsed) == {"overrides": {"a": {"id": 7}}}
 
 
 @pytest.mark.parametrize("value", ["119.99999", "0.0000123456789", "1234567.89"])
 def test_timeout_round_trips_in_both_outputs(project: Path, value: str) -> None:
     import shlex
 
-    assert _init_main("my_app:chat", "q", "--timeout", value) == 0
+    assert _init_main("my_app:chat", "q", "--timeout", value, "--no-action") == 0
     source = (project / _init.TEST_PATH).read_text()
     argv = next(
         n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.List) and len(n.elts) > 3
@@ -588,3 +592,122 @@ def test_a_half_written_file_does_not_block_the_next_init(project, monkeypatch, 
     assert not test.exists()
     assert not workflow.exists()
     assert _init_main(*args) == 0
+
+
+# ---- the workflow that uses AgentProbe's Action (the default) ---------------------------
+
+
+def _action_step(project: Path) -> dict[str, Any]:
+    steps = _workflow(project)["jobs"]["sweep"]["steps"]
+    (step,) = [s for s in steps if s.get("uses", "").startswith(_init.ACTION)]
+    return step
+
+
+def test_the_workflow_runs_the_test_with_the_action(project: Path) -> None:
+    import shlex
+
+    flags = ["--test-path", "my tests/test_sweep.py", "--install", 'pip install ".[dev]" # 🎉']
+    assert _init_main("my_app:chat", "Order #42?", "--python", "3.13", *flags) == 0
+    wf = _workflow(project)
+    assert wf["permissions"] == {"contents": "read"}
+    checkout, action = wf["jobs"]["sweep"]["steps"]
+    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
+    # Without the history, a private repository's base commit couldn't be fetched afterwards.
+    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    assert action["uses"] == f"chhayankjain/agentprobe-toolkit@{COMMIT}"
+    assert shlex.split(action["with"]["tests"])[-1] == "my tests/test_sweep.py"
+    assert action["with"]["install"] == 'pip install ".[dev]" # 🎉'
+    assert action["with"]["python-version"] == "3.13"
+
+
+def test_the_workflow_sets_only_inputs_the_action_has(project: Path) -> None:
+    action = ROOT / "action.yml"
+    if not action.is_file():
+        pytest.skip("the source distribution does not include the Action")
+    assert _init_main("my_app:chat", "q") == 0
+    assert set(_action_step(project)["with"]) <= set(yaml.safe_load(action.read_text())["inputs"])
+
+
+def test_without_the_commit_the_action_is_named_by_its_tag(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import agentprobe
+
+    monkeypatch.setattr(agentprobe, "__version__", "1.12.0")
+    monkeypatch.setattr(_init, "action_commit", lambda version: None)
+    assert _init_main("my_app:chat", "q") == 0
+    assert "could not be looked up" in capsys.readouterr().err
+    assert _action_step(project)["uses"] == "chhayankjain/agentprobe-toolkit@v1.12.0"
+    assert "couldn't be looked up" in (project / _init.WORKFLOW_PATH).read_text()
+
+
+def test_action_commit_asks_github_for_the_tags_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    replies: list[Any] = [COMMIT.encode(), b"<html>", b"\xff", OSError("no network")]
+    seen: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: float) -> Any:
+        seen.append(request)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return io.BytesIO(reply)
+
+    monkeypatch.setattr(_init.urllib.request, "urlopen", fake_urlopen)
+    assert _init.action_commit("1.12.0") == COMMIT
+    assert seen[0].full_url.endswith("/repos/chhayankjain/agentprobe-toolkit/commits/v1.12.0")
+    assert seen[0].get_header("Accept") == "application/vnd.github.sha"
+    assert [_init.action_commit("1.12.0") for _ in range(3)] == [None, None, None]
+
+
+def test_a_test_path_with_an_expression_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _init_main("my_app:chat", "q", "--test-path", "tests/${{ github.token }}.py") == 2
+    assert "expression" in capsys.readouterr().err
+    assert not (project / ".github").exists()
+
+
+def test_the_actions_comparison_finds_what_newly_fails(project: Path) -> None:
+    """What the Action runs, on a base branch and on a change that breaks the app. The
+    project's own pytest setup needs packages the install command doesn't install."""
+    pytest.importorskip("langchain_core")
+    import importlib.metadata
+    import shlex
+
+    try:
+        importlib.metadata.version("agentprobe-toolkit")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("the written test skips without agentprobe-toolkit installed")
+    assert _init_main("my_app:chat", "Where is order 42?", "--include", "tool_fault") == 0
+    (project / "tests/conftest.py").write_text("import a_plugin_that_is_not_installed\n")
+    (project / "pytest.ini").write_text("[pytest]\naddopts = --an-option-of-that-plugin\n")
+    tests = shlex.split(_action_step(project)["with"]["tests"])
+    reports = project / "reports"
+
+    def python(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, *args],
+            cwd=project,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(project)]), **env},
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    for side, app, code in (("base", "careful", 0), ("head", "naive", 1)):
+        (project / "my_app.py").write_text(f"from tests_app import {app} as chat\n")
+        (project / "tests_app.py").write_text((ROOT / "tests/_cli_app.py").read_text())
+        out = python(
+            "-m",
+            "pytest",
+            *tests,
+            AGENTPROBE_REPORT_DIR=str(reports / side),
+            AGENTPROBE_REPORT_KEY="k",
+        )
+        assert out.returncode == code, out.stdout[-2000:] + out.stderr[-2000:]
+    compared = python("-m", "agentprobe", "compare", str(reports / "base"), str(reports / "head"))
+    assert compared.returncode == 1, compared.stdout + compared.stderr
+    assert "raises an error: pass -> fail" in compared.stdout
