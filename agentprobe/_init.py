@@ -67,7 +67,16 @@ def parser() -> argparse.ArgumentParser:
 
 #: The first release with ``agentprobe sweep`` and each of its options: a workflow that
 #: pins an older release can't run the command.
-SINCE = {"sweep": (1, 12, 0), "--extra-tool-args": (1, 12, 0), "--side-effects": (1, 13, 0)}
+SINCE = {
+    "sweep": (1, 12, 0),
+    "--extra-tool-args": (1, 12, 0),
+    "--side-effects": (1, 13, 0),
+    "--session": (1, 13, 0),
+    "--slow-tool": (1, 13, 0),
+    "--text-reply": (1, 13, 0),
+    "--loop-cap": (1, 13, 0),
+    "--over-budget": (1, 13, 0),
+}
 
 
 def flag(name: str, value: str) -> list[str]:
@@ -92,6 +101,7 @@ def sweep_args(args: argparse.Namespace) -> list[str]:
         ("--tools", args.tools),
         ("--tools-catch-errors", args.tools_catch_errors),
         ("--overrides", args.overrides),
+        ("--slow-tool", args.slow_tool),
         ("--side-effects", args.side_effects),
     ):
         for v in values:
@@ -100,6 +110,14 @@ def sweep_args(args: argparse.Namespace) -> list[str]:
         options += ["--max-tools", str(args.max_tools)]
     if args.max_model_calls != 25:
         options += ["--max-model-calls", str(args.max_model_calls)]
+    if args.over_budget != "warn":
+        options += ["--over-budget", args.over_budget]
+    if args.loop_cap != 60:
+        options += ["--loop-cap", str(args.loop_cap)]
+    if args.session is not None:
+        options += flag("--session", args.session)
+    if args.text_reply is not None:
+        options += flag("--text-reply", args.text_reply)
     if args.no_followup:
         options.append("--no-followup")
     if args.allow_subprocesses:
@@ -124,6 +142,16 @@ def too_old(version: str, args: argparse.Namespace) -> str | None:
     have = _release(version)
     need = [SINCE["sweep"]] + ([SINCE["--extra-tool-args"]] if args.extra_tool_args else [])
     need += [SINCE["--side-effects"]] if args.side_effects else []
+    if args.session is not None:
+        need.append(SINCE["--session"])
+    if args.slow_tool:
+        need.append(SINCE["--slow-tool"])
+    if args.text_reply is not None:
+        need.append(SINCE["--text-reply"])
+    if args.loop_cap != 60:
+        need.append(SINCE["--loop-cap"])
+    if args.over_budget != "warn":
+        need.append(SINCE["--over-budget"])
     first = max(need)
     if have is None or have >= first:
         return None

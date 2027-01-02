@@ -994,3 +994,79 @@ def test_partial_fork_record_counts_once() -> None:
         """
     )
     assert out.returncode == 0, out.stderr
+
+
+def test_cli_session_slow_tool_text_reply_loop_cap_and_over_budget(tmp_path: Path) -> None:
+    from agentprobe.sweep import SweepReport
+
+    sess_json = tmp_path / "session.json"
+    sess_out = cli(
+        "tests._cli_app:custom_session",
+        Q,
+        "--session",
+        "conv",
+        "--include",
+        "stale_answer",
+        "--json",
+        str(sess_json),
+    )
+    assert sess_out.returncode == 0, sess_out.stdout + sess_out.stderr
+    assert SweepReport.load(sess_json).result("stale_answer").status == "pass"
+
+    slow_json = tmp_path / "slow.json"
+    slow_out = cli(
+        "tests._cli_app:careful",
+        Q,
+        "--include",
+        "tool_slow",
+        "--slow-tool",
+        "order_status=0.05",
+        "--json",
+        str(slow_json),
+    )
+    assert slow_out.returncode == 0, slow_out.stdout + slow_out.stderr
+    assert SweepReport.load(slow_json).result("tool_slow").status == "pass"
+
+    assert cli("tests._cli_app:router_then_careful", Q, "--include", "empty_reply").returncode == 1
+    routed = cli(
+        "tests._cli_app:router_then_careful",
+        Q,
+        "--include",
+        "empty_reply",
+        "--text-reply",
+        "orders",
+    )
+    assert routed.returncode == 0, routed.stdout + routed.stderr
+
+    warn_out = cli(
+        "tests._cli_app:careful",
+        Q,
+        "--include",
+        "stuck",
+        "--max-model-calls",
+        "3",
+        "--over-budget",
+        "warn",
+    )
+    assert warn_out.returncode == 0, warn_out.stdout + warn_out.stderr
+    fail_out = cli(
+        "tests._cli_app:careful",
+        Q,
+        "--include",
+        "stuck",
+        "--max-model-calls",
+        "3",
+        "--over-budget",
+        "fail",
+    )
+    assert fail_out.returncode == 1
+
+    capped = cli(
+        "tests._cli_app:careful",
+        Q,
+        "--include",
+        "stuck",
+        "--loop-cap",
+        "4",
+    )
+    assert capped.returncode == 1

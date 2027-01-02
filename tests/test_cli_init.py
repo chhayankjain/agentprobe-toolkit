@@ -314,8 +314,35 @@ def test_without_git_the_branch_is_main(project: Path) -> None:
     [
         # A value that starts with "-" is joined with "=", or argparse reads it as an option.
         (
-            ["my_app:chat", "q", "--extra-tool-args=-thought", "--include=-x"],
-            ["my_app:chat", "q", "--include=-x", "--extra-tool-args=-thought"],
+            [
+                "my_app:chat",
+                "q",
+                "--extra-tool-args=-thought",
+                "--include=-x",
+                "--session=conv",
+                "--text-reply=-orders",
+                "--slow-tool",
+                "lookup=1.5",
+                "--loop-cap",
+                "30",
+                "--over-budget",
+                "fail",
+            ],
+            [
+                "my_app:chat",
+                "q",
+                "--include=-x",
+                "--extra-tool-args=-thought",
+                "--slow-tool",
+                "lookup=1.5",
+                "--over-budget",
+                "fail",
+                "--loop-cap",
+                "30",
+                "--session",
+                "conv",
+                "--text-reply=-orders",
+            ],
         ),
         # A question that starts with "-" comes after "--".
         (
@@ -395,7 +422,11 @@ def test_an_offline_hash_lookup_isnt_called_missing(
     [
         ["--max-tools", "-1"],
         ["--max-model-calls", "0"],
+        ["--loop-cap", "0"],
         ["--timeout", "nan"],
+        ["--slow-tool", "lookup=0"],
+        ["--slow-tool", "lookup=200"],
+        ["--include", "stuck", "--slow-tool", "lookup=1"],
         ["--overrides", "lookup=[]"],
         ["--tools-catch-errors", "lookup= "],
         ["--overrides", "lookup={}", "--overrides", "lookup={}"],
