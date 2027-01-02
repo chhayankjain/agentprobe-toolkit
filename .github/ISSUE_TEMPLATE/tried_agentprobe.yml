@@ -1,0 +1,47 @@
+name: I tried AgentProbe on my agent
+description: Share how AgentProbe worked on your real agent — what it found, what it got wrong, or where you got stuck
+title: "[Tried AgentProbe]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying AgentProbe on a real agent! We'd love to hear what worked and what didn't.
+        **Please remove any private data** (customer info, proprietary prompts, internal hostnames, API keys, or secrets) before pasting a report.
+
+  - type: input
+    id: framework
+    attributes:
+      label: Framework
+      description: What agent framework or SDK did you use?
+      placeholder: e.g. LangGraph 1.x, OpenAI SDK, Anthropic SDK, PydanticAI, custom loop
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_was_run
+    attributes:
+      label: What was run
+      description: The command or test you ran (for example `agentprobe sweep ...` or a pytest test) and a brief note on what your agent does.
+      placeholder: |
+        agentprobe sweep my_app:chat "Where is order 42?"
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: What AgentProbe found, what it got wrong (false positives or missed issues), or anything unexpected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where you got stuck
+      description: Any friction with setup, docs, stubs, report output, or framework support.
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Sweep report or output
+      description: Optional. Please remove any private data, prompts, internal URLs, or secrets from a pasted report.
+      render: text
