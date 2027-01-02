@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import threading
@@ -223,20 +224,51 @@ class Redactor:
         self.keys = {_normalize(k) for k in _DEFAULT_KEYS} | self.custom_keys
         self.patterns = list(_PATTERNS)
         self._custom_patterns = bool(patterns)
+        #: new field name, in each way a text can spell it -> the names it replaced
+        self._renamed: dict[str, set[str]] = {}
         for pattern in patterns:
             try:
                 compiled = re.compile(pattern)
             except re.error as exc:
                 raise ProbeError(f"invalid redaction pattern {pattern!r}: {exc}") from None
             self.patterns.append(("custom", compiled))
+        self.pairs = self._pairs()
+
+    def _pairs(self) -> re.Pattern[str]:
         # Match key/value pairs in prose, JSON, and Python reprs, including quoted
         # values containing spaces. Keep the key visible to explain the removal.
-        key_pattern = "|".join("[_-]*".join(map(re.escape, k)) for k in sorted(self.keys))
+        names = self.keys | {n for n in map(_normalize, self._renamed) if n}
+        key_pattern = "|".join("[_-]*".join(map(re.escape, k)) for k in sorted(names))
+        if self._renamed:  # whole and as written: such a name can have spaces or no a-z
+            written = "|".join(map(re.escape, sorted(self._renamed, key=len, reverse=True)))
+            key_pattern = rf"(?<![\w-])(?-i:(?P<renamed>{written}))|{key_pattern}"
         # Search for the suffix directly: a greedy word prefix retries from
         # every character of long nonmatching words (quadratic time).
-        self.pairs = re.compile(rf"""(?:{key_pattern})["']?\s*[:=]\s*""", re.I)
+        return re.compile(rf"""(?:{key_pattern})["']?\s*[:=]\s*""", re.I)
+
+    def renamed(self, key: str, to: str) -> None:
+        """A scenario renames the field *key* to *to*: what is sensitive under the old
+        name is sensitive under the new one."""
+        with self._lock:
+            in_json = (json.dumps(to, ensure_ascii=plain)[1:-1] for plain in (True, False))
+            for name in (to, *in_json):
+                # As it is, and as a repr writes it in either kind of quotes.
+                for spelling in (name, repr(name)[1:-1], repr('"' + name)[2:-1]):
+                    self._renamed.setdefault(spelling, set()).add(key)
+            self.pairs = self._pairs()
 
     def sensitive(self, key: str, value: Any = None) -> bool:
+        """Whether *value* must not be shown under *key*, or under a name *key* had
+        before a scenario renamed it."""
+        names = [key]
+        for name in names:  # grows: a field can be renamed more than once
+            normalized = _normalize(name)
+            for new, old in list(self._renamed.items()):
+                if new == name or (normalized and normalized == _normalize(new)):
+                    names += old.difference(names)
+        return any(self._sensitive(name, value) for name in names)
+
+    def _sensitive(self, key: str, value: Any) -> bool:
         normalized = _normalize(key)
         if not self.enabled:
             return False
@@ -309,16 +341,19 @@ class Redactor:
                 if match.start() < end:
                     continue
                 parts.append(text[end : match.end()])
-                end = _value_end(text, match.end())
-                raw_value = text[match.end() : end]
-                value: Any = _literal(raw_value)
+                end = match.end()
                 start = match.start()
                 while start and (text[start - 1].isalnum() or text[start - 1] in "_-"):
                     start -= 1
-                key = re.split(r"[\"'\s:=]", text[start : match.end()], maxsplit=1)[0]
-                if _SCHEME.match(text, match.end()) and (
-                    _normalize(key).endswith("authorization") or self.sensitive(key)
-                ):
+                key = self._renamed and match["renamed"]
+                if not key:
+                    key = re.split(r"[\"'\s:=]", text[start : match.end()], maxsplit=1)[0]
+                if not self.sensitive(key):
+                    continue  # its value is still searched: a secret can be further in
+                end = _value_end(text, match.end())
+                raw_value = text[match.end() : end]
+                value: Any = _literal(raw_value)
+                if _SCHEME.match(text, match.end()):
                     # "Basic abc", "Digest a=b, c=d", "Token xyz": the credentials
                     # follow the scheme, up to the end of the header line. The same
                     # for any sensitive key ("secret: Basic dXNl...",
@@ -389,20 +424,25 @@ class Redactor:
             result[shown] = value
         return result
 
-    def value(self, value: Any) -> Any:
-        """Copy JSON-safe report data, filtering values and free-text keys."""
+    def value(self, value: Any, *, renames: bool = True) -> Any:
+        """Copy JSON-safe report data, filtering values and free-text keys. With
+        ``renames=False`` the keys are the report's own, which no scenario renamed."""
         if not self.enabled:
             return value
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, list):
-            return [self.value(v) for v in value]
+            return [self.value(v, renames=renames) for v in value]
         if isinstance(value, dict):
             # JSON keys are strings: a non-string key (a tool's {1: ...} argument) is
             # reported as its string, as json.dumps would write it.
             items = [(k if isinstance(k, str) else str(k), v) for k, v in value.items()]
+            sensitive = self.sensitive if renames else self._sensitive
             return self.mapping(
-                [(k, self.marker(v) if self.sensitive(k, v) else self.value(v)) for k, v in items]
+                [
+                    (k, self.marker(v) if sensitive(k, v) else self.value(v, renames=renames))
+                    for k, v in items
+                ]
             )
         return value
 

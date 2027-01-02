@@ -59,7 +59,7 @@ p.on("search").fail_first(1).returns("stale", times=2)
 # call 1: timeout, calls 2-3: "stale", call 4 onward: real result
 ```
 
-**Validation at declaration.** Counts (`fail_first(n)`, `times=` on `returns` and `slow`) must be positive whole numbers, or `None` where "every call" is allowed. Delays must be finite and non-negative; probabilities between 0 and 1. A rule that applies to every call (`always_fail()`, or `times=None`) must be the last rule for its tool: a rule declared after it could never run, so declaring one raises `ProbeError`. Invalid scenarios fail when you write them, never by silently counting as exercised.
+**Validation at declaration.** Counts (`fail_first(n)` and every `times=`) must be positive whole numbers, or `None` where "every call" is allowed. Delays must be finite and non-negative; probabilities between 0 and 1. A rule that applies to every call (`always_fail()`, or `times=None`) must be the last rule for its tool: a rule declared after it could never run, so declaring one raises `ProbeError`. Invalid scenarios fail when you write them, never by silently counting as exercised.
 
 ## Match the exception your tool raises
 
@@ -207,7 +207,7 @@ With OpenTelemetry installed (the `observability` extra, or your own SDK setup),
 | `gen_ai.tool.name` | the tool's name |
 | `gen_ai.tool.type` | `function` |
 | `agentprobe.fault.injected` | `true` when a scenario acted on this call |
-| `agentprobe.fault.kind` | `error`, `return` or `delay` (only when injected) |
+| `agentprobe.fault.kind` | `error`, `return`, `delay` or `change` (a data fault such as `drops()`; only when injected) |
 | `agentprobe.scenario.id` | the scenario's `rule_id`, the same number as in the report (only when injected) |
 | `agentprobe.fault.injection` | which of that scenario's injections this was: 1, 2, ... (only when injected) |
 | `error.type` | the exception's class name, when the call raised (an injected fault or a real error) |

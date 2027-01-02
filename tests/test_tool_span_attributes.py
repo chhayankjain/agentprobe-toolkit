@@ -97,6 +97,21 @@ def test_a_delay(spans):
     assert span.attributes["agentprobe.fault.kind"] == "delay"
 
 
+def test_a_changed_result_is_marked_only_when_it_changed(spans):
+    def order() -> dict:
+        return {"status": "payload-5d1e"}
+
+    _run(lambda s: s.nulls("status").drops("state"), tool=lambda _: order(), calls=2)
+    changed, unchanged = spans("<lambda>")
+    attrs = dict(changed.attributes)
+    assert attrs["failure.injected"] is attrs["agentprobe.fault.injected"] is True
+    assert attrs["agentprobe.fault.kind"] == "change"
+    assert (attrs["agentprobe.scenario.id"], attrs["agentprobe.fault.injection"]) == (1, 1)
+    assert "payload-5d1e" not in " ".join(map(str, attrs.values()))
+    assert unchanged.attributes["agentprobe.fault.injected"] is False
+    assert "agentprobe.fault.kind" not in unchanged.attributes
+
+
 def test_only_the_faulted_call_is_marked(spans):
     _run(lambda s: s.fail_first(1, with_="rate_limit"), calls=2)
     first, second = spans("lookup")

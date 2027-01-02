@@ -65,6 +65,17 @@ from agentprobe._probe.agent import (
     _retrieve_quietly,
 )
 from agentprobe._probe.answer import _answer_text
+from agentprobe._probe.changes import (
+    _changer,
+    _drop,
+    _Edit,
+    _null,
+    _path_parts,
+    _rename,
+    _retype,
+    _truncate,
+    _Unchanged,
+)
 from agentprobe._probe.checks import _count, _finite_number, _signature_of
 from agentprobe._probe.gate import _gate
 from agentprobe._probe.narrative import _NARRATIVE_LIMIT as _NARRATIVE_LIMIT
@@ -105,7 +116,19 @@ _tracer = get_tracer(__name__)
 
 
 #: ``agentprobe.fault.kind`` for each scenario action.
-_FAULT_KINDS = {"raise": "error", "return": "return", "delay": "delay"}
+_FAULT_KINDS = {"raise": "error", "return": "return", "delay": "delay", "change": "change"}
+
+
+def _fault_attributes(action: _Action) -> dict[str, Any]:
+    attributes: dict[str, Any] = {
+        "failure.injected": True,
+        "agentprobe.fault.injected": True,
+        "agentprobe.fault.kind": _FAULT_KINDS.get(action.kind, action.kind),
+    }
+    if action.rule_id is not None:
+        attributes["agentprobe.scenario.id"] = action.rule_id
+        attributes["agentprobe.fault.injection"] = action.injection
+    return attributes
 
 
 @contextlib.contextmanager
@@ -122,17 +145,16 @@ def _tool_span(name: str, action: _Action | None) -> Iterator[Any]:
     """
     attributes: dict[str, Any] = {
         "tool.name": name,
-        "failure.injected": action is not None,
+        "failure.injected": False,
         "gen_ai.operation.name": "execute_tool",
         "gen_ai.tool.name": name,
         "gen_ai.tool.type": "function",
-        "agentprobe.fault.injected": action is not None,
+        "agentprobe.fault.injected": False,
     }
-    if action is not None:
-        attributes["agentprobe.fault.kind"] = _FAULT_KINDS.get(action.kind, action.kind)
-        if action.rule_id is not None:
-            attributes["agentprobe.scenario.id"] = action.rule_id
-            attributes["agentprobe.fault.injection"] = action.injection
+    # Whether a data fault changes anything is known once the tool has returned: the
+    # probe sets its attributes then.
+    if action is not None and action.kind != "change":
+        attributes.update(_fault_attributes(action))
     with _tracer.start_as_current_span(
         f"probe.tool.{name}",
         attributes=attributes,
@@ -173,8 +195,16 @@ class ToolScenarios:
     order, and each rule counts only the calls that reach it. So
     ``fail_first(1).returns("stale", times=2)`` fails call 1, returns stale data
     for calls 2 and 3, and lets call 4 through. A rule that applies to every call
-    (``always_fail()``, or ``returns``/``slow`` with ``times=None``) must be the
-    last rule for its tool; adding one after it raises :class:`ProbeError`.
+    (``always_fail()``, or ``times=None``) must be the last rule for its tool;
+    adding one after it raises :class:`ProbeError`.
+
+    :meth:`drops`, :meth:`renames`, :meth:`retypes`, :meth:`nulls` and
+    :meth:`truncates` run the real tool and change one thing in a copy of what it
+    returned: a dict, a list, or a string that holds JSON. *path* names a field, or a
+    nested one with dots (``"user.name"``). A call counts as injected only if its
+    output changed. One that could not be changed (the field is missing, say) still
+    uses up its turn, and the report says why. They are experimental: they may change
+    in any release.
     """
 
     def __init__(self, probe: Probe, tool: str) -> None:
@@ -251,6 +281,75 @@ class ToolScenarios:
             consumes_every_call=count is None,
         )
         return self
+
+    def _changes(
+        self, what: str, parts: list[str], edit: _Edit, times: int | None, required: bool
+    ) -> ToolScenarios:
+        count = _count("times", times, allow_none=True)
+        label = "every call" if count is None else _first_calls(count)
+        change = _changer(parts, edit)
+        self._probe._add_rule(
+            self._tool,
+            f"{self._tool}: {what} for {label}",
+            required,
+            count,
+            lambda i: _Action("change", change=change) if count is None or i <= count else None,
+            consumes_every_call=count is None,
+        )
+        return self
+
+    def drops(self, path: str, *, times: int | None = 1, required: bool = True) -> ToolScenarios:
+        """Experimental: remove the field at *path* from what the tool returned."""
+        return self._changes(f"drop {path!r}", _path_parts("drops", path), _drop(), times, required)
+
+    def renames(
+        self,
+        path: str,
+        *,
+        to: str,
+        overwrite: bool = False,
+        times: int | None = 1,
+        required: bool = True,
+    ) -> ToolScenarios:
+        """Experimental: rename the field at *path* to *to*, a plain name in the same
+        dict. If that dict has a field *to* already, nothing is injected, unless
+        ``overwrite=True``."""
+        parts = _path_parts("renames", path)
+        if _path_parts("renames", to) != [to] or to == parts[-1]:
+            raise ProbeError(
+                f"renames(to) must be another name for the field, without a dot, got {to!r}"
+            )
+        edit = _rename(path, to, overwrite)
+        self._changes(f"rename {path!r} to {to!r}", parts, edit, times, required)
+        self._probe._redactor.renamed(parts[-1], to)
+        return self
+
+    def retypes(
+        self, path: str, *, to: type, times: int | None = 1, required: bool = True
+    ) -> ToolScenarios:
+        """Experimental: turn the field at *path* into the type *to*, as ``to(value)``
+        does: ``retypes("total", to=str)`` makes ``12.5`` the text ``"12.5"``."""
+        parts = _path_parts("retypes", path)
+        if not isinstance(to, type):
+            raise ProbeError(f"retypes(to) must be a type such as str or int, got {to!r}")
+        what = f"turn {path!r} into {to.__name__}"
+        return self._changes(what, parts, _retype(path, to), times, required)
+
+    def nulls(self, path: str, *, times: int | None = 1, required: bool = True) -> ToolScenarios:
+        """Experimental: set the field at *path* to ``None`` (``null`` in JSON)."""
+        parts = _path_parts("nulls", path)
+        return self._changes(f"set {path!r} to None", parts, _null(path), times, required)
+
+    def truncates(
+        self, path: str | None = None, *, to: int, times: int | None = 1, required: bool = True
+    ) -> ToolScenarios:
+        """Experimental: keep only the first *to* items of the list at *path*, or of the
+        output itself when the tool returns a list and no *path* is given."""
+        parts = [] if path is None else _path_parts("truncates", path)
+        if isinstance(to, bool) or not isinstance(to, int) or to < 0:
+            raise ProbeError(f"truncates(to) must be a whole number of items, got {to!r}")
+        what = f"cut {'the output' if path is None else repr(path)} to {to} item{'s' * (to != 1)}"
+        return self._changes(what, parts, _truncate(path, to), times, required)
 
     def with_probability(
         self, p: float, *, with_: Any = "timeout", seed: int | None = None, required: bool = True
@@ -795,9 +894,12 @@ class Probe:
                     continue
                 rule.offered += 1
                 if (a := rule.decide(rule.offered)) is not None:
-                    action, rule_hit = a, rule
-                    rule.injected += 1
-                    a.rule_id, a.injection = rule.rule_id, rule.injected
+                    action = a
+                    a.rule_id = rule.rule_id
+                    if a.kind != "change":  # counted once the tool has returned (_changed)
+                        rule_hit = rule
+                        rule.injected += 1
+                        a.injection = rule.injected
                     break
             rec = CallRecord(
                 index=self._next_index,
@@ -810,15 +912,54 @@ class Probe:
                 exact_args=exact_args,
                 exact_kwargs=exact_kwargs,
                 signature=sig,
-                injected=action is not None,
+                injected=rule_hit is not None,
                 fault=self._redactor.text(rule_hit.description) if rule_hit else None,
                 rule_id=rule_hit.rule_id if rule_hit else None,
                 started_seq=self._seq,
                 _tool_call_id=_TOOL_CALL_ID.get(),
-                _fault_kind=action.kind if action is not None else None,
+                _fault_kind=action.kind if action is not None and rule_hit else None,
             )
             self._calls.append(rec)
             return rec, action
+
+    def _changed(
+        self,
+        rec: CallRecord,
+        action: _Action,
+        result: Any,
+        adapt: Callable[[Any], Any] | None,
+        span: Any,
+    ) -> Any:
+        """What the agent gets when a data fault is due for this call: the tool's output
+        with the change. It counts as injected only here, and only if the output changed."""
+        assert action.change is not None and action.rule_id is not None
+        # ``(content, artifact)``: the model sees the content only.
+        paired = adapt is not None and isinstance(result, tuple) and len(result) == 2
+        changed, reason = result, None
+        try:
+            changed = action.change(result[0] if paired else result)
+        except _Unchanged as exc:
+            reason = str(exc)
+        except Exception as exc:  # noqa: BLE001 - an odd container: the agent gets it as it is
+            reason = f"the output can't be changed ({type(exc).__name__})"
+        with self._lock:
+            if not self._active:
+                return result  # the probe closed meanwhile: nothing is injected after that
+            rule = self._rules[action.rule_id - 1]
+            if reason is not None:
+                rule.unchanged[reason] = None
+                return result
+            rule.injected += 1
+            action.injection = rule.injected
+            rec.injected, rec.rule_id, rec._fault_kind = True, rule.rule_id, action.kind
+            rec.fault = self._redactor.text(rule.description)
+            rec.original_value = _short(result, redactor=self._redactor)
+        try:
+            for name, value in _fault_attributes(action).items():
+                span.set_attribute(name, value)
+        except Exception:  # noqa: BLE001 - telemetry must not change what the agent sees
+            pass
+        return (changed, result[1]) if paired else changed
 
     def _complete(
         self,
@@ -827,8 +968,13 @@ class Probe:
         value: Any = None,
         exc: BaseException | None = None,
         started: float,
+        action: _Action | None = None,
     ) -> None:
         with self._lock:
+            if exc is not None and action is not None and action.kind == "change":
+                assert action.rule_id is not None
+                reason = f"the tool itself raised {type(exc).__name__}"
+                self._rules[action.rule_id - 1].unchanged[reason] = None
             self._seq += 1
             rec.status = "completed"
             rec.completed_seq = self._seq
@@ -874,8 +1020,10 @@ class Probe:
                     if action is not None and action.kind == "delay":
                         time.sleep(action.seconds)
                     result = fn(*args, **kwargs)
+                    if action is not None and action.kind == "change":
+                        result = self._changed(rec, action, result, adapt, span)
         except BaseException as exc:
-            self._complete(rec, exc=exc, started=started)
+            self._complete(rec, exc=exc, started=started, action=action)
             raise
         else:
             self._complete(rec, value=result, started=started)
@@ -911,8 +1059,10 @@ class Probe:
                     if action is not None and action.kind == "delay":
                         await asyncio.sleep(action.seconds)
                     result = await fn(*args, **kwargs)
+                    if action is not None and action.kind == "change":
+                        result = self._changed(rec, action, result, adapt, span)
         except BaseException as exc:
-            self._complete(rec, exc=exc, started=started)
+            self._complete(rec, exc=exc, started=started, action=action)
             raise
         else:
             self._complete(rec, value=result, started=started)

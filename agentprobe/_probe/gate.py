@@ -53,4 +53,5 @@ def _scenario_problem(s: ScenarioEvidence, known_tools: list[str], calls: list[C
     return (
         f"scenario {s.description!r} {s.status.replace('_', ' ')}: "
         f"{s.injected} of {planned} faults fired across {s.tool_calls} call(s)"
+        + (f" ({'; '.join(s.not_injected)})" if s.not_injected else "")
     )

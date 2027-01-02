@@ -4,7 +4,7 @@
 
 Sweep API (stable since 1.12; needs the `[langchain]` extra for LangChain and LangGraph apps only): `from agentprobe.sweep import sweep`; `sweep(chat, "Where is order 42?").assert_ok()`; keep a fixed finding with `sweep(chat, q, include=["stuck"], max_model_calls=25, over_budget="fail")`; `report.causes()`, `report.result(kind).answer`, `print(report.table())`. Since 1.10: `tools_catch_errors={"search": "(search failed)"}` for tools that return their own error messages, and `slow_tool=35` for the opt-in slow-tool scenario. Probe results also give `result.narrative()` (what happened, from the call log) and `result.assert_tool_result_delivered(...)`; scripted tool calls can compute arguments from earlier results (`script.tool_call("place", lambda seen: {...})`).
 
-Core API: `from agentprobe.testing import probe`; `with probe() as p:`; `tools = p.wrap(TOOLS)`; `p.on("tool").fail_first(1)` / `always_fail(with_="timeout")` / `returns(value)` / `slow(ms=...)`; `result = p.run(agent, input, timeout=...)`; `result.assert_no_crash()`, `assert_answer_contains(...)`, `assert_not_called(...)`.
+Core API: `from agentprobe.testing import probe`; `with probe() as p:`; `tools = p.wrap(TOOLS)`; `p.on("tool").fail_first(1)` / `always_fail(with_="timeout")` / `returns(value)` / `slow(ms=...)`, or change one field of the real result with `drops("status")` / `renames("user_id", to="id")` / `retypes("total", to=str)` / `nulls("shipped_at")` / `truncates("items", to=0)` (experimental); `result = p.run(agent, input, timeout=...)`; `result.assert_no_crash()`, `assert_answer_contains(...)`, `assert_not_called(...)`.
 
 ## Docs
 

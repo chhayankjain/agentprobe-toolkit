@@ -1,5 +1,5 @@
 ---
-description: Reference for AgentProbe Toolkit fault scenarios - fail_first, fail_times, always_fail, returns, slow, with_probability - and the built-in faults.
+description: Reference for AgentProbe Toolkit fault scenarios - fail_first, fail_times, always_fail, returns, slow, with_probability, drops, renames, retypes, nulls, truncates - and the built-in faults.
 ---
 
 # Scenarios
@@ -22,6 +22,16 @@ with probe() as p:
 | `returns(value, *, times=1)` | The first *times* calls return *value* without running the tool; `times=None` means every call | |
 | `slow(*, ms, times=1)` | The first *times* calls wait *ms* milliseconds, then run the real tool | |
 | `with_probability(p, *, with_="timeout", seed=None)` | Each call raises with probability *p*; reproducible for a fixed *seed* | `"timeout"` |
+
+These run the real tool and change one thing in its output. They are **experimental**: they may change in any release. [Change one field of the real result](../guides/wrong-data.md#change-one-field-of-the-real-result) has the details.
+
+| Method | What the agent gets |
+|---|---|
+| `drops(path, *, times=1)` | The output without the field |
+| `renames(path, *, to, overwrite=False, times=1)` | The field under another name in the same dict |
+| `retypes(path, *, to, times=1)` | The field as the type `to`, for example `to=str` |
+| `nulls(path, *, times=1)` | `None` (`null` in JSON) in the field |
+| `truncates(path=None, *, to, times=1)` | The first `to` items of the list |
 
 Every method also takes `required=True`. A required scenario must be **exercised** or the gate fails the test; pass `required=False` for a scenario that may legitimately not fire.
 
@@ -59,4 +69,4 @@ For every scenario the probe records whether the tool was reached, how many faul
 | `partially_exercised` | Some, but not all, planned faults were injected |
 | `not_exercised` | No fault was injected |
 
-Only `exercised` satisfies a required scenario. Read it from `result.scenarios`.
+Only `exercised` satisfies a required scenario. Read it from `result.scenarios`. A data fault counts as injected only when it changed the output; `not_injected` lists why it didn't.

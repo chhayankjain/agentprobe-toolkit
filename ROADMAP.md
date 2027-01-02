@@ -106,7 +106,7 @@ Plan: [design/1.10-1.12-find-failures.md](design/1.10-1.12-find-failures.md). Ag
 
 Plan, with diagrams and design constraints: [design/1.8-1.9-silent-failures-and-mcp-proxy.md](design/1.8-1.9-silent-failures-and-mcp-proxy.md).
 
-1. **Silent failures**, planned for 1.8 and not in it: data faults on the real tool output (#75, #76) and observable recovery checks (#77). 1.8 shipped provider faults and the sweep instead; these moved to the backlog below, to be ordered by what design partners and sweep users run into.
+1. **Silent failures**, planned for 1.8 and not in it: data faults on the real tool output (#76, built; #75, next) and observable recovery checks (#77). 1.8 shipped provider faults and the sweep instead; the recovery checks moved to the backlog below, to be ordered by what design partners and sweep users run into.
 2. **A later release:** an MCP fault proxy and `agentprobe check` (#80, #74), started once there is a real request for it. 1.9 went to keeping sweep findings as regression tests instead.
 
 ## Next: chosen by design partners

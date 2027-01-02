@@ -1,0 +1,581 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentprobe-toolkit.pages.dev/schemas/result-1.7.json",
+  "title": "AgentProbe run report (ProbeResult.to_dict())",
+  "description": "One run's evidence: what was observed, asserted and inferred, and the gate verdict. Within 1.x, fields are only added; each addition bumps schema_version's minor number. This schema accepts reports from 1.5 onward, and requires run_index for 1.6 and later, original_value and not_injected for 1.7 and later.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "narrative",
+    "input",
+    "observed",
+    "asserted",
+    "inferred",
+    "gate"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.([5-9]|[1-9][0-9]+)$",
+      "description": "1.5 and later 1.x versions, which only add fields."
+    },
+    "narrative": {
+      "type": "string",
+      "description": "What happened, in plain sentences built from the call log (never from a model). Redacted."
+    },
+    "input": {
+      "description": "The agent's input: a JSON-safe, redacted snapshot."
+    },
+    "observed": {
+      "type": "object",
+      "required": [
+        "answer",
+        "exception",
+        "elapsed_ms",
+        "deadline_seconds",
+        "deadline_exceeded",
+        "still_running",
+        "cancel_requested",
+        "cancelled",
+        "calls",
+        "scenarios",
+        "model_calls",
+        "model_problems"
+      ],
+      "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exception": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "message"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "elapsed_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "deadline_seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "deadline_exceeded": {
+          "type": "boolean"
+        },
+        "still_running": {
+          "type": "boolean"
+        },
+        "cancel_requested": {
+          "type": "boolean"
+        },
+        "cancelled": {
+          "type": "boolean"
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/call"
+          }
+        },
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scenario"
+          }
+        },
+        "model_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/model_call"
+          }
+        },
+        "model_problems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "asserted": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/assertion"
+      }
+    },
+    "inferred": {
+      "type": "object",
+      "required": [
+        "rule",
+        "retries",
+        "fallbacks"
+      ],
+      "properties": {
+        "rule": {
+          "type": "string"
+        },
+        "retries": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "gate": {
+      "$ref": "#/$defs/gate"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "pattern": "^1\\.([6-9]|[1-9][0-9]+)$"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observed": {
+            "properties": {
+              "model_calls": {
+                "items": {
+                  "required": [
+                    "run_index"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "pattern": "^1\\.([7-9]|[1-9][0-9]+)$"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observed": {
+            "properties": {
+              "calls": {
+                "items": {
+                  "required": [
+                    "original_value"
+                  ]
+                }
+              },
+              "scenarios": {
+                "items": {
+                  "required": [
+                    "not_injected"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "call": {
+      "type": "object",
+      "required": [
+        "index",
+        "tool",
+        "tool_call_index",
+        "args",
+        "kwargs",
+        "status",
+        "outcome",
+        "value",
+        "exception_type",
+        "exception_message",
+        "injected",
+        "fault",
+        "rule_id",
+        "duration_ms",
+        "span_id",
+        "trace_id",
+        "started_seq",
+        "completed_seq",
+        "after_probe_end",
+        "completed_after_close",
+        "unsupported"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Invocation order across all tools in the run."
+        },
+        "tool": {
+          "type": "string"
+        },
+        "tool_call_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "args": {
+          "type": "array",
+          "description": "JSON-safe, redacted snapshot of positional arguments."
+        },
+        "kwargs": {
+          "type": "object",
+          "description": "JSON-safe, redacted snapshot of keyword arguments."
+        },
+        "status": {
+          "description": "Known values: pending, completed. A later 1.x version may add others."
+        },
+        "outcome": {
+          "description": "Known values: returned, raised, null while pending. A later 1.x version may add others."
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exception_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exception_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "injected": {
+          "type": "boolean"
+        },
+        "fault": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The scenario that changed this call, when injected."
+        },
+        "rule_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "span_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_seq": {
+          "type": "integer"
+        },
+        "completed_seq": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "after_probe_end": {
+          "type": "boolean"
+        },
+        "completed_after_close": {
+          "type": "boolean"
+        },
+        "unsupported": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trace_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The OpenTelemetry trace of the call's span (32 hex digits); all zeros without a tracer provider."
+        },
+        "original_value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the tool returned, when a data fault changed its output. value is then what the agent got."
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "required": [
+        "rule_id",
+        "tool",
+        "description",
+        "required",
+        "planned",
+        "injected",
+        "tool_calls",
+        "boundary_reached",
+        "status"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "planned": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "injected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "boundary_reached": {
+          "type": "boolean"
+        },
+        "status": {
+          "description": "Known values: exercised, partially_exercised, not_exercised. A later 1.x version may add others."
+        },
+        "not_injected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Why a data fault left the output of a call as it was: each reason once."
+        }
+      }
+    },
+    "model_call": {
+      "type": "object",
+      "required": [
+        "model",
+        "index",
+        "front_end",
+        "outcome",
+        "messages",
+        "tools_offered",
+        "step",
+        "step_description",
+        "returned_content",
+        "returned_tool_calls",
+        "fault",
+        "provider",
+        "retry_after",
+        "detail",
+        "after_probe_end"
+      ],
+      "properties": {
+        "model": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "front_end": {
+          "description": "Known values: langchain, server. A later 1.x version may add others."
+        },
+        "outcome": {
+          "type": "string",
+          "description": "served, injected, or why the request was rejected."
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "tools_offered": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "step": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "step_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "returned_content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "returned_tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "fault": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retry_after": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "after_probe_end": {
+          "type": "boolean"
+        },
+        "run_index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Request start order across scripted models in this run, or null for a late request."
+        }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "required": [
+        "name",
+        "status",
+        "message",
+        "required"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "description": "Known values: pass, fail, unassessed, error. A later 1.x version may add others."
+        },
+        "message": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "passed",
+        "failures",
+        "scenarios_exercised",
+        "scenarios_required",
+        "assertions_passed",
+        "assertions_required"
+      ],
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scenarios_exercised": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scenarios_required": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions_required": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
