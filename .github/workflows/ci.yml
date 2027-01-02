@@ -193,7 +193,7 @@ jobs:
         run: pytest tests/ --tb=short -m "not slow and not integration"
 
       - name: Run the offline own-agent, retry policy, recovery scenario and existing-app examples
-        run: pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app examples/sweep --tb=short
+        run: pytest examples/your_agent examples/retry_policies examples/recovery_scenarios examples/existing_app examples/sweep examples/langgraph_step_limit --tb=short
 
   lint:
     runs-on: ubuntu-latest
