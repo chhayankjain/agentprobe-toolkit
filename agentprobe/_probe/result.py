@@ -37,7 +37,7 @@ from agentprobe._probe.values import (
     _exact_or_opaque,
     _find_opaque,
     _jsonable,
-    _mask_binary,
+    _presentable,
     _short,
 )
 from agentprobe._redaction import Redactor
@@ -46,7 +46,7 @@ from agentprobe._text import exc_text as _exc_text
 from agentprobe.errors import ProbeError
 from agentprobe.scripted_model import ModelCallRecord, ScriptedModel
 
-SCHEMA_VERSION = "1.6"
+SCHEMA_VERSION = "1.7"
 
 
 #: Answers and exception messages shown in summaries and assertion messages are
@@ -240,7 +240,7 @@ class ProbeResult:
         if isinstance(source, _BINARY):
             return _binary_summary(source)
         try:
-            shown = str(_mask_binary(source))
+            shown = str(_presentable(source, self._redactor))
         except Exception:  # noqa: BLE001 - an odd value: keep the answer as it was made
             return self.answer
         return shown if shown != self.answer else self.answer
@@ -1111,7 +1111,9 @@ class ProbeResult:
                 fired = "never fired" if scenario.injected == 0 else "only partly fired"
                 out.append(
                     f'The scenario "{scenario.description}" {fired} '
-                    f"({scenario.tool_calls} call(s) to {scenario.tool})."
+                    f"({scenario.tool_calls} call(s) to {scenario.tool}"
+                    + "".join(f"; {reason}" for reason in scenario.not_injected)
+                    + ")."
                 )
         # Assertion names state the expectation ("answer does not contain 'x'"), so
         # they are quoted as the check's name, never run into a sentence as a claim.
@@ -1207,6 +1209,8 @@ class ProbeResult:
             else:
                 what = f"raised {c.exception_type}: {c.exception_message}"
             fault = f"  [injected: {c.fault}]" if c.injected else ""
+            if c.original_value is not None:
+                fault += f"  [the tool returned {c.original_value}]"
             if c.unsupported:
                 fault += "  [UNSUPPORTED: not evidence, see gate]"
             lines.append(f"  {c.index}. {c.tool}({_call_args(c)}) {what}{fault}{_trace_ids(c)}")
@@ -1216,7 +1220,9 @@ class ProbeResult:
             planned = "open-ended" if s.planned is None else str(s.planned)
             lines.append(
                 f"    [{s.status}] {s.description} ({req}; injected {s.injected}/{planned}, "
-                f"{s.tool_calls} call(s) to {s.tool})"
+                f"{s.tool_calls} call(s) to {s.tool}"
+                + "".join(f"; {reason}" for reason in s.not_injected)
+                + ")"
             )
         if self.scripted_models:
             lines.append("  model calls:" if self.model_calls else "  model calls: none")
@@ -1249,6 +1255,10 @@ class ProbeResult:
         """JSON-safe representation (``json.dumps`` always works). Non-JSON values
         are converted as described in :func:`_jsonable`; caller objects are not
         modified."""
+        model_calls = [r.to_dict() for r in self.model_calls]
+        for model_call in model_calls:
+            for tool_call in model_call["returned_tool_calls"]:
+                tool_call["args"] = self._redactor.value(tool_call["args"])
         data = self._redactor.value(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -1270,7 +1280,7 @@ class ProbeResult:
                     "cancelled": self.cancelled,
                     "calls": [c.to_dict() for c in sorted(self.calls, key=lambda c: c.index)],
                     "scenarios": [dataclasses.asdict(s) for s in self.scenarios],
-                    "model_calls": [r.to_dict() for r in self.model_calls],
+                    "model_calls": model_calls,
                     "model_problems": list(self.model_problems),
                 },
                 "asserted": [dataclasses.asdict(a) for a in self.assertions],
@@ -1282,7 +1292,8 @@ class ProbeResult:
                     "fallbacks": [list(f) for f in self.fallbacks],
                 },
                 "gate": dataclasses.asdict(self.gate()),
-            }
+            },
+            renames=False,
         )
 
         assert isinstance(data, dict)

@@ -55,6 +55,9 @@ class CallRecord:
     #: Why this call can't count as evidence (for example, the tool returned a
     #: generator). Any such call fails the gate.
     unsupported: str | None = None
+    #: What the tool returned (a redacted preview, like ``value``), when a data fault
+    #: such as ``drops()`` changed it. ``value`` is then what the agent got.
+    original_value: str | None = None
     #: The live objects your agent passed, kept for debugging only. They are the
     #: caller's objects and may change after the call; evidence and reports use
     #: the snapshots in ``args``/``kwargs``. Never serialized.
@@ -74,8 +77,9 @@ class CallRecord:
     #: when the call answered one: which of the model's tool calls this execution was.
     #: Internal, never serialized.
     _tool_call_id: str | None = field(default=None, repr=False, compare=False)
-    #: What the scenario did to this call, when injected: ``"raise"``, ``"return"`` or
-    #: ``"delay"``. A delayed call runs the real tool, so its outcome is the tool's own.
+    #: What the scenario did to this call, when injected: ``"raise"``, ``"return"``,
+    #: ``"delay"`` or ``"change"``. A delayed call runs the real tool, so its outcome is
+    #: the tool's own.
     #: Internal, never serialized.
     _fault_kind: str | None = field(default=None, repr=False, compare=False)
 
@@ -116,6 +120,8 @@ class ScenarioEvidence:
     tool_calls: int
     boundary_reached: bool
     status: str  # "exercised" | "partially_exercised" | "not_exercised"
+    #: Why a data fault such as ``drops()`` left the output of a call as it was.
+    not_injected: list[str] = field(default_factory=list)
 
 
 @dataclass

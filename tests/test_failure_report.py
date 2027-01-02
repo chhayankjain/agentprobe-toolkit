@@ -197,15 +197,18 @@ def test_the_published_schema_ships_for_this_version():
     pattern = _schema()["properties"]["schema_version"]["pattern"]
     assert re.fullmatch(pattern, SCHEMA_VERSION)
     assert (
-        files("agentprobe").joinpath("schemas/result-1.6.json").read_bytes()
-        == Path(__file__).parents[1].joinpath("docs/schemas/result-1.6.json").read_bytes()
+        files("agentprobe").joinpath(f"schemas/result-{SCHEMA_VERSION}.json").read_bytes()
+        == Path(__file__)
+        .parents[1]
+        .joinpath(f"docs/schemas/result-{SCHEMA_VERSION}.json")
+        .read_bytes()
     )
 
 
 def test_the_schema_accepts_later_1x_reports_and_rejects_older_ones():
     jsonschema = pytest.importorskip("jsonschema")
     report = json.loads(json.dumps(_fallback().to_dict()))
-    later = {**report, "schema_version": "1.7", "added_later": True}
+    later = {**report, "schema_version": "1.8", "added_later": True}
     later["observed"]["calls"][0]["run_index"] = 3  # a field a later version adds
     later["observed"]["calls"][0]["status"] = "new_status"
     later["observed"]["scenarios"][0]["status"] = "new_scenario_status"
@@ -225,6 +228,16 @@ def test_the_schema_keeps_accepting_1_5_reports_without_run_index():
     jsonschema.validate(report, _schema())
 
     report["schema_version"] = SCHEMA_VERSION
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(report, _schema())
+
+
+def test_the_schema_asks_for_the_evidence_of_data_faults_from_1_7_on():
+    jsonschema = pytest.importorskip("jsonschema")
+    report = json.loads(json.dumps(_fallback().to_dict()))
+    report["observed"]["calls"][0].pop("original_value")
+    report["observed"]["scenarios"][0].pop("not_injected")
+    jsonschema.validate({**report, "schema_version": "1.6"}, _schema())
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(report, _schema())
 

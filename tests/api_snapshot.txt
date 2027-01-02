@@ -3,7 +3,7 @@ class AgentProbeError(Exception)
 class AssertionRecord(object)
     fields: name, status, message, required
 class CallRecord(object)
-    fields: index, tool, tool_call_index, args, kwargs, status, outcome, value, exception_type, exception_message, injected, fault, rule_id, duration_ms, span_id, trace_id, started_seq, completed_seq, after_probe_end, completed_after_close, unsupported, raw_args, raw_kwargs, exact_args, exact_kwargs, signature
+    fields: index, tool, tool_call_index, args, kwargs, status, outcome, value, exception_type, exception_message, injected, fault, rule_id, duration_ms, span_id, trace_id, started_seq, completed_seq, after_probe_end, completed_after_close, unsupported, original_value, raw_args, raw_kwargs, exact_args, exact_kwargs, signature
     def to_dict(self)
 class ComputedArgumentsFailed(ModelCallRejected)
 class GateReport(object)
@@ -57,9 +57,9 @@ class ProbeResult(object)
     retries: property
     def summary(self)
     def to_dict(self)
-SCHEMA_VERSION = '1.6'
+SCHEMA_VERSION = '1.7'
 class ScenarioEvidence(object)
-    fields: rule_id, tool, description, required, planned, injected, tool_calls, boundary_reached, status
+    fields: rule_id, tool, description, required, planned, injected, tool_calls, boundary_reached, status, not_injected
 class ScriptExhausted(ModelCallRejected)
 class ScriptOverlap(ModelCallRejected)
 class ScriptedModel(object)
@@ -78,10 +78,15 @@ class ToolCallRateLimited(ToolCallError)
 class ToolCallTimeout(ToolCallError, TimeoutError)
 class ToolScenarios(object)
     def always_fail(self, *, with_='timeout', required=True)
+    def drops(self, path, *, times=1, required=True)
     def fail_first(self, n=1, *, with_='timeout', required=True)
     def fail_times(self, n, *, with_='timeout', required=True)
+    def nulls(self, path, *, times=1, required=True)
+    def renames(self, path, *, to, overwrite=False, times=1, required=True)
     def returns(self, value, *, times=1, required=True)
+    def retypes(self, path, *, to, times=1, required=True)
     def slow(self, *, ms, times=1, required=True)
+    def truncates(self, path=None, *, to, times=1, required=True)
     def with_probability(self, p, *, with_='timeout', seed=None, required=True)
 class UnsupportedModelRequest(ModelCallRejected)
 def probe(*, enforce=True, redact=True, redact_keys=(), redact_patterns=())

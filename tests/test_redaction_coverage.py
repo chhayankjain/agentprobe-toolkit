@@ -1,6 +1,7 @@
 """Credential formats and key names the first redaction release missed (review of
 main @85342bd), and guards for custom patterns and very large arguments."""
 
+import functools
 import json
 import re
 import time
@@ -218,3 +219,33 @@ def test_custom_pattern_with_a_group_named_secret_hides_the_whole_match():
     out = custom.text("ref customer-12345-CONFIDENTIAL end")
     assert "customer-" not in out and "CONFIDENTIAL" not in out and "12345" not in out
     assert out.startswith("ref [REDACTED:custom#") and out.endswith("] end")
+
+
+class _Text(str):
+    pass
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"password": "it\'s \\"horse-staple"}', '{"password": "a\\"horse-staple"}'],
+    ids=["both kinds of quotes", "a backslash"],
+)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        str,
+        _Text,
+        lambda s: {"note": s},
+        lambda s: {s: "note"},
+        lambda s: [{"parts": (s,)}],
+        lambda s: {s},
+        lambda s: functools.reduce(lambda inner, _: [inner], range(18), s),
+    ],
+    ids=["text", "subclass", "dict", "key", "nested", "set", "deep"],
+)
+def test_a_secret_in_text_that_a_repr_escapes_is_hidden_whole(shape, text):
+    with probe(enforce=False) as p:
+        tool = p.wrap({"fetch": lambda: shape(text)})["fetch"]
+        result = p.run(lambda q: tool(), "q")
+    assert result.raw_output == shape(text)
+    assert "horse-staple" not in json.dumps(result.to_dict()) + result.summary()

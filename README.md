@@ -161,6 +161,7 @@ If the agent never calls `payment_status` at all (a cache, a hard-coded answer),
 | `fail_first(n)`, `fail_times(n).then_succeed()` | Transient failures, to test retries and recovery |
 | `always_fail()` | An outage, to test that the agent gives up honestly |
 | `returns(value)` | Wrong, stale or incomplete data |
+| `drops(path)`, `renames(path, to=...)`, `retypes(path, to=...)`, `nulls(path)`, `truncates(path, to=...)` | One field of the real result is missing, renamed, of another type, empty or cut short (experimental) |
 | `slow(ms=...)` | Latency, combined with a deadline: `p.run(..., timeout=...)` |
 | `with_probability(p, seed=...)` | Random, reproducible faults for experiments |
 

@@ -37,28 +37,41 @@ class _Shown:
         return self.text
 
 
-def _mask_binary(value: Any, depth: int = 0) -> Any:
-    """*value* with every binary part, nested in dicts, lists and tuples, replaced by
-    its summary, for presentation only. Other objects are returned as they are."""
+def _presentable(
+    value: Any, redactor: Redactor | None = None, limit: int | None = None, depth: int = 0
+) -> Any:
+    """*value* as its repr can be shown, with its parts in dicts, lists, tuples and sets:
+    binary ones are replaced by their summary, and strings that the repr would escape
+    are redacted first, up to *limit* characters. Containers more than 16 deep are left
+    out. Other objects are returned as they are."""
     if isinstance(value, _BINARY):
         return _Shown(_binary_summary(value))
-    if depth > 16:
-        return value
+    if isinstance(value, str):
+        # An escaped quote would end a key or a value too early for the redactor.
+        if redactor is None or not ("\\" in value or ("'" in value and '"' in value)):
+            return value
+        return redactor.text(value) if limit is None else redactor.preview(value, limit)
+    if depth > 16 and isinstance(value, (dict, list, tuple, set, frozenset)):
+        return _Shown("...")  # not the value: nothing below has been redacted
+
+    def part(v: Any) -> Any:
+        return _presentable(v, redactor, limit, depth + 1)
+
     if isinstance(value, dict):
-        return {_mask_binary(k, depth + 1): _mask_binary(v, depth + 1) for k, v in value.items()}
+        return {part(k): part(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_mask_binary(v, depth + 1) for v in value]
+        return [part(v) for v in value]
     if isinstance(value, tuple):
-        return tuple(_mask_binary(v, depth + 1) for v in value)
+        return tuple(part(v) for v in value)
     if isinstance(value, (set, frozenset)):
-        return type(value)(_mask_binary(v, depth + 1) for v in value)
+        return type(value)(part(v) for v in value)
     return value
 
 
 def _short(value: Any, limit: int = 200, redactor: Redactor | None = None) -> str:
     if redactor is not None and redactor.enabled:
         try:
-            value = _mask_binary(value)
+            value = _presentable(value, redactor, limit)
         except Exception:  # noqa: BLE001 - an odd container: show it as it is, redacted
             pass
     try:
